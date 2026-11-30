@@ -36,6 +36,10 @@ test("reserve sheet drops the refund line and keeps the Hospitable total", () =>
   assert.equal(inject.includes("Full refund if you cancel 45 or more days out."), false);
   assert.equal(inject.includes("See refund policy in FAQ"), false);
   assert.equal(inject.includes("see an FAQ"), false);
+  assert.equal(
+    inject.includes('<p class="bh302-policy"><a class="bh302-policy-more" id="bh302-policy" href="#cancellation">See cancellation policy in FAQ</a></p>'),
+    true
+  );
   assert.equal(inject.includes("font-size:smaller!important"), true);
   assert.equal(inject.includes("per_night_sub_total"), true);
   assert.equal(inject.includes("font-weight:400"), true);

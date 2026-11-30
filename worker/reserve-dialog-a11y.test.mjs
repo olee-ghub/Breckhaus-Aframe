@@ -26,9 +26,16 @@ test("dialog quote request stays on the property quote route", () => {
   assert.equal(url.includes("widget"), false);
 });
 
-test("nightly price suffix and cancellation line are unchanged", () => {
+test("nightly price stays, and cancellation is one unbolded line", () => {
   assert.equal(inject.includes("return formatted+' per night';"), true);
-  assert.equal(inject.includes("Full refund if you cancel 45 or more days out."), true);
+  assert.equal(inject.includes("Checking the nightly rate"), true);
+  assert.equal(inject.includes("Choose check-in, checkout, and guests."), false);
+  assert.equal(
+    inject.includes('Full refund if you cancel 45 or more days out. <a class="bh302-policy-more" id="bh302-policy" href="#cancellation">see an FAQ</a>'),
+    true
+  );
+  assert.equal(inject.includes("white-space:nowrap"), true);
+  assert.equal(inject.includes("<strong>"), false);
 });
 
 test("phone sheet rules are still the live sheet", () => {

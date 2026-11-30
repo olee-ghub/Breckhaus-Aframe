@@ -3110,7 +3110,7 @@ async function handleBookLive(request) {
 
   let quoteRes, quoteText;
   try {
-    quoteRes = await fetch("https://api.hospitable.com/bookings/api/widget/properties/" + PROP + "/quote", {
+    quoteRes = await fetch("https://api.hospitable.com/bookings/api/properties/" + PROP + "/quote", {
       method: "POST",
       headers: { "content-type": "application/json", "accept": "application/json" },
       body: JSON.stringify({

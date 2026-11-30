@@ -26,6 +26,18 @@ function liveQuoteRequest() {
   return fetchUrl[1] + prop[1] + fetchUrl[2];
 }
 
+test("live quote handler limits by IP before calling Hospitable", () => {
+  const start = workerSource.indexOf("async function handleBookLive");
+  const end = workerSource.indexOf("\nvar worker_default", start);
+  const fn = workerSource.slice(start, end);
+  const limitAt = fn.indexOf("quoteLimitResponse");
+  const fetchAt = fn.indexOf('fetch("https://api.hospitable.com/bookings/api/properties/"');
+  assert.ok(limitAt >= 0 && fetchAt > limitAt, "rate limit must run before the quote fetch");
+  assert.match(workerSource, /QUOTE_RATE_LIMITER/);
+  assert.match(workerSource, /status:\s*429/);
+  assert.match(workerSource, /cf-connecting-ip/);
+});
+
 test("live quote request does not use the /widget path", () => {
   const url = new URL(liveQuoteRequest());
   const segments = url.pathname.split("/").filter(Boolean);

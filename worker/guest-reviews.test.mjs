@@ -36,8 +36,9 @@ test("guest review schema matches the visible reviews and names nobody", () => {
   assert.equal(data["@type"], "LodgingBusiness");
   assert.equal(data.aggregateRating.ratingValue, 5);
   assert.equal(data.aggregateRating.bestRating, 5);
-  assert.equal(data.aggregateRating.ratingCount, 9);
-  assert.equal(data.aggregateRating.reviewCount, 9);
+  assert.equal(data.review.length, 9);
+  assert.equal(data.aggregateRating.ratingCount, 15);
+  assert.equal(data.aggregateRating.reviewCount, 15);
   assert.deepEqual(data.review.map((review) => review.datePublished), [
     "2026-07",
     "2025-12",

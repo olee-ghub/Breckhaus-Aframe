@@ -63,8 +63,8 @@ const GUEST_REVIEW_JSON = {
     "@type": "AggregateRating",
     "ratingValue": 5,
     "bestRating": 5,
-    "ratingCount": 9,
-    "reviewCount": 9
+    "ratingCount": 15,
+    "reviewCount": 15
   },
   "review": [
     {
@@ -161,6 +161,8 @@ const GUEST_REVIEW_JSON = {
 };
 // Trip-type labels from the owner notes are not on the carousel, so they are
 // not added here. These three sit after the six reviews already on the page.
+// Oliver counts four runs of three on that carousel, so the aggregate is 15.
+// The extra six are repeats of the same slides, not additional Review entries.
 const ADDED_GUEST_REVIEW_LABELS = ["October 2026", "July 2026", "August 2026"];
 function addedGuestReviewCards() {
   const added = GUEST_REVIEW_JSON.review.slice(-ADDED_GUEST_REVIEW_LABELS.length);

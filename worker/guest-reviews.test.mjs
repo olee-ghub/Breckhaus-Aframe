@@ -32,12 +32,26 @@ function visibleReviews(source) {
 test("guest review schema matches the visible reviews and names nobody", () => {
   const data = reviewObject();
   const visible = visibleReviews(html);
-  assert.equal(visible.length, 6);
+  assert.equal(visible.length, 9);
   assert.equal(data["@type"], "LodgingBusiness");
   assert.equal(data.aggregateRating.ratingValue, 5);
   assert.equal(data.aggregateRating.bestRating, 5);
-  assert.equal(data.aggregateRating.ratingCount, 6);
-  assert.equal(data.aggregateRating.reviewCount, 6);
+  assert.equal(data.aggregateRating.ratingCount, 9);
+  assert.equal(data.aggregateRating.reviewCount, 9);
+  assert.deepEqual(data.review.map((review) => review.datePublished), [
+    "2026-07",
+    "2025-12",
+    "2026-06",
+    "2026-03",
+    "2026-01",
+    "2025-05",
+    "2026-10",
+    "2026-07",
+    "2026-08"
+  ]);
+  assert.equal(JSON.stringify(data).includes("pots and pans"), true);
+  assert.equal(JSON.stringify(data).includes("pits and pans"), false);
+  assert.equal(JSON.stringify(data).includes("price"), false);
   assert.equal(data.review.length, visible.length);
   visible.forEach((item, i) => {
     assert.equal(item.rating, 5);

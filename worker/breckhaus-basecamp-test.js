@@ -63,8 +63,8 @@ const GUEST_REVIEW_JSON = {
     "@type": "AggregateRating",
     "ratingValue": 5,
     "bestRating": 5,
-    "ratingCount": 6,
-    "reviewCount": 6
+    "ratingCount": 9,
+    "reviewCount": 9
   },
   "review": [
     {
@@ -126,12 +126,83 @@ const GUEST_REVIEW_JSON = {
         "ratingValue": 5,
         "bestRating": 5
       }
+    },
+    {
+      "@type": "Review",
+      "datePublished": "2026-10",
+      "reviewBody": "We absolutely loved our stay at Breckhaus A-Frame! The house is immaculate, feels brand new, and every little detail has been thoughtfully considered. It’s beautifully designed, incredibly well-equipped, and has everything you could possibly need for a comfortable stay. We especially loved the sauna, hot tub, and gorgeous views! From the welcome snacks to the fully stocked kitchen, coffee, tea, and all the little extras, it’s clear how much thought went into making guests feel at home. We truly didn’t want to leave! A big thank you to Kristine for the wonderful communication and for accommodating our late checkout. We would absolutely stay here again and highly recommend it!",
+      "reviewRating": {
+        "@type": "Rating",
+        "ratingValue": 5,
+        "bestRating": 5
+      }
+    },
+    {
+      "@type": "Review",
+      "datePublished": "2026-07",
+      "reviewBody": "Kristine’s A-Frame was a breathtaking experience, from the spectacular view to the private seclusion that made us feel closer to the wildlife and stars. The A-Frame is thoughtfully decorated and designed, providing the perfect space for our family to relax after exploring Breckenridge’s many shops and restaurants. This home is a must if you want an authentic Colorado getaway.",
+      "reviewRating": {
+        "@type": "Rating",
+        "ratingValue": 5,
+        "bestRating": 5
+      }
+    },
+    {
+      "@type": "Review",
+      "datePublished": "2026-08",
+      "reviewBody": "Previous reviews sweetest toward this place over others and they were spot on. One of the best places we’ve ever stayed. A home away from home with real dishes and pots and pans and anything at your fingertips you could need. Every detail thought of, and Kristine’s communication felt like you were crashing at a good friend’s place for the weekend.\n\nThe only thing not as described were the mountain views- even better than pictured! Look no further. Highly recommend.",
+      "reviewRating": {
+        "@type": "Rating",
+        "ratingValue": 5,
+        "bestRating": 5
+      }
     }
   ]
 };
+// Trip-type labels from the owner notes are not on the carousel, so they are
+// not added here. These three sit after the six reviews already on the page.
+const ADDED_GUEST_REVIEW_LABELS = ["October 2026", "July 2026", "August 2026"];
+function addedGuestReviewCards() {
+  const added = GUEST_REVIEW_JSON.review.slice(-ADDED_GUEST_REVIEW_LABELS.length);
+  return added.map(function (review, i) {
+    const paras = review.reviewBody.split("\n\n").map(function (p) {
+      return "              <p>" + p + "</p>";
+    }).join("\n");
+    return [
+      '          <article class="review">',
+      '            <div class="review-meta">',
+      '              <span class="review-stars" aria-label="5 out of 5 stars">★★★★★</span>',
+      '              <span class="review-dot" aria-hidden="true">·</span>',
+      '              <span class="review-date">' + ADDED_GUEST_REVIEW_LABELS[i] + "</span>",
+      "            </div>",
+      "            <blockquote>",
+      paras,
+      "            </blockquote>",
+      "          </article>"
+    ].join("\n");
+  });
+}
+function ensureAddedGuestReviews(html) {
+  const track = html.indexOf('id="rc-track"');
+  const controls = track < 0 ? -1 : html.indexOf('class="rc-controls"', track);
+  const section = track >= 0 && controls > track ? html.slice(track, controls) : "";
+  const cards = addedGuestReviewCards().filter(function (card) {
+    const marker = card.match(/<p>([^<]{24,80})/);
+    return marker && section.indexOf(marker[1]) === -1;
+  });
+  if (!cards.length) return html;
+  if (track < 0 || controls < 0) return html;
+  const closeTrack = html.lastIndexOf("</div>", controls);
+  if (closeTrack < track) return html;
+  return html.slice(0, closeTrack) + "\n" + cards.join("\n") + "\n        " + html.slice(closeTrack);
+}
+function guestReviewSchemaBlock() {
+  return '<script type="application/ld+json" id="bh-guest-review-schema">\n' + JSON.stringify(GUEST_REVIEW_JSON, null, 2) + "\n</script>";
+}
 function ensureGuestReviewSchema(html) {
-  if (html.includes('id="bh-guest-review-schema"')) return html;
-  const block = '<script type="application/ld+json" id="bh-guest-review-schema">\n' + JSON.stringify(GUEST_REVIEW_JSON, null, 2) + '\n</script>';
+  const block = guestReviewSchemaBlock();
+  const existing = /<script\b[^>]*\bid=["']bh-guest-review-schema["'][^>]*>[\s\S]*?<\/script>/i;
+  if (existing.test(html)) return html.replace(existing, block);
   const re = /<script\s+type=["']application\/ld\+json["'][^>]*>[\s\S]*?"@type"\s*:\s*"VacationRental"[\s\S]*?<\/script>/i;
   if (re.test(html)) return html.replace(re, function (m) { return m + "\n" + block; });
   if (html.includes("</head>")) return html.replace("</head>", block + "</head>");
@@ -3047,6 +3118,11 @@ async function maybeRewriteHtml(request, env, res) {
   {
     const homePath = new URL(request.url).pathname;
     if (homePath === "/" || homePath === "/index.html") {
+      const withCards = ensureAddedGuestReviews(html);
+      if (withCards !== html) {
+        html = withCards;
+        changed = true;
+      }
       const reviewed = ensureGuestReviewSchema(html);
       if (reviewed !== html) {
         html = reviewed;

@@ -1,4 +1,12 @@
 import { EmailMessage } from "cloudflare:email";
+import {
+  HOUSE_SLEEPS,
+  QUOTE_LIMIT,
+  QUOTE_PERIOD_SECONDS,
+  parseGuestCount,
+  parseStayDate,
+  sanitizeContact
+} from "./guest-input.mjs";
 
 const TRACKING_JS = "/*\n * Breckhaus Aframe — Meta Pixel + GA4 scaffold\n *\n * META_PIXEL_ID is still the placeholder. fbevents.js is not requested until\n * Oliver pastes the numeric Pixel ID from Events Manager.\n * GA4_MEASUREMENT_ID is set. gtag.js loads for that property.\n *\n * Event choice (this site is one property page; booking is a request, not a charge):\n *   ViewContent          once per page that contains #property.\n *                        There is no separate property URL. index.html is the listing.\n *   Schedule             when a guest clicks a link to #book (fixed nav\n *                        \"Check Availability\" and footer \"Book Direct\" are the\n *                        same in-page booking flow) and once when they first\n *                        click into the Hospitable booking panel.\n *                        Schedule, not Lead: the click starts date selection.\n *                        It does not submit guest details.\n *   CompleteRegistration only if the guest comes back to this site with\n *                        ?booking=confirmed (or #booking-confirmed) after the\n *                        Hospitable request. Not Purchase: the widget's Reserve\n *                        step is \"Request to book\" and says the guest is not\n *                        charged yet. The request itself finishes on\n *                        booking.hospitable.com, which this repo cannot tag.\n *                        If Review & Confirm actually captures payment, change\n *                        this one event to Purchase / GA4 purchase.\n *\n * Page hits: Meta PageView once (base code) and GA4 page_view once (config).\n * ViewContent is an extra event, not a second pageview.\n */\n(function () {\n  if (window.BreckhausTracking && window.BreckhausTracking.installed) return;\n\n  var META_PIXEL_ID = \"META_PIXEL_ID\";\n  var GA4_MEASUREMENT_ID = \"G-L4XM6LG9WK\";\n\n  var LISTING = {\n    content_name: \"Breckhaus Aframe\",\n    content_category: \"vacation_rental\",\n    content_type: \"home_listing\",\n    content_ids: [\"breckhaus-aframe\"]\n  };\n\n  function isPixelId(id) {\n    return /^\\d{8,20}$/.test(id);\n  }\n  function isMeasurementId(id) {\n    return /^G-[A-Z0-9]{4,}$/.test(id);\n  }\n\n  var metaReady = isPixelId(META_PIXEL_ID);\n  var gaReady = isMeasurementId(GA4_MEASUREMENT_ID);\n  var events = [];\n\n  var status = {\n    installed: true,\n    meta: metaReady ? \"ready\" : \"placeholder\",\n    ga4: gaReady ? \"ready\" : \"placeholder\",\n    events: events\n  };\n  window.BreckhausTracking = status;\n\n  function remember(channel, name, params) {\n    events.push({ channel: channel, name: name, params: params, at: Date.now() });\n  }\n\n  function loadMeta() {\n    if (window.fbq) {\n      status.meta = \"skipped_existing_fbq\";\n      return;\n    }\n    !function (f, b, e, v, n, t, s) {\n      if (f.fbq) return;\n      n = f.fbq = function () {\n        n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments);\n      };\n      if (!f._fbq) f._fbq = n;\n      n.push = n;\n      n.loaded = !0;\n      n.version = \"2.0\";\n      n.queue = [];\n      t = b.createElement(e);\n      t.async = !0;\n      t.src = v;\n      s = b.getElementsByTagName(e)[0];\n      s.parentNode.insertBefore(t, s);\n    }(window, document, \"script\", \"https://connect.facebook.net/en_US/fbevents.js\");\n    window.fbq(\"init\", META_PIXEL_ID);\n    window.fbq(\"track\", \"PageView\");\n    remember(\"meta\", \"PageView\", {});\n  }\n\n  function loadGa4() {\n    if (window.gtag || (window.dataLayer && window.google_tag_data)) {\n      status.ga4 = \"skipped_existing_gtag\";\n      return;\n    }\n    window.dataLayer = window.dataLayer || [];\n    window.gtag = function () { window.dataLayer.push(arguments); };\n    window.gtag(\"js\", new Date());\n    window.gtag(\"config\", GA4_MEASUREMENT_ID, { send_page_view: true });\n    var s = document.createElement(\"script\");\n    s.async = true;\n    s.src = \"https://www.googletagmanager.com/gtag/js?id=\" + encodeURIComponent(GA4_MEASUREMENT_ID);\n    document.head.appendChild(s);\n    remember(\"ga4\", \"page_view\", { send_page_view: true });\n  }\n\n  function meta(eventName, params) {\n    remember(\"meta\", eventName, params);\n    if (status.meta === \"ready\" && window.fbq) window.fbq(\"track\", eventName, params);\n  }\n\n  function ga(eventName, params) {\n    remember(\"ga4\", eventName, params);\n    if (status.ga4 === \"ready\" && window.gtag) window.gtag(\"event\", eventName, params);\n  }\n\n  function listingParams(extra) {\n    var params = {\n      content_name: LISTING.content_name,\n      content_category: LISTING.content_category,\n      content_type: LISTING.content_type,\n      content_ids: LISTING.content_ids\n    };\n    if (extra) {\n      for (var key in extra) {\n        if (Object.prototype.hasOwnProperty.call(extra, key)) params[key] = extra[key];\n      }\n    }\n    return params;\n  }\n\n  function trackViewContent() {\n    if (!document.getElementById(\"property\")) return;\n    var params = listingParams({ cta: \"property_page\" });\n    meta(\"ViewContent\", params);\n    ga(\"ViewContent\", params);\n  }\n\n  function trackSchedule(cta) {\n    var params = listingParams({ cta: cta });\n    meta(\"Schedule\", params);\n    ga(\"Schedule\", params);\n  }\n\n  function trackCompleteRegistration() {\n    var params = listingParams({ cta: \"booking_return\" });\n    var storageKey = \"breckhaus_complete_registration\";\n    try {\n      if (window.sessionStorage.getItem(storageKey)) return;\n      window.sessionStorage.setItem(storageKey, \"1\");\n    } catch (err) { /* private mode: still send once this load */ }\n    meta(\"CompleteRegistration\", params);\n    ga(\"CompleteRegistration\", params);\n  }\n\n  function bookingConfirmedInUrl() {\n    var query = new URLSearchParams(window.location.search);\n    if (query.get(\"booking\") === \"confirmed\") return true;\n    return window.location.hash === \"#booking-confirmed\";\n  }\n\n  function ctaName(anchor) {\n    if (anchor.closest && anchor.closest(\"nav\")) return \"sticky_nav\";\n    if (anchor.closest && anchor.closest(\"footer\")) return \"footer\";\n    return \"booking_link\";\n  }\n\n  if (metaReady) loadMeta();\n  if (gaReady) loadGa4();\n\n  trackViewContent();\n  if (bookingConfirmedInUrl()) trackCompleteRegistration();\n\n  document.addEventListener(\"click\", function (event) {\n    var anchor = event.target && event.target.closest ? event.target.closest('a[href=\"#book\"]') : null;\n    if (!anchor) return;\n    trackSchedule(ctaName(anchor));\n  }, true);\n\n  var panelTracked = false;\n  window.addEventListener(\"blur\", function () {\n    if (panelTracked) return;\n    var frame = document.getElementById(\"booking-iframe\");\n    if (frame && document.activeElement === frame) {\n      panelTracked = true;\n      trackSchedule(\"booking_panel\");\n    }\n  });\n})();\n";
 
@@ -3043,20 +3051,45 @@ async function handleAvailability(request, env) {
   return res;
 }
 
-async function handleBookLive(request) {
+// QUOTE_RATE_LIMITER namespace_id "81001": QUOTE_LIMIT requests per QUOTE_PERIOD_SECONDS
+// seconds per cf-connecting-ip. Workers enforces this per location, and the count is approximate.
+async function quoteLimitResponse(request, env) {
+  const limiter = env && env.QUOTE_RATE_LIMITER;
+  if (!limiter || typeof limiter.limit !== "function") return null;
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  if (!ip) return null;
+  let decision;
+  try {
+    decision = await limiter.limit({ key: ip });
+  } catch (err) {
+    console.log("quote rate limit failed: " + (err && err.message));
+    return null;
+  }
+  if (decision && decision.success) return null;
+  const h = new Headers({
+    "content-type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Retry-After": String(QUOTE_PERIOD_SECONDS),
+    "X-RateLimit-Limit": String(QUOTE_LIMIT)
+  });
+  applyRobotsTag(h, request);
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><meta name="robots" content="noindex,nofollow"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Please wait</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#12100e;color:#f2ede4;font:400 16px/1.5 Jost,system-ui,sans-serif;padding:24px}main{max-width:28rem}h1{font:500 13px/1.3 Jost,system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase;margin:0 0 12px}p{margin:0 0 18px;opacity:.9}a{color:#c6a36a}</style></head><body><main><h1>Please wait</h1><p>Too many date checks from this network. Please wait a minute and try again.</p><p><a href="/">Back to Breckhaus</a></p></main></body></html>`;
+  return new Response(html, { status: 429, headers: h });
+}
+
+async function handleBookLive(request, env) {
+  const limited = await quoteLimitResponse(request, env);
+  if (limited) return limited;
   const url = new URL(request.url);
   const SITE = "74e2ebe3";
   const PROP = "1419246";
   const checkin = url.searchParams.get("checkin") || "";
   const checkout = url.searchParams.get("checkout") || "";
-  const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
-  function readGuest(name, fallback) {
-    const raw = url.searchParams.get(name);
-    if (raw == null || raw === "" || !isFinite(Number(raw))) return fallback;
-    return Math.max(0, Math.floor(Number(raw)));
-  }
-  const adults = readGuest("adults", 2) || 2;
-  const children = readGuest("children", 0);
+  const adultsParsed = parseGuestCount(url.searchParams.get("adults"), 1, HOUSE_SLEEPS, 2);
+  const childrenParsed = parseGuestCount(url.searchParams.get("children"), 0, HOUSE_SLEEPS, 0);
+  const adults = adultsParsed.ok ? adultsParsed.value : 0;
+  const children = childrenParsed.ok ? childrenParsed.value : 0;
 
   function copyUtms(dest) {
     url.searchParams.forEach(function (v, k) {
@@ -3067,7 +3100,7 @@ async function handleBookLive(request) {
   function widgetUrl() {
     const u = new URL("https://booking.hospitable.com/widget/" + SITE + "/" + PROP);
     u.searchParams.set("theme", "boutique");
-    if (ymdRe.test(checkin) && ymdRe.test(checkout)) {
+    if (parseStayDate(checkin) && parseStayDate(checkout)) {
       u.searchParams.set("checkin", checkin);
       u.searchParams.set("checkout", checkout);
       u.searchParams.set("adults", String(adults));
@@ -3104,8 +3137,11 @@ async function handleBookLive(request) {
     return "";
   }
 
-  if (!ymdRe.test(checkin) || !ymdRe.test(checkout) || checkout <= checkin) {
+  if (!parseStayDate(checkin) || !parseStayDate(checkout) || checkout <= checkin) {
     return htmlPage("Choose dates", `<h1>Choose your dates</h1><p>Checkout must be after check-in. Use Reserve in the header to pick a stay, then continue.</p><p><a href="/">Back to Breckhaus</a></p>`);
+  }
+  if (!adultsParsed.ok || !childrenParsed.ok || adults + children > HOUSE_SLEEPS) {
+    return htmlPage("Choose dates", `<h1>Choose your dates</h1><p>Guest counts must be whole numbers, and this house sleeps ${HOUSE_SLEEPS}. Use Reserve in the header to pick a stay, then continue.</p><p><a href="/">Back to Breckhaus</a></p>`);
   }
 
   let quoteRes, quoteText;
@@ -3184,7 +3220,7 @@ var worker_default = {
       return new Response(JSON.stringify({ ok: false, error: "not_found" }), { status: 404, headers: h });
     }
     if (url.pathname === "/book" || url.pathname === "/book/") {
-      if (isLiveHost(request)) return handleBookLive(request);
+      if (isLiveHost(request)) return handleBookLive(request, env);
       const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><meta name="robots" content="noindex,nofollow"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Opening booking…</title>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#12100e;color:#f2ede4;font:500 15px/1.5 system-ui,sans-serif}p{opacity:.85}</style></head><body><p>Opening booking request…</p>
 <script>
@@ -3198,8 +3234,21 @@ var worker_default = {
     location.replace(u.href);
   }
   var checkin=q.get('checkin'), checkout=q.get('checkout');
-  if(!checkin||!checkout){ toWidget(); return; }
-  var adults=+(q.get('adults')||2), children=+(q.get('children')||0);
+  function realYmd(s){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(s||'')) return false;
+    var p=s.split('-'), y=+p[0], m=+p[1], d=+p[2], dt=new Date(Date.UTC(y, m-1, d));
+    return dt.getUTCFullYear()===y && dt.getUTCMonth()===m-1 && dt.getUTCDate()===d;
+  }
+  function guestOk(v, min, max){
+    if(v==null || v==='') return true;
+    if(!/^\d{1,2}$/.test(v)) return false;
+    var n=+v;
+    return n>=min && n<=max;
+  }
+  var adultsRaw=q.get('adults'), childrenRaw=q.get('children');
+  var adults=adultsRaw==null || adultsRaw==='' ? 2 : +adultsRaw;
+  var children=childrenRaw==null || childrenRaw==='' ? 0 : +childrenRaw;
+  if(!realYmd(checkin)||!realYmd(checkout)||checkout<=checkin||!guestOk(adultsRaw,1,8)||!guestOk(childrenRaw,0,8)||adults+children>8){ toWidget(); return; }
   var body={num_guests:{adults:adults,children:children,infants:0,pets:0},checkin:checkin,checkout:checkout,site_id:SITE};
   fetch('https://api.hospitable.com/bookings/api/properties/'+PROP+'/quote',{
     method:'POST',headers:{'content-type':'application/json','accept':'application/json'},
@@ -3414,26 +3463,21 @@ async function handleContact(request, env) {
     return cJson({ ok: false, error: "bad_request" }, 400, request);
   }
   if (!d || typeof d !== "object") return cJson({ ok: false, error: "bad_request" }, 400, request);
-  const clean = (v) => typeof v === "string" ? v.replace(/\r\n?/g, "\n").trim() : "";
-  const name = clean(d.name).replace(/[\n\t]+/g, " ");
-  const email = clean(d.email);
-  const message = clean(d.message);
-  const hp = clean(d.website || d.company || d._hp);
-  if (hp) return cJson({ ok: false, error: "bad_request" }, 400, request);
-  if (!name || name.length > 100) return cJson({ ok: false, error: "invalid_name" }, 400, request);
-  if (email.length > 254 || !/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(email)) return cJson({ ok: false, error: "invalid_email" }, 400, request);
-  if (!message || message.length > 5e3) return cJson({ ok: false, error: "invalid_message" }, 400, request);
+  const fields = sanitizeContact(d);
+  if (!fields.ok) return cJson({ ok: false, error: fields.error }, 400, request);
+  const name = fields.name;
+  const email = fields.email;
   const to = "breckhausaframe@gmail.com";
   const from = "form@breckhausaframe.com";
   const ts = new Date().toISOString();
-  const safeName = name.replace(/[^\x20-\x7E]/g, "?").replace(/["\\]/g, "");
+  const displayName = /^[\x20-\x7E]+$/.test(name) ? '"' + name + '"' : "=?UTF-8?B?" + b64(name) + "?=";
   const subj = "Website message from " + name;
   const encSubj = /^[\x20-\x7E]*$/.test(subj) ? subj : "=?UTF-8?B?" + b64(subj) + "?=";
-  const body = "Name: " + name + "\nEmail: " + email + "\nTime: " + ts + "\n\nMessage:\n" + message + "\n";
+  const body = "Name: " + fields.escaped.name + "\nEmail: " + fields.escaped.email + "\nTime: " + ts + "\n\nMessage:\n" + fields.escaped.message + "\n";
   const raw = [
     'From: "Breckhaus website" <' + from + ">",
     "To: <" + to + ">",
-    "Reply-To: " + (safeName ? '"' + safeName + '" ' : "") + "<" + email + ">",
+    "Reply-To: " + displayName + " <" + email + ">",
     "Subject: " + encSubj,
     "Date: " + new Date().toUTCString().replace("GMT", "+0000"),
     "Message-ID: <" + crypto.randomUUID() + "@breckhausaframe.com>",

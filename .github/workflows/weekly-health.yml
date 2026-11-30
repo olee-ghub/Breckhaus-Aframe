@@ -1,19 +1,23 @@
 # Monitoring only. Requests the live site and writes $GITHUB_STEP_SUMMARY.
-# No secrets, no deploy, and no notification into the Cursor project chat.
+# No secrets, no deploy, no email, and no notification into the Cursor project chat.
 # The cron expression is UTC.
 
-name: Weekly site health
+name: Site health
 
 on:
   schedule:
     # GitHub Actions cron is always UTC.
-    # Monday 14:00 UTC is 7:00 AM Mountain Standard Time
+    # Monday and Thursday 14:00 UTC is 7:00 AM Mountain Standard Time
     # (America/Denver in winter) and 8:00 AM Mountain Daylight Time.
-    - cron: "0 14 * * 1"
+    - cron: "0 14 * * 1,4"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# Stored for a later always-on check. This workflow does not send email.
+env:
+  ALERT_EMAIL: olee28@yahoo.com
 
 jobs:
   health:
@@ -26,14 +30,15 @@ jobs:
         run: |
           python3 - << 'PY'
           #!/usr/bin/env python3
-          """Live weekly health check for breckhausaframe.com.
+          """Live health check for breckhausaframe.com.
 
-          GitHub Actions cron is UTC. This job is scheduled Monday 14:00 UTC,
-          which is 7:00 AM Mountain Standard Time (America/Denver in winter)
-          and 8:00 AM Mountain Daylight Time.
+          GitHub Actions cron is UTC. This job is scheduled Monday and Thursday
+          14:00 UTC, which is 7:00 AM Mountain Standard Time (America/Denver in
+          winter) and 8:00 AM Mountain Daylight Time.
 
-          Monitoring only: no deploy, no secrets, no site edits. Results are
-          written to $GITHUB_STEP_SUMMARY. This job cannot post to chat.
+          Monitoring only: no deploy, no secrets, no site edits, no email.
+          Results are written to $GITHUB_STEP_SUMMARY. This job cannot post
+          to chat. ALERT_EMAIL is stored for a later check and is not used here.
           """
 
           from __future__ import annotations
@@ -636,15 +641,16 @@ jobs:
           def render(failures: list[str], sections: list[str]) -> str:
               result = "fail" if failures else "pass"
               header = [
-                  "# Weekly site health",
+                  "# Site health",
                   "",
                   f"Result: **{result}**",
                   "",
-                  "Schedule: `0 14 * * 1` (Monday 14:00 UTC). GitHub Actions cron is UTC. "
-                  "That is 7:00 AM Mountain Standard Time (America/Denver in winter) and "
-                  "8:00 AM Mountain Daylight Time.",
+                  "Schedule: `0 14 * * 1,4` (Monday and Thursday 14:00 UTC). "
+                  "GitHub Actions cron is UTC. That is 7:00 AM Mountain Standard Time "
+                  "(America/Denver in winter) and 8:00 AM Mountain Daylight Time.",
                   "",
-                  "This job only writes this step summary. It cannot post into the Cursor project chat.",
+                  "This job only writes this step summary. It does not send email. "
+                  "It cannot post into the Cursor project chat.",
                   "",
               ]
               if failures:

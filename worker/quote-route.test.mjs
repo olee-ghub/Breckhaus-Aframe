@@ -26,6 +26,26 @@ function liveQuoteRequest() {
   return fetchUrl[1] + prop[1] + fetchUrl[2];
 }
 
+test("reserve sheet uses the live nightly quote and the 45-day headline", () => {
+  const start = workerSource.indexOf("const V303_RESERVE_INJECT");
+  const end = workerSource.indexOf("async function maybeRewriteHtml");
+  assert.ok(start >= 0 && end > start, "reserve sheet inject is missing");
+  const inject = workerSource.slice(start, end);
+  assert.match(inject, /Full refund if you cancel 45 or more days out\./);
+  assert.match(inject, />see full policy</);
+  assert.equal(inject.includes("<strong>Full refund if you cancel 45"), false);
+  assert.equal(inject.includes("<b>Full refund if you cancel 45"), false);
+  assert.match(inject, /per_night_sub_total/);
+  assert.match(inject, /https:\/\/api\.hospitable\.com\/bookings\/api\/properties\/1419246\/quote/);
+  assert.match(inject, /Maximum 8 guests\. Pets are not allowed\./);
+  assert.equal(/\$\d[\d,]*(?:\.\d{2})?\s+per night/.test(inject), false);
+  const book = workerSource.slice(
+    workerSource.indexOf("async function handleBookLive"),
+    workerSource.indexOf("\nvar worker_default")
+  );
+  assert.match(book, /https:\/\/api\.hospitable\.com\/bookings\/api\/properties\/" \+ PROP \+ "\/quote/);
+});
+
 test("live quote request does not use the /widget path", () => {
   const url = new URL(liveQuoteRequest());
   const segments = url.pathname.split("/").filter(Boolean);

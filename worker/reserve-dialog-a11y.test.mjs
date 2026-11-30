@@ -26,18 +26,20 @@ test("dialog quote request stays on the property quote route", () => {
   assert.equal(url.includes("widget"), false);
 });
 
-test("cancellation stays one unbolded line and the quote is the Hospitable total", () => {
+test("reserve sheet drops the refund line and keeps the Hospitable total", () => {
   assert.equal(inject.includes("Choose check-in, checkout, and guests."), false);
   assert.equal(inject.includes("Pets are not allowed"), false);
   assert.equal(inject.includes("Maximum 8 guests."), true);
   assert.equal(inject.includes("security_deposit"), false);
   assert.equal(inject.includes("data.total"), true);
   assert.equal(inject.includes("aria-expanded"), true);
+  assert.equal(inject.includes("Full refund if you cancel 45 or more days out."), false);
+  assert.equal(inject.includes("See refund policy in FAQ"), false);
+  assert.equal(inject.includes("see an FAQ"), false);
   assert.equal(
-    inject.includes('Full refund if you cancel 45 or more days out. <a class="bh302-policy-more" id="bh302-policy" href="#cancellation">See refund policy in FAQ</a>'),
+    inject.includes('<p class="bh302-policy"><a class="bh302-policy-more" id="bh302-policy" href="#cancellation">See cancellation policy in FAQ</a></p>'),
     true
   );
-  assert.equal(inject.includes("see an FAQ"), false);
   assert.equal(inject.includes("font-size:smaller!important"), true);
   assert.equal(inject.includes("per_night_sub_total"), true);
   assert.equal(inject.includes("font-weight:400"), true);

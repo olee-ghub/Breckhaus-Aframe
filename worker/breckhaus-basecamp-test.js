@@ -3174,7 +3174,39 @@ async function handleAvailability(request, env) {
   return res;
 }
 
-async function handleBookLive(request) {
+// QUOTE_RATE_LIMITER namespace_id "81001": QUOTE_LIMIT requests per QUOTE_PERIOD_SECONDS
+// seconds per cf-connecting-ip. Workers enforces this per location, and the count is approximate.
+const QUOTE_LIMIT = 15;
+const QUOTE_PERIOD_SECONDS = 60;
+
+async function quoteLimitResponse(request, env) {
+  const limiter = env && env.QUOTE_RATE_LIMITER;
+  if (!limiter || typeof limiter.limit !== "function") return null;
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  if (!ip) return null;
+  let decision;
+  try {
+    decision = await limiter.limit({ key: ip });
+  } catch (err) {
+    console.log("quote rate limit failed: " + (err && err.message));
+    return null;
+  }
+  if (decision && decision.success) return null;
+  const h = new Headers({
+    "content-type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Retry-After": String(QUOTE_PERIOD_SECONDS),
+    "X-RateLimit-Limit": String(QUOTE_LIMIT)
+  });
+  applyRobotsTag(h, request);
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><meta name="robots" content="noindex,nofollow"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Please wait</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#12100e;color:#f2ede4;font:400 16px/1.5 Jost,system-ui,sans-serif;padding:24px}main{max-width:28rem}h1{font:500 13px/1.3 Jost,system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase;margin:0 0 12px}p{margin:0 0 18px;opacity:.9}a{color:#c6a36a}</style></head><body><main><h1>Please wait</h1><p>Too many date checks from this network. Please wait a minute and try again.</p><p><a href="/">Back to Breckhaus</a></p></main></body></html>`;
+  return new Response(html, { status: 429, headers: h });
+}
+
+async function handleBookLive(request, env) {
+  const limited = await quoteLimitResponse(request, env);
+  if (limited) return limited;
   const url = new URL(request.url);
   const SITE = "74e2ebe3";
   const PROP = "1419246";
@@ -3315,7 +3347,7 @@ var worker_default = {
       return new Response(JSON.stringify({ ok: false, error: "not_found" }), { status: 404, headers: h });
     }
     if (url.pathname === "/book" || url.pathname === "/book/") {
-      if (isLiveHost(request)) return handleBookLive(request);
+      if (isLiveHost(request)) return handleBookLive(request, env);
       const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><meta name="robots" content="noindex,nofollow"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Opening booking…</title>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#12100e;color:#f2ede4;font:500 15px/1.5 system-ui,sans-serif}p{opacity:.85}</style></head><body><p>Opening booking request…</p>
 <script>

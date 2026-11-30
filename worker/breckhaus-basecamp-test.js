@@ -11,7 +11,8 @@ const CACHE_BUSTER_FROM = "v=text1";
 const CACHE_BUSTER_TO = "v=hq2";
 
 const LIVE_HOSTS = new Set(["breckhausaframe.com", "www.breckhausaframe.com"]);
-const LIVE_TITLE = "Breckhaus Aframe · Breckenridge Vacation Rental, Sleeps 8";
+const LIVE_TITLE = "Breckhaus Aframe · Luxury A-Frame in Breckenridge";
+const LIVE_DESCRIPTION = "Breckenridge vacation rental: a luxury A-frame mountain getaway for 8, with a hot tub, barrel sauna, and Mt. Quandary views, twelve minutes from downtown.";
 const LIVE_TITLE_FROM = "Base Camp Photos · Breckhaus Aframe · Breckenridge Vacation Rental, Sleeps 8";
 
 function isLiveHost(request) {
@@ -50,6 +51,110 @@ function ensureCanonical(html, request) {
   return { html, changed: false };
 }
 // END bh-discovery-v1
+
+// Guest reviews from the visible #reviews section. Kept beside the
+// VacationRental draft, not inside it. The page shows no reviewer names.
+const GUEST_REVIEW_JSON = {
+  "@context": "https://schema.org",
+  "@type": "LodgingBusiness",
+  "name": "Breckhaus Aframe",
+  "url": "https://www.breckhausaframe.com/",
+  "aggregateRating": {
+    "@type": "AggregateRating",
+    "ratingValue": 5,
+    "bestRating": 5,
+    "ratingCount": 6,
+    "reviewCount": 6
+  },
+  "review": [
+    {
+      "@type": "Review",
+      "datePublished": "2026-07",
+      "reviewBody": "We loved Kristine’s house. I thought it was even more stunning than the photos. The view over Quandary peak is mesmerizing!\n\nThe set up was perfect for our two families, with plenty of activities to entertain our teenagers from the fussball table, board games, Xbox and hot tub.\n\nThe house was peaceful while being close to Breck and all the restaurants and activities there. Thanks Kristine!",
+      "reviewRating": {
+        "@type": "Rating",
+        "ratingValue": 5,
+        "bestRating": 5
+      }
+    },
+    {
+      "@type": "Review",
+      "datePublished": "2025-12",
+      "reviewBody": "Breckhaus is amazing! We loved every moment of our stay there. Modern, spacious, very nicely furnished and equipped, clean and fresh, and a wonderfully peaceful setting with an amazing view. Fabulous attention to detail, plus Kristine being a terrific host, made us feel so very welcome. I thoroughly recommend Breckhaus to anyone seeking the perfect mountain getaway, it is wonderful and quite probably the nicest AirBnB we have ever stayed at. If I were to live in the mountains, this is where I would choose! Go book it, and enjoy!",
+      "reviewRating": {
+        "@type": "Rating",
+        "ratingValue": 5,
+        "bestRating": 5
+      }
+    },
+    {
+      "@type": "Review",
+      "datePublished": "2026-06",
+      "reviewBody": "Such an amazing place in Breckenridge! The A-Frame was the cleanest Airbnb we have ever stayed at! It is stocked with everything you need to have a memorable trip. Our family of 4 thoroughly enjoyed our time sitting around the fire and spending time in the hot tub. Kristine is very responsive and a wonderful host! :) We hope to be able to return someday!",
+      "reviewRating": {
+        "@type": "Rating",
+        "ratingValue": 5,
+        "bestRating": 5
+      }
+    },
+    {
+      "@type": "Review",
+      "datePublished": "2026-03",
+      "reviewBody": "We’ve stayed at lots of Airbnb’s around the world and this one is my very favorite!! It’s absolutely stunning. And in the greatest location. Just enough outside of town to feel peaceful but close enough to drive for dinner. The house was pristine. They even left snacks for us. The deck is a favorite spot to have a fire and soak in the beauty. The primary suite is spacious and luxurious. The hot tub was perfect. I can’t recommend this house and host enough!",
+      "reviewRating": {
+        "@type": "Rating",
+        "ratingValue": 5,
+        "bestRating": 5
+      }
+    },
+    {
+      "@type": "Review",
+      "datePublished": "2026-01",
+      "reviewBody": "We had a wonderful stay here and couldn’t recommend it more. The place was absolutely beautiful and spotless—everything felt fresh, well cared for, and thoughtfully designed. Check-in was seamless, and the host was incredibly communicative and easy to work with from start to finish. Honestly, it felt more like staying in a high-end hotel than a typical Airbnb, but with all the comfort and privacy of a home. We would absolutely stay here again next time we’re in Breckenridge. Thanks again!",
+      "reviewRating": {
+        "@type": "Rating",
+        "ratingValue": 5,
+        "bestRating": 5
+      }
+    },
+    {
+      "@type": "Review",
+      "datePublished": "2025-05",
+      "reviewBody": "Words will not do justice to this amazing property. The home is in perfect condition and the views from the expansive windows are amazing including a personal visit from the local resident moose. Kristine has thought of everything including so many little details that were enjoyed by all - from the Smores kit to enjoy by the firepit to a modern phonograph with a variety of our favorite artists on vinyl. Hoping we didn’t wear out the Beastie Boys albums !! We have had the privilege to stay in homes around the world and this property is truly world class in every way. Close to everything and yet located in a very private setting. Anybody planning a visit to Breckenridge who is lucky enough to find a vacancy at Breckhouse A Frame will not be disappointed !!",
+      "reviewRating": {
+        "@type": "Rating",
+        "ratingValue": 5,
+        "bestRating": 5
+      }
+    }
+  ]
+};
+function ensureGuestReviewSchema(html) {
+  if (html.includes('id="bh-guest-review-schema"')) return html;
+  const block = '<script type="application/ld+json" id="bh-guest-review-schema">\n' + JSON.stringify(GUEST_REVIEW_JSON, null, 2) + '\n</script>';
+  const re = /<script\s+type=["']application\/ld\+json["'][^>]*>[\s\S]*?"@type"\s*:\s*"VacationRental"[\s\S]*?<\/script>/i;
+  if (re.test(html)) return html.replace(re, function (m) { return m + "\n" + block; });
+  if (html.includes("</head>")) return html.replace("</head>", block + "</head>");
+  return html;
+}
+function setMetaTag(html, attr, key, content) {
+  const tag = '<meta ' + attr + '="' + key + '" content="' + content.replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '" />';
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp('<meta\\s+[^>]*\\b' + attr + '=(["\'])' + escaped + '\\1[^>]*>', "i");
+  if (re.test(html)) return html.replace(re, tag);
+  if (html.includes("</head>")) return html.replace("</head>", tag + "</head>");
+  return html;
+}
+function applyLiveListingMeta(html) {
+  let next = html.replace(/<title>[\s\S]*?<\/title>/i, "<title>" + LIVE_TITLE + "</title>");
+  next = setMetaTag(next, "name", "description", LIVE_DESCRIPTION);
+  next = setMetaTag(next, "property", "og:title", LIVE_TITLE);
+  next = setMetaTag(next, "property", "og:description", LIVE_DESCRIPTION);
+  next = setMetaTag(next, "name", "twitter:title", LIVE_TITLE);
+  next = setMetaTag(next, "name", "twitter:description", LIVE_DESCRIPTION);
+  return next;
+}
+
 
 
 // Caller logo mark (cropped, no wordmark text) served from R2
@@ -499,7 +604,7 @@ async function maybeRewriteHtml(request, env, res) {
       if (tc < 0) return;
       var cur = html.slice(ti, tc + tClose.length);
       if (cur.indexOf("Base Camp Photos") >= 0 || cur.indexOf("TEST") >= 0) {
-        html = html.slice(0, ti) + "<title>Breckhaus Aframe · Breckenridge Vacation Rental, Sleeps 8</title>" + html.slice(tc + tClose.length);
+        html = html.slice(0, ti) + "<title>" + LIVE_TITLE + "</title>" + html.slice(tc + tClose.length);
         changed = true;
       }
     })();
@@ -2927,6 +3032,24 @@ async function maybeRewriteHtml(request, env, res) {
       changed = true;
     } else if (html.includes("</head>")) {
       html = html.replace("</head>", trackingTag + "</head>");
+      changed = true;
+    }
+  }
+
+  {
+    const homePath = new URL(request.url).pathname;
+    if (homePath === "/" || homePath === "/index.html") {
+      const reviewed = ensureGuestReviewSchema(html);
+      if (reviewed !== html) {
+        html = reviewed;
+        changed = true;
+      }
+    }
+  }
+  if (isLiveHomepage(request)) {
+    const listed = applyLiveListingMeta(html);
+    if (listed !== html) {
+      html = listed;
       changed = true;
     }
   }

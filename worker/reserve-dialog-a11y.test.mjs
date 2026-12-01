@@ -26,13 +26,21 @@ test("dialog quote request stays on the property quote route", () => {
   assert.equal(url.includes("widget"), false);
 });
 
-test("reserve sheet drops the refund line and keeps the Hospitable total", () => {
+test("reserve popup shows dates and guests without a price", () => {
   assert.equal(inject.includes("Choose check-in, checkout, and guests."), false);
   assert.equal(inject.includes("Pets are not allowed"), false);
   assert.equal(inject.includes("Maximum 8 guests."), true);
+  assert.equal(inject.includes(">Clear<"), true);
+  assert.equal(inject.includes(">Continue<"), true);
+  assert.equal(inject.includes("location.href=bookPath()"), true);
   assert.equal(inject.includes("security_deposit"), false);
-  assert.equal(inject.includes("data.total"), true);
-  assert.equal(inject.includes("aria-expanded"), true);
+  assert.equal(inject.includes("Checking the total"), false);
+  assert.equal(inject.includes("bh302-rate"), false);
+  assert.equal(inject.includes("data.total"), false);
+  assert.equal(inject.includes("per_night_sub_total"), false);
+  assert.equal(inject.includes("Cleaning fee"), false);
+  assert.equal(inject.includes("Service fee"), false);
+  assert.equal(inject.includes("Estimated taxes"), false);
   assert.equal(inject.includes("Full refund if you cancel 45 or more days out."), false);
   assert.equal(inject.includes("See refund policy in FAQ"), false);
   assert.equal(inject.includes("see an FAQ"), false);
@@ -41,9 +49,13 @@ test("reserve sheet drops the refund line and keeps the Hospitable total", () =>
     true
   );
   assert.equal(inject.includes("font-size:smaller!important"), true);
-  assert.equal(inject.includes("per_night_sub_total"), true);
   assert.equal(inject.includes("font-weight:400"), true);
   assert.equal(inject.includes("<strong>"), false);
+  const dialog = inject.slice(inject.indexOf('<dialog id="bh-v302-dlg"'), inject.indexOf("<script"));
+  const script = inject.slice(inject.indexOf("<script"));
+  assert.equal(/\$\d/.test(dialog), false);
+  assert.equal(/\$\d/.test(script), false);
+  assert.equal(script.includes("function refreshQuote(){}"), true);
 });
 
 test("phone sheet rules are still the live sheet", () => {

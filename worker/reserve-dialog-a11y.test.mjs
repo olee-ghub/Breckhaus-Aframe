@@ -26,36 +26,48 @@ test("dialog quote request stays on the property quote route", () => {
   assert.equal(url.includes("widget"), false);
 });
 
-test("reserve popup shows dates and guests without a price", () => {
-  assert.equal(inject.includes("Choose check-in, checkout, and guests."), false);
-  assert.equal(inject.includes("Pets are not allowed"), false);
+test("reserve popup shows five price lines between the guest cap and the FAQ link", () => {
   assert.equal(inject.includes("Maximum 8 guests."), true);
   assert.equal(inject.includes(">Clear<"), true);
   assert.equal(inject.includes(">Continue<"), true);
   assert.equal(inject.includes("location.href=bookPath()"), true);
   assert.equal(inject.includes("security_deposit"), false);
   assert.equal(inject.includes("Checking the total"), false);
-  assert.equal(inject.includes("bh302-rate"), false);
-  assert.equal(inject.includes("data.total"), false);
-  assert.equal(inject.includes("per_night_sub_total"), false);
-  assert.equal(inject.includes("Cleaning fee"), false);
-  assert.equal(inject.includes("Service fee"), false);
-  assert.equal(inject.includes("Estimated taxes"), false);
+  assert.equal(inject.includes("data.total"), true);
+  assert.equal(inject.includes("Cleaning fee"), true);
+  assert.equal(inject.includes("Service fee"), true);
+  assert.equal(inject.includes("Estimated taxes"), true);
   assert.equal(inject.includes("Full refund if you cancel 45 or more days out."), false);
   assert.equal(inject.includes("See refund policy in FAQ"), false);
-  assert.equal(inject.includes("see an FAQ"), false);
-  assert.equal(
-    inject.includes('<p class="bh302-policy"><a class="bh302-policy-more" id="bh302-policy" href="#cancellation">See cancellation policy in FAQ</a></p>'),
-    true
-  );
-  assert.equal(inject.includes("font-size:smaller!important"), true);
-  assert.equal(inject.includes("font-weight:400"), true);
-  assert.equal(inject.includes("<strong>"), false);
+  assert.equal(inject.includes("font-size:smaller!important"), false);
+  assert.equal(inject.includes("max-width:26rem"), true);
+  assert.equal(inject.includes("font:400 14px/1"), true);
+  assert.equal(inject.includes("padding:6px 16px 0"), true);
   const dialog = inject.slice(inject.indexOf('<dialog id="bh-v302-dlg"'), inject.indexOf("<script"));
+  const order = [
+    "bh302-cal",
+    "Adults",
+    "Children",
+    "Maximum 8 guests.",
+    "bh302-q-night",
+    "bh302-q-clean",
+    "bh302-q-service",
+    "Estimated taxes",
+    "bh302-q-total",
+    "See cancellation policy in FAQ",
+    ">Clear<",
+    ">Continue<"
+  ];
+  let at = -1;
+  for (const mark of order) {
+    const next = dialog.indexOf(mark);
+    assert.ok(next > at, mark);
+    at = next;
+  }
   const script = inject.slice(inject.indexOf("<script"));
   assert.equal(/\$\d/.test(dialog), false);
-  assert.equal(/\$\d/.test(script), false);
-  assert.equal(script.includes("function refreshQuote(){}"), true);
+  assert.equal(script.includes("function refreshQuote(){}"), false);
+  assert.equal(script.includes("moneyString(data.total)"), true);
 });
 
 test("phone sheet rules are still the live sheet", () => {

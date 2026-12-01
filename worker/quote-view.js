@@ -144,4 +144,18 @@ function priceDisplayMode(entry, now, inflight) {
   return "confirmed";
 }
 
-export { formatUsdFromCents, quoteView, cachedEntry, priceDisplayMode };
+// Lengths to warm before a guest picks checkout. The minimum stay, a 3-night
+// stay, and a week. Duplicates are dropped. Callers still check that the
+// checkout is legal.
+function likelyStayLengths(minStay) {
+  var min = Math.round(Number(minStay));
+  if (!isFinite(min) || min < 1) min = 1;
+  var lengths = [min];
+  var extras = [3, 7];
+  for (var i = 0; i < extras.length; i++) {
+    if (extras[i] > min && lengths.indexOf(extras[i]) === -1) lengths.push(extras[i]);
+  }
+  return lengths;
+}
+
+export { formatUsdFromCents, quoteView, cachedEntry, priceDisplayMode, likelyStayLengths };

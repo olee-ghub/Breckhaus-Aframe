@@ -41,8 +41,10 @@ test("reserve popup shows five price lines between the guest cap and the FAQ lin
   assert.equal(inject.includes("See refund policy in FAQ"), false);
   assert.equal(inject.includes("font-size:smaller!important"), false);
   assert.equal(inject.includes("max-width:26rem"), true);
-  assert.equal(inject.includes("font:400 14px/1"), true);
+  assert.equal(inject.includes("font:400 15px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
+  assert.equal(inject.includes("Refundable security deposit — $1,000"), true);
+  assert.equal(inject.includes("nightLineLabel"), true);
   const dialog = inject.slice(inject.indexOf('<dialog id="bh-v302-dlg"'), inject.indexOf("<script"));
   const order = [
     "bh302-cal",
@@ -54,6 +56,7 @@ test("reserve popup shows five price lines between the guest cap and the FAQ lin
     "bh302-q-service",
     "Estimated taxes",
     "bh302-q-total",
+    "Refundable security deposit — $1,000",
     "See cancellation policy in FAQ",
     ">Clear<",
     ">Continue<"
@@ -65,14 +68,16 @@ test("reserve popup shows five price lines between the guest cap and the FAQ lin
     at = next;
   }
   const script = inject.slice(inject.indexOf("<script"));
-  assert.equal(/\$\d/.test(dialog), false);
+  assert.equal(/\$\d/.test(dialog.replace("Refundable security deposit — $1,000", "")), false);
   assert.equal(script.includes("function refreshQuote(){}"), false);
   assert.equal(script.includes("moneyString(data.total)"), true);
 });
 
 test("phone sheet rules are still the live sheet", () => {
   assert.equal(phone.includes('id="bh-v306-phone-type"'), true);
-  assert.equal(phone.includes("bottom:3rem!important"), true);
+  assert.equal(phone.includes("top:var(--nav-h,76px)!important"), true);
+  assert.equal(phone.includes("bottom:0!important"), true);
+  assert.equal(phone.includes("bottom:3rem!important"), false);
   assert.equal(phone.includes('id="bh-v306-phone-scrim"'), true);
 });
 

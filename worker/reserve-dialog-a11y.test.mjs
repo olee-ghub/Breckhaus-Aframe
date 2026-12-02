@@ -42,7 +42,11 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes("font:400 15px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
   assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:8px}}"), true);
-  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-d{height:34px}#bh-v302-dlg .bh302-d span{width:32px;height:32px}}"), true);
+  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-d{height:34px}#bh-v302-dlg .bh302-price{font-size:16px}}"), true);
+  assert.equal(inject.includes("bh302-price"), true);
+  assert.equal(inject.includes("bh302-date"), true);
+  assert.equal(inject.includes("nightPriceText"), true);
+  assert.equal(phone.includes("height:28px!important"), false);
   assert.equal(inject.includes("margin:24px 16px 0"), true);
   assert.equal(inject.includes("row-gap:6px"), true);
   assert.equal(inject.includes("function monthCells("), true);

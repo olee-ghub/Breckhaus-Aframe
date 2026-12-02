@@ -42,13 +42,15 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes("font:400 15px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
   assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:8px}}"), true);
-  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-d{height:34px}#bh-v302-dlg .bh302-price{font-size:16px}}"), true);
+  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-price{font-size:10px}}"), true);
+  assert.equal(inject.includes("font-size:8px"), true);
+  assert.equal(inject.includes("aspect-ratio:1/1"), true);
   assert.equal(inject.includes("bh302-price"), true);
   assert.equal(inject.includes("bh302-date"), true);
   assert.equal(inject.includes("nightPriceText"), true);
   assert.equal(phone.includes("height:28px!important"), false);
   assert.equal(inject.includes("margin:24px 16px 0"), true);
-  assert.equal(inject.includes("row-gap:6px"), true);
+  assert.equal(inject.includes("gap:6px"), true);
   assert.equal(inject.includes("function monthCells("), true);
   assert.equal(inject.includes('id="bh302-grid2"'), false);
   assert.equal(inject.includes("bh302-month2"), false);
@@ -57,8 +59,8 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(phone.includes("line-height:1.5!important;padding:4px 0!important"), true);
   assert.equal(inject.includes("-webkit-appearance:none"), true);
   assert.equal(inject.includes("#bh-v302-dlg .bh302-x:focus-visible"), true);
-  assert.equal(phone.includes("row-gap:6px!important"), true);
-  assert.equal(inject.includes("Refundable security deposit applies"), true);
+  assert.equal(phone.includes("gap:4px!important"), true);
+  assert.equal(inject.includes("Refundable security deposit applies"), false);
   assert.equal(inject.includes("Refundable security deposit — $1,000"), false);
   assert.equal(inject.includes("nightLineLabel"), true);
   const dialog = inject.slice(inject.indexOf('<dialog id="bh-v302-dlg"'), inject.indexOf("<script"));
@@ -70,15 +72,12 @@ test("reserve popup is a single-month sheet with no prices", () => {
   const order = [
     "bh302-cal",
     "bh302-grid",
-    "bh302-when",
-    "Select your dates",
     "Adults ",
     "(ages 13+)",
     "Children ",
     "(ages 2&#8211;12)",
     "Maximum 8 guests.",
-    "Refundable security deposit applies",
-    'href="#faq">cancellation policy',
+    'href="#faq">Cancellation Policy',
     ">Clear<",
     ">Continue<"
   ];
@@ -120,7 +119,8 @@ test("reserve dialog traps focus and names its controls", () => {
   assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 16px/1.35 \"Jost\",system-ui,sans-serif;font-weight:400;color:var(--gold,#C8923A)}"), true);
   assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;font:400 16px/1.35 \"Jost\",system-ui,sans-serif;color:#9A9488}"), true);
   assert.equal(inject.includes("color:#9A9488;text-decoration:underline;text-underline-offset:.3em"), true);
-  assert.equal(inject.includes('href="#faq">cancellation policy'), true);
+  assert.equal(inject.includes('href="#faq">Cancellation Policy'), true);
+  assert.equal(inject.includes("Select your dates</p>"), false);
   assert.equal(inject.includes("See cancellation policy and FAQ"), false);
   assert.equal(inject.includes(".bh302-meta{display:flex;flex-direction:column;gap:8px;padding:32px 16px 0;min-width:0}"), true);
   assert.equal(inject.includes("a.setAttribute('href','#faq')"), true);

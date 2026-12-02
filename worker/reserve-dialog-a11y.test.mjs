@@ -26,17 +26,15 @@ test("dialog quote request stays on the property quote route", () => {
   assert.equal(url.includes("widget"), false);
 });
 
-test("reserve popup shows five price lines between the guest cap and the FAQ link", () => {
+test("reserve popup is a two-month sheet with no prices", () => {
   assert.equal(inject.includes("Maximum 8 guests."), true);
   assert.equal(inject.includes(">Clear<"), true);
   assert.equal(inject.includes(">Continue<"), true);
+  assert.equal(inject.includes("Continue to booking"), false);
   assert.equal(inject.includes("location.href=bookPath()"), true);
   assert.equal(inject.includes("security_deposit"), false);
   assert.equal(inject.includes("Checking the total"), false);
   assert.equal(inject.includes("data.total"), true);
-  assert.equal(inject.includes("Cleaning fee"), true);
-  assert.equal(inject.includes("Service fee"), true);
-  assert.equal(inject.includes("Estimated taxes"), true);
   assert.equal(inject.includes("Full refund if you cancel 45 or more days out."), false);
   assert.equal(inject.includes("See refund policy in FAQ"), false);
   assert.equal(inject.includes("font-size:smaller!important"), false);
@@ -44,26 +42,31 @@ test("reserve popup shows five price lines between the guest cap and the FAQ lin
   assert.equal(inject.includes("font:400 15px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
   assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:12px}}"), true);
-  assert.equal(inject.includes(".bh302-quote{display:flex;flex-direction:column;gap:6px;"), true);
-  assert.equal(inject.includes(".bh302-qrow.is-total{font-weight:700;margin-top:8px;color:#e6c14a}"), true);
-  assert.equal(inject.includes("#bh-v302-dlg .bh302-qrow.is-total,#bh-v302-dlg .bh302-qrow.is-total span{font-weight:700!important}"), true);
-  assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;"), true);
-  assert.equal(phone.includes("#bh-v302-dlg .bh302-qrow.is-total,#bh-v302-dlg .bh302-qrow.is-total span{font-weight:700!important}"), true);
-  assert.equal(inject.includes("Refundable security deposit — $1,000"), true);
+  assert.equal(inject.includes("row-gap:4px"), true);
+  assert.equal(inject.includes("function monthCells("), true);
+  assert.equal(inject.includes('id="bh302-grid2"'), true);
+  assert.equal(inject.includes("-webkit-appearance:none"), true);
+  assert.equal(inject.includes("#bh-v302-dlg .bh302-x:focus-visible"), true);
+  assert.equal(phone.includes("row-gap:4px!important"), true);
+  assert.equal(inject.includes("Refundable security deposit applies"), true);
+  assert.equal(inject.includes("Refundable security deposit — $1,000"), false);
   assert.equal(inject.includes("nightLineLabel"), true);
   const dialog = inject.slice(inject.indexOf('<dialog id="bh-v302-dlg"'), inject.indexOf("<script"));
+  assert.equal(dialog.includes("Cleaning fee"), false);
+  assert.equal(dialog.includes("Service fee"), false);
+  assert.equal(dialog.includes("Estimated taxes"), false);
+  assert.equal(dialog.includes("bh302-q-night"), false);
+  assert.equal(dialog.includes("bh302-q-total"), false);
   const order = [
     "bh302-cal",
-    "Adults",
-    "Children",
+    "bh302-grid",
+    "bh302-month2",
+    "bh302-grid2",
+    "Adults (ages 13+)",
+    "Children (ages 2&#8211;12)",
     "Maximum 8 guests.",
-    "bh302-q-night",
-    "bh302-q-clean",
-    "bh302-q-service",
-    "Estimated taxes",
-    "bh302-q-total",
-    "Refundable security deposit — $1,000",
-    "See cancellation policy in FAQ",
+    "Refundable security deposit applies",
+    "See cancellation policy and FAQ",
     ">Clear<",
     ">Continue<"
   ];
@@ -74,9 +77,10 @@ test("reserve popup shows five price lines between the guest cap and the FAQ lin
     at = next;
   }
   const script = inject.slice(inject.indexOf("<script"));
-  assert.equal(/\$\d/.test(dialog.replace("Refundable security deposit — $1,000", "")), false);
+  assert.equal(/\$\d/.test(dialog), false);
   assert.equal(script.includes("function refreshQuote(){}"), false);
   assert.equal(script.includes("moneyString(data.total)"), true);
+  assert.equal(script.includes("QUOTE_API="), true);
 });
 
 test("phone sheet rules are still the live sheet", () => {

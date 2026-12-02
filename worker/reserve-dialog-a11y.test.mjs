@@ -42,7 +42,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes("font:400 15px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
   assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:12px}}"), true);
-  assert.equal(inject.includes("row-gap:4px"), true);
+  assert.equal(inject.includes("row-gap:6px"), true);
   assert.equal(inject.includes("function monthCells("), true);
   assert.equal(inject.includes('id="bh302-grid2"'), false);
   assert.equal(inject.includes("bh302-month2"), false);
@@ -51,7 +51,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(phone.includes("line-height:1.5!important;padding:4px 0!important"), true);
   assert.equal(inject.includes("-webkit-appearance:none"), true);
   assert.equal(inject.includes("#bh-v302-dlg .bh302-x:focus-visible"), true);
-  assert.equal(phone.includes("row-gap:4px!important"), true);
+  assert.equal(phone.includes("row-gap:6px!important"), true);
   assert.equal(inject.includes("Refundable security deposit applies"), true);
   assert.equal(inject.includes("Refundable security deposit — $1,000"), false);
   assert.equal(inject.includes("nightLineLabel"), true);
@@ -86,7 +86,8 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(script.includes("moneyString(data.total)"), true);
   assert.equal(script.includes("QUOTE_API="), true);
   assert.equal(script.includes("function paintWhen()"), true);
-  assert.equal(script.includes("whenText(s, false)+' to '+whenText(e, s.getFullYear()!==e.getFullYear())"), true);
+  assert.equal(script.includes("Night Stay - "), true);
+  assert.equal(script.includes("if(s.getFullYear()!==e.getFullYear()) end+=', '+e.getFullYear();"), true);
   assert.equal(script.includes("else if(s) el.textContent=whenText(s, false);"), true);
   assert.equal(inject.includes("font:400 14px/1.35"), true);
 });

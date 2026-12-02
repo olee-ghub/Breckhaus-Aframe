@@ -93,6 +93,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(script.includes("if(s.getFullYear()!==e.getFullYear()) end+=', '+e.getFullYear();"), true);
   assert.equal(script.includes("else if(s) el.textContent=whenText(s, false);"), true);
   assert.equal(inject.includes(".bh302-when{margin:18px 16px 0;font:400 16px/1.35"), true);
+  assert.equal(inject.includes("#bh-v302-dlg .bh302-when,#bh-v302-dlg .bh302-st,#bh-v302-dlg .bh302-cap{background:#2C261E;box-shadow:-16px 0 0 #2C261E,16px 0 0 #2C261E}"), true);
   assert.equal(inject.includes("font:400 14px/1.35"), false);
 });
 

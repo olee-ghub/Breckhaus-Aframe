@@ -43,6 +43,12 @@ test("reserve popup shows five price lines between the guest cap and the FAQ lin
   assert.equal(inject.includes("max-width:26rem"), true);
   assert.equal(inject.includes("font:400 15px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
+  assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:12px}}"), true);
+  assert.equal(inject.includes(".bh302-quote{display:flex;flex-direction:column;gap:6px;"), true);
+  assert.equal(inject.includes(".bh302-qrow.is-total{font-weight:700;margin-top:8px;color:#e6c14a}"), true);
+  assert.equal(inject.includes("#bh-v302-dlg .bh302-qrow.is-total,#bh-v302-dlg .bh302-qrow.is-total span{font-weight:700!important}"), true);
+  assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;"), true);
+  assert.equal(phone.includes("#bh-v302-dlg .bh302-qrow.is-total,#bh-v302-dlg .bh302-qrow.is-total span{font-weight:700!important}"), true);
   assert.equal(inject.includes("Refundable security deposit — $1,000"), true);
   assert.equal(inject.includes("nightLineLabel"), true);
   const dialog = inject.slice(inject.indexOf('<dialog id="bh-v302-dlg"'), inject.indexOf("<script"));

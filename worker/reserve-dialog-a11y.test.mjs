@@ -42,7 +42,8 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes("font:400 15px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
   assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:8px}}"), true);
-  assert.equal(inject.includes("margin:18px 16px 0"), true);
+  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-d{height:34px}#bh-v302-dlg .bh302-d span{width:32px;height:32px}}"), true);
+  assert.equal(inject.includes("margin:24px 16px 0"), true);
   assert.equal(inject.includes("row-gap:6px"), true);
   assert.equal(inject.includes("function monthCells("), true);
   assert.equal(inject.includes('id="bh302-grid2"'), false);
@@ -73,7 +74,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
     "(ages 2&#8211;12)",
     "Maximum 8 guests.",
     "Refundable security deposit applies",
-    "See cancellation policy and FAQ",
+    'href="#faq">cancellation policy',
     ">Clear<",
     ">Continue<"
   ];
@@ -92,7 +93,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(script.includes("Night Stay - "), true);
   assert.equal(script.includes("if(s.getFullYear()!==e.getFullYear()) end+=', '+e.getFullYear();"), true);
   assert.equal(script.includes("else if(s) el.textContent=whenText(s, false);"), true);
-  assert.equal(inject.includes(".bh302-when{margin:18px 16px 0;font:400 16px/1.35"), true);
+  assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 16px/1.35"), true);
   assert.equal(inject.includes("#2C261E"), false);
   assert.equal(inject.includes("font:400 14px/1.35"), false);
 });
@@ -112,9 +113,13 @@ test("reserve dialog traps focus and names its controls", () => {
   assert.equal(inject.includes('id="bh302-a-label">Adults <span class="bh302-age">(ages 13+)</span>'), true);
   assert.equal(inject.includes('id="bh302-c-label">Children <span class="bh302-age">(ages 2&#8211;12)</span>'), true);
   assert.equal(inject.includes("#bh-v302-dlg .bh302-age{color:#DCD8D0"), true);
-  assert.equal(inject.includes(".bh302-when{margin:18px 16px 0;font:400 16px/1.35 \"Jost\",system-ui,sans-serif;font-weight:400;color:var(--gold,#C8923A)}"), true);
+  assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 16px/1.35 \"Jost\",system-ui,sans-serif;font-weight:400;color:var(--gold,#C8923A)}"), true);
   assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;font:400 16px/1.35 \"Jost\",system-ui,sans-serif;color:#9A9488}"), true);
   assert.equal(inject.includes("color:#9A9488;text-decoration:underline;text-underline-offset:.3em"), true);
+  assert.equal(inject.includes('href="#faq">cancellation policy'), true);
+  assert.equal(inject.includes("See cancellation policy and FAQ"), false);
+  assert.equal(inject.includes(".bh302-meta{display:flex;flex-direction:column;gap:8px;padding:32px 16px 0;min-width:0}"), true);
+  assert.equal(inject.includes("a.setAttribute('href','#faq')"), true);
   assert.equal(inject.includes("bh302-a-hint"), false);
   assert.equal(inject.includes("bh302-c-hint"), false);
   assert.equal(inject.includes("Fewer Adults"), true);

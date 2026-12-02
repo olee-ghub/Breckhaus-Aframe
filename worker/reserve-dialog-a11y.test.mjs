@@ -41,7 +41,8 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes("max-width:26rem"), true);
   assert.equal(inject.includes("font:400 15px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
-  assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:12px}}"), true);
+  assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:8px}}"), true);
+  assert.equal(inject.includes("margin:18px 16px 0"), true);
   assert.equal(inject.includes("row-gap:6px"), true);
   assert.equal(inject.includes("function monthCells("), true);
   assert.equal(inject.includes('id="bh302-grid2"'), false);
@@ -89,7 +90,8 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(script.includes("Night Stay - "), true);
   assert.equal(script.includes("if(s.getFullYear()!==e.getFullYear()) end+=', '+e.getFullYear();"), true);
   assert.equal(script.includes("else if(s) el.textContent=whenText(s, false);"), true);
-  assert.equal(inject.includes("font:400 14px/1.35"), true);
+  assert.equal(inject.includes(".bh302-when{margin:18px 16px 0;font:400 16px/1.35"), true);
+  assert.equal(inject.includes("font:400 14px/1.35"), false);
 });
 
 test("phone sheet rules are still the live sheet", () => {

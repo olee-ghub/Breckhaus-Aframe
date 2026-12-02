@@ -91,8 +91,10 @@ test("reserve dialog traps focus and names its controls", () => {
   assert.equal(inject.includes("function focusFirst()"), true);
   assert.equal(inject.includes("ev.key!=='Tab'"), true);
   assert.equal(inject.includes('aria-label="Close"'), true);
-  assert.equal(inject.includes('id="bh302-a-label">Adults'), true);
-  assert.equal(inject.includes('id="bh302-c-label">Children'), true);
+  assert.equal(inject.includes('id="bh302-a-label">Adults (ages 13+)'), true);
+  assert.equal(inject.includes('id="bh302-c-label">Children (ages 2&#8211;12)'), true);
+  assert.equal(inject.includes("bh302-a-hint"), false);
+  assert.equal(inject.includes("bh302-c-hint"), false);
   assert.equal(inject.includes("Fewer Adults"), true);
   assert.equal(inject.includes("More Children"), true);
 });

@@ -1,0 +1,136 @@
+import { presentCompetitors } from "./engine/similarity.js";
+import { buildWeeklyPlan } from "./engine/plan.js";
+import { weekDates } from "./engine/dates.js";
+
+function flag(value) {
+  if (value == null) return null;
+  return value ? 1 : 0;
+}
+
+export function subjectFrom(property) {
+  return {
+    ...property,
+    amenities: JSON.parse(property.amenities_json),
+    hot_tub: property.hot_tub,
+    sauna: property.sauna,
+  };
+}
+
+export async function loadWorkspace(store) {
+  const market = await store.get("SELECT * FROM markets WHERE id = ?", ["summit-county"]);
+  const property = await store.get("SELECT * FROM properties WHERE id = ?", ["breckhaus-aframe"]);
+  const nights = await store.all(
+    "SELECT * FROM nights WHERE property_id = ? ORDER BY night",
+    [property.id],
+  );
+  const rows = await store.all(
+    "SELECT * FROM competitors WHERE property_id = ? ORDER BY name",
+    [property.id],
+  );
+  const competitors = [];
+  for (const row of rows) {
+    const signals = await store.all(
+      "SELECT * FROM comp_nights WHERE competitor_id = ? ORDER BY night",
+      [row.id],
+    );
+    competitors.push({
+      ...row,
+      amenities: JSON.parse(row.amenities_json),
+      nights: signals,
+    });
+  }
+  const fields = await store.all(
+    "SELECT * FROM setup_fields WHERE market_id = ? ORDER BY field_key",
+    [market.id],
+  );
+  const events = await store.all(
+    "SELECT * FROM events WHERE market_id = ? ORDER BY starts_on",
+    [market.id],
+  );
+  const presented = presentCompetitors(subjectFrom(property), competitors);
+  return { market, property: subjectFrom(property), nights, competitors: presented, fields, events };
+}
+
+export async function weeklyPlan(store, env, options = {}) {
+  const workspace = await loadWorkspace(store);
+  const week = weekDates();
+  const nights = workspace.nights.filter((night) => night.night >= week[0] && night.night <= week[6]);
+  const plan = await buildWeeklyPlan({
+    week,
+    nights,
+    competitors: workspace.competitors,
+    events: workspace.events,
+    env,
+    fetchImpl: options.fetchImpl,
+    allowLive: options.allowLive === true,
+  });
+  const id = `${workspace.property.id}:${plan.week_start}`;
+  await store.run(
+    `INSERT INTO plans (id, property_id, week_start, created_at, provider, mode, plan_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       created_at = excluded.created_at,
+       provider = excluded.provider,
+       mode = excluded.mode,
+       plan_json = excluded.plan_json`,
+    [id, workspace.property.id, plan.week_start, new Date().toISOString(), plan.provider, plan.mode, JSON.stringify(plan)],
+  );
+  return { ...workspace, plan };
+}
+
+export async function saveCompetitorOverride(store, id, override) {
+  const existing = await store.get("SELECT id FROM competitors WHERE id = ?", [id]);
+  if (!existing) return false;
+  await store.run(
+    `UPDATE competitors
+     SET included = ?, rank_override = ?, closest_override = ?
+     WHERE id = ?`,
+    [override.included, override.rank_override, override.closest_override, id],
+  );
+  return true;
+}
+
+export async function competitorCount(store) {
+  const row = await store.get("SELECT COUNT(*) AS n FROM competitors");
+  return row?.n ?? 0;
+}
+
+export async function insertCompetitor(store, competitor, night) {
+  await store.run(
+    `INSERT INTO competitors (
+      id, property_id, name, town, sqft, distance_miles, bedrooms, bathrooms, amenities_json,
+      view_label, elevation_ft, year_built, year_renovated, hot_tub, sauna, pet_policy,
+      rating, review_count, signal_source, signal_checked, confidence, included, notes
+    ) VALUES (?, 'breckhaus-aframe', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+    [
+      competitor.id,
+      competitor.name,
+      competitor.town,
+      competitor.sqft,
+      competitor.distance_miles,
+      competitor.bedrooms,
+      competitor.bathrooms,
+      JSON.stringify(competitor.amenities),
+      competitor.view_label,
+      competitor.elevation_ft,
+      competitor.year_built,
+      competitor.year_renovated,
+      flag(competitor.hot_tub),
+      flag(competitor.sauna),
+      competitor.pet_policy,
+      competitor.rating,
+      competitor.review_count,
+      competitor.signal_source,
+      competitor.signal_checked,
+      competitor.confidence,
+      competitor.notes,
+    ],
+  );
+  if (night) {
+    await store.run(
+      `INSERT INTO comp_nights (competitor_id, night, availability, rate_cents, source, last_checked, confidence)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [competitor.id, night.night, night.availability, night.rate_cents, competitor.signal_source, competitor.signal_checked, competitor.confidence],
+    );
+  }
+}

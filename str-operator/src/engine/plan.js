@@ -1,0 +1,181 @@
+import { formatCents, formatDate } from "./dates.js";
+import { instagramDraft } from "./instagram.js";
+import { REASONING_PROMPT, callProvider, extractJson, numbersAreAllowed } from "../models/providers.js";
+import { priceLabsComps } from "../connectors/slots.js";
+
+const SEVERITY = {
+  undercutting: 3,
+  sold_out: 2,
+  shared_slow_date: 1,
+  unknown: 0,
+  withheld: 0,
+};
+
+function readingFor(competitor, night) {
+  return (competitor.nights ?? []).find((row) => row.night === night) ?? null;
+}
+
+export function compareNight({ night, askingCents, closest }) {
+  if (!closest.length) {
+    return { signal: "withheld", known: [], missing: [], openCheaper: [], sold: [], open: [] };
+  }
+  const rows = closest.map((competitor) => ({
+    id: competitor.id,
+    name: competitor.name,
+    reading: readingFor(competitor, night),
+  }));
+  const known = rows.filter((row) => row.reading);
+  const missing = rows.filter((row) => !row.reading);
+  const openCheaper = known.filter((row) => {
+    const rate = row.reading.rate_cents;
+    return row.reading.availability === "open" && rate != null && askingCents != null && rate < askingCents;
+  });
+  const sold = known.filter((row) => row.reading.availability === "sold_out");
+  const open = known.filter((row) => row.reading.availability === "open");
+  let signal = "unknown";
+  if (openCheaper.length) signal = "undercutting";
+  else if (known.length && sold.length === known.length) signal = "sold_out";
+  else if (open.length) signal = "shared_slow_date";
+  return { signal, known, missing, openCheaper, sold, open };
+}
+
+function names(rows) {
+  return rows.map((row) => row.name).join(", ");
+}
+
+export function moveFor(comparison, askingCents, priceLabs) {
+  const asking = formatCents(askingCents);
+  const slot = priceLabs.message;
+  if (comparison.signal === "withheld") {
+    return {
+      what: "Flag a closest match before this date is compared.",
+      why: "Rate, availability, and review comparisons stay on the closest matches so a distant property does not set the read.",
+      move: "One move: flag at least one closest match. Nothing is inferred from the rest of the list.",
+    };
+  }
+  if (comparison.signal === "undercutting") {
+    const cheaper = comparison.openCheaper
+      .map((row) => `${row.name} at ${formatCents(row.reading.rate_cents)}`)
+      .join("; ");
+    return {
+      what: "Review the gap against a lower public rate.",
+      why: `Sample snapshots show ${cheaper}, below the sample asking rate of ${asking}.`,
+      move: `One move: compare this date in PriceLabs before you change anything. ${slot} This tool does not change the rate.`,
+    };
+  }
+  if (comparison.signal === "sold_out") {
+    return {
+      what: "Your night is open while the closest matches are sold out.",
+      why: `Every flagged closest match with a snapshot is sold out (${names(comparison.sold)}).`,
+      move: `One move: treat the open night as the outlier and review it in PriceLabs when the slot is connected. ${slot} This tool does not change the rate or the calendar.`,
+    };
+  }
+  if (comparison.signal === "shared_slow_date") {
+    return {
+      what: "The slow date is shared.",
+      why: `${comparison.open.length} flagged closest match${comparison.open.length === 1 ? " is" : "es are"} still open and ${comparison.sold.length} ${comparison.sold.length === 1 ? "is" : "are"} sold out. None of the open sample rates sit below the sample asking rate.`,
+      move: `One move: use the Instagram draft for this date. ${slot} This tool does not post it.`,
+    };
+  }
+  return {
+    what: "The snapshot for this date is missing.",
+    why: "A flagged closest match has no public reading on this night.",
+    move: `One move: add the public rate and availability you can see, or wait for PriceLabs. ${slot} Nothing is filled in for you.`,
+  };
+}
+
+export function buildDeterministicPlan({ week, nights, competitors, events }) {
+  const priceLabs = priceLabsComps();
+  const closest = competitors.filter((row) => row.included && row.closest);
+  const slow = nights.filter((night) => night.status === "open");
+  const items = slow.map((night) => {
+    const comparison = compareNight({
+      night: night.night,
+      askingCents: night.asking_cents,
+      closest,
+    });
+    const statement = moveFor(comparison, night.asking_cents, priceLabs);
+    return {
+      date: night.night,
+      date_label: formatDate(night.night),
+      signal: comparison.signal,
+      severity: SEVERITY[comparison.signal] ?? 0,
+      asking_cents: night.asking_cents,
+      asking_label: night.asking_cents == null ? null : formatCents(night.asking_cents),
+      asking_source: night.source,
+      ...statement,
+      comps: comparison.known.map((row) => ({
+        name: row.name,
+        availability: row.reading.availability,
+        rate_label: formatCents(row.reading.rate_cents),
+        source: row.reading.source,
+      })),
+      instagram: instagramDraft({ night: night.night, events }),
+    };
+  });
+  items.sort((a, b) => b.severity - a.severity || a.date.localeCompare(b.date));
+  items.forEach((item, index) => {
+    item.rank = index + 1;
+  });
+  const booked = nights.filter((night) => night.status === "booked").length;
+  return {
+    week_start: week[0],
+    week_end: week[week.length - 1],
+    provider: "claude",
+    mode: "stub",
+    publish_allowed: false,
+    price_changes_allowed: false,
+    price_labs: priceLabs,
+    pace: {
+      nights: nights.length,
+      booked,
+      open: slow.length,
+      label: `${booked} booked and ${slow.length} open in the sample week.`,
+    },
+    closest: closest.map((row) => ({
+      id: row.id,
+      name: row.name,
+      similarity: row.similarity,
+      rating: row.rating,
+      review_count: row.review_count,
+      signal_source: row.signal_source,
+    })),
+    items,
+  };
+}
+
+export async function buildWeeklyPlan({ week, nights, competitors, events, env, fetchImpl, allowLive = false }) {
+  const plan = buildDeterministicPlan({ week, nights, competitors, events });
+  const packet = JSON.stringify({
+    nights: plan.items.map((item) => ({
+      date: item.date,
+      signal: item.signal,
+      move: item.move,
+      asking_label: item.asking_label,
+    })),
+  });
+  const call = await callProvider({
+    env,
+    provider: "claude",
+    prompt: `${REASONING_PROMPT}\n\nPacket:\n${packet}`,
+    fetchImpl,
+    allowLive,
+  });
+  if (call.mode !== "live") return plan;
+  const parsed = extractJson(call.text);
+  const moves = Array.isArray(parsed?.moves) ? parsed.moves : [];
+  const byDate = new Map(moves.map((move) => [move.date, move]));
+  const acceptable = plan.items.every((item) => {
+    const move = byDate.get(item.date);
+    if (!move || move.signal !== item.signal || !move.move) return false;
+    return numbersAreAllowed(move.move, packet);
+  });
+  if (!acceptable || moves.length !== plan.items.length) {
+    return { ...plan, mode: "live_rejected" };
+  }
+  return {
+    ...plan,
+    mode: "live",
+    items: plan.items.map((item) => ({ ...item, move: byDate.get(item.date).move })),
+  };
+}

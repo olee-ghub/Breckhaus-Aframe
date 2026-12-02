@@ -1,0 +1,161 @@
+import { connectorStatus } from "./connectors/slots.js";
+import { feedbackStatus, recordFeedback } from "./engine/feedback.js";
+import { parseCompetitor, parseOverride } from "./forms.js";
+import { logError, logInfo } from "./log.js";
+import { secretStatus } from "./secrets.js";
+import { competitorCount, insertCompetitor, saveCompetitorOverride, weeklyPlan } from "./store.js";
+import { competitorsPage, connectorsPage, dashboardPage, setupPage, weekPage } from "./views/page.js";
+
+function todayDenver() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(new Date());
+}
+
+function html(body, status = 200) {
+  return new Response(body, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function redirect(location) {
+  return new Response(null, { status: 303, headers: { location } });
+}
+
+async function readForm(request) {
+  const type = request.headers.get("content-type") ?? "";
+  if (type.includes("application/json")) {
+    const body = await request.json();
+    return new Map(Object.entries(body).map(([key, value]) => [key, value == null ? "" : String(value)]));
+  }
+  const data = await request.formData();
+  return data;
+}
+
+function statusOf(env) {
+  return {
+    secrets: secretStatus(env),
+    connectors: connectorStatus(env),
+    feedback: feedbackStatus(),
+    providers: {
+      claude: "weekly plan prompt, stubbed unless a stored key is used on refresh",
+      openai: "normalization prompt, stubbed in this pass",
+      gemini: "discovery prompt, stubbed in this pass",
+    },
+  };
+}
+
+export async function handle(request, ctx) {
+  const url = new URL(request.url);
+  const env = ctx.env ?? {};
+  const notice = url.searchParams.get("error");
+  try {
+    logInfo(env, "request", { method: request.method, path: url.pathname });
+    if (request.method === "GET" && url.pathname === "/health") {
+      return json({ ok: true, app: "str-operator" });
+    }
+    if (request.method === "GET" && url.pathname === "/api/status") return json(statusOf(env));
+    if (request.method === "POST" && url.pathname === "/api/feedback") {
+      try {
+        recordFeedback();
+      } catch (error) {
+        if (error.code === "feedback_stub") return json(feedbackStatus(), 501);
+        throw error;
+      }
+    }
+    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/week" || url.pathname === "/api/week")) {
+      const workspace = await weeklyPlan(ctx.store, env, { allowLive: false, fetchImpl: ctx.fetchImpl });
+      if (url.pathname === "/api/week") return json(workspace.plan);
+      if (url.pathname === "/week") return html(weekPage({ workspace, plan: workspace.plan, notice }));
+      return html(dashboardPage({ workspace, plan: workspace.plan, status: statusOf(env), notice }));
+    }
+    if (request.method === "POST" && url.pathname === "/week/refresh") {
+      await weeklyPlan(ctx.store, env, { allowLive: true, fetchImpl: ctx.fetchImpl });
+      return redirect("/week");
+    }
+    if (request.method === "GET" && (url.pathname === "/competitors" || url.pathname === "/api/competitors")) {
+      const workspace = await weeklyPlan(ctx.store, env, { allowLive: false });
+      if (url.pathname === "/api/competitors") {
+        return json(workspace.competitors.map((row) => ({
+          id: row.id,
+          name: row.name,
+          display_rank: row.display_rank,
+          score_rank: row.score_rank,
+          similarity: row.similarity,
+          closest: row.closest,
+          included: row.included,
+          auto_closest: row.auto_closest,
+          rank_override: row.rank_override,
+          closest_override: row.closest_override,
+          town: row.town,
+          sqft: row.sqft,
+          distance_miles: row.distance_miles,
+          bedrooms: row.bedrooms,
+          bathrooms: row.bathrooms,
+          view_label: row.view_label,
+          elevation_ft: row.elevation_ft,
+          year_built: row.year_built,
+          year_renovated: row.year_renovated,
+          hot_tub: row.hot_tub,
+          sauna: row.sauna,
+          pet_policy: row.pet_policy,
+          rating: row.rating,
+          review_count: row.review_count,
+          signal_source: row.signal_source,
+        })));
+      }
+      return html(competitorsPage({ workspace, notice }));
+    }
+    if (request.method === "POST" && url.pathname === "/competitors") {
+      const count = await competitorCount(ctx.store);
+      if (count >= 10) return redirect("/competitors?error=The%20set%20already%20has%2010.%20Leave%20one%20out%20before%20adding%20another.");
+      const parsed = parseCompetitor(await readForm(request), { id: `owner-${crypto.randomUUID()}`, checked: todayDenver() });
+      if (parsed.error) return redirect(`/competitors?error=${encodeURIComponent(parsed.error)}`);
+      await insertCompetitor(ctx.store, parsed.competitor, parsed.night);
+      return redirect(`/competitors#${parsed.competitor.id}`);
+    }
+    const override = url.pathname.match(/^\/competitors\/([a-z0-9-]+)$/);
+    if (request.method === "POST" && override) {
+      const parsed = parseOverride(await readForm(request));
+      if (parsed.error) return redirect(`/competitors?error=${encodeURIComponent(parsed.error)}`);
+      const saved = await saveCompetitorOverride(ctx.store, override[1], parsed);
+      if (!saved) return redirect("/competitors?error=That%20competitor%20is%20not%20in%20the%20set.");
+      return redirect(`/competitors#${override[1]}`);
+    }
+    if (request.method === "GET" && (url.pathname === "/setup" || url.pathname === "/api/setup")) {
+      const workspace = await weeklyPlan(ctx.store, env, { allowLive: false });
+      if (url.pathname === "/api/setup") {
+        return json({
+          fields: workspace.fields.map((field) => ({
+            field_key: field.field_key,
+            value: JSON.parse(field.value_json),
+            source: field.source,
+            last_checked: field.last_checked,
+            confidence: field.confidence,
+            provider: field.provider,
+            mode: field.mode,
+          })),
+          events: workspace.events,
+        });
+      }
+      return html(setupPage({ workspace, notice }));
+    }
+    if (request.method === "GET" && url.pathname === "/connectors") {
+      return html(connectorsPage({ status: statusOf(env), notice }));
+    }
+    return html(layoutMissing(), 404);
+  } catch (error) {
+    logError(env, "request_failed", error);
+    return json({ error: "request_failed" }, 500);
+  }
+}
+
+function layoutMissing() {
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Not found</title></head><body><p>That page is not in the operator tool.</p><p><a href="/">Dashboard</a></p></body></html>`;
+}

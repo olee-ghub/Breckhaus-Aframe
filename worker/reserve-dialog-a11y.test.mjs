@@ -67,8 +67,10 @@ test("reserve popup is a single-month sheet with no prices", () => {
     "bh302-grid",
     "bh302-when",
     "Select your dates",
-    "Adults (ages 13+)",
-    "Children (ages 2&#8211;12)",
+    "Adults ",
+    "(ages 13+)",
+    "Children ",
+    "(ages 2&#8211;12)",
     "Maximum 8 guests.",
     "Refundable security deposit applies",
     "See cancellation policy and FAQ",
@@ -106,8 +108,10 @@ test("reserve dialog traps focus and names its controls", () => {
   assert.equal(inject.includes("function focusFirst()"), true);
   assert.equal(inject.includes("ev.key!=='Tab'"), true);
   assert.equal(inject.includes('aria-label="Close"'), true);
-  assert.equal(inject.includes('id="bh302-a-label">Adults (ages 13+)'), true);
-  assert.equal(inject.includes('id="bh302-c-label">Children (ages 2&#8211;12)'), true);
+  assert.equal(inject.includes('id="bh302-a-label">Adults <span class="bh302-age">(ages 13+)</span>'), true);
+  assert.equal(inject.includes('id="bh302-c-label">Children <span class="bh302-age">(ages 2&#8211;12)</span>'), true);
+  assert.equal(inject.includes("#bh-v302-dlg .bh302-age{color:#DCD8D0"), true);
+  assert.equal(inject.includes("color:var(--gold,#C8923A);text-decoration:underline;text-underline-offset:.3em"), true);
   assert.equal(inject.includes("bh302-a-hint"), false);
   assert.equal(inject.includes("bh302-c-hint"), false);
   assert.equal(inject.includes("Fewer Adults"), true);

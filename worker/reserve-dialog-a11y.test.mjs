@@ -26,7 +26,7 @@ test("dialog quote request stays on the property quote route", () => {
   assert.equal(url.includes("widget"), false);
 });
 
-test("reserve popup is a two-month sheet with no prices", () => {
+test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes("Maximum 8 guests."), true);
   assert.equal(inject.includes(">Clear<"), true);
   assert.equal(inject.includes(">Continue<"), true);
@@ -44,7 +44,11 @@ test("reserve popup is a two-month sheet with no prices", () => {
   assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:12px}}"), true);
   assert.equal(inject.includes("row-gap:4px"), true);
   assert.equal(inject.includes("function monthCells("), true);
-  assert.equal(inject.includes('id="bh302-grid2"'), true);
+  assert.equal(inject.includes('id="bh302-grid2"'), false);
+  assert.equal(inject.includes("bh302-month2"), false);
+  assert.equal(inject.includes("padding:4px 0;margin-bottom:12px"), true);
+  assert.equal(inject.includes('font:500 15px/1.5 "Jost",system-ui,sans-serif;font-weight:500;padding:4px 0'), true);
+  assert.equal(phone.includes("line-height:1.5!important;padding:4px 0!important"), true);
   assert.equal(inject.includes("-webkit-appearance:none"), true);
   assert.equal(inject.includes("#bh-v302-dlg .bh302-x:focus-visible"), true);
   assert.equal(phone.includes("row-gap:4px!important"), true);
@@ -60,8 +64,6 @@ test("reserve popup is a two-month sheet with no prices", () => {
   const order = [
     "bh302-cal",
     "bh302-grid",
-    "bh302-month2",
-    "bh302-grid2",
     "Adults (ages 13+)",
     "Children (ages 2&#8211;12)",
     "Maximum 8 guests.",

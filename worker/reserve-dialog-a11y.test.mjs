@@ -64,6 +64,8 @@ test("reserve popup is a single-month sheet with no prices", () => {
   const order = [
     "bh302-cal",
     "bh302-grid",
+    "bh302-when",
+    "Select your dates",
     "Adults (ages 13+)",
     "Children (ages 2&#8211;12)",
     "Maximum 8 guests.",
@@ -83,6 +85,10 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(script.includes("function refreshQuote(){}"), false);
   assert.equal(script.includes("moneyString(data.total)"), true);
   assert.equal(script.includes("QUOTE_API="), true);
+  assert.equal(script.includes("function paintWhen()"), true);
+  assert.equal(script.includes("whenText(s, false)+' to '+whenText(e, s.getFullYear()!==e.getFullYear())"), true);
+  assert.equal(script.includes("else if(s) el.textContent=whenText(s, false);"), true);
+  assert.equal(inject.includes("font:400 14px/1.35"), true);
 });
 
 test("phone sheet rules are still the live sheet", () => {

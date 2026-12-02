@@ -93,7 +93,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(script.includes("if(s.getFullYear()!==e.getFullYear()) end+=', '+e.getFullYear();"), true);
   assert.equal(script.includes("else if(s) el.textContent=whenText(s, false);"), true);
   assert.equal(inject.includes(".bh302-when{margin:18px 16px 0;font:400 16px/1.35"), true);
-  assert.equal(inject.includes("#bh-v302-dlg .bh302-when,#bh-v302-dlg .bh302-st,#bh-v302-dlg .bh302-cap{background:#2C261E;box-shadow:-16px 0 0 #2C261E,16px 0 0 #2C261E}"), true);
+  assert.equal(inject.includes("#2C261E"), false);
   assert.equal(inject.includes("font:400 14px/1.35"), false);
 });
 
@@ -112,7 +112,9 @@ test("reserve dialog traps focus and names its controls", () => {
   assert.equal(inject.includes('id="bh302-a-label">Adults <span class="bh302-age">(ages 13+)</span>'), true);
   assert.equal(inject.includes('id="bh302-c-label">Children <span class="bh302-age">(ages 2&#8211;12)</span>'), true);
   assert.equal(inject.includes("#bh-v302-dlg .bh302-age{color:#DCD8D0"), true);
-  assert.equal(inject.includes("color:var(--gold,#C8923A);text-decoration:underline;text-underline-offset:.3em"), true);
+  assert.equal(inject.includes(".bh302-when{margin:18px 16px 0;font:400 16px/1.35 \"Jost\",system-ui,sans-serif;font-weight:400;color:var(--gold,#C8923A)}"), true);
+  assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;font:400 16px/1.35 \"Jost\",system-ui,sans-serif;color:#9A9488}"), true);
+  assert.equal(inject.includes("color:#9A9488;text-decoration:underline;text-underline-offset:.3em"), true);
   assert.equal(inject.includes("bh302-a-hint"), false);
   assert.equal(inject.includes("bh302-c-hint"), false);
   assert.equal(inject.includes("Fewer Adults"), true);

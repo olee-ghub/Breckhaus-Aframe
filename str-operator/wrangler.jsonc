@@ -1,0 +1,24 @@
+{
+  // Local-first Worker for the STR Operator Command Tool.
+  // This is not the Breckhaus site worker. Do not deploy it onto the live site.
+  // database_id is a local placeholder. No remote D1 database is provisioned here.
+  "name": "str-operator-command",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-02",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "str-operator",
+      "database_id": "00000000-0000-4000-8000-000000000001",
+      "preview_database_id": "str-operator-local",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+# Copy to .dev.vars for `wrangler dev` only. Leave values empty to stay on stubs.
+# Do not commit .dev.vars. Do not paste real tokens into source, logs, or this example.
+ANTHROPIC_API_KEY=
+OPENAI_API_KEY=
+GEMINI_API_KEY=
+HOSPITABLE_API_KEY=
+PRICELABS_API_KEY=
+TOUCHSTAY_API_KEY=

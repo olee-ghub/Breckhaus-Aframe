@@ -1,0 +1,296 @@
+import { formatCents, formatDate } from "../engine/dates.js";
+import { fieldLabel } from "../engine/similarity.js";
+
+const NAV = [
+  ["/", "Dashboard"],
+  ["/week", "Weekly plan"],
+  ["/competitors", "Competitors"],
+  ["/setup", "Market setup"],
+  ["/connectors", "Connectors"],
+];
+
+const SIGNALS = {
+  undercutting: "Undercutting",
+  sold_out: "Sold out",
+  shared_slow_date: "Same slow date",
+  withheld: "Comparison withheld",
+  unknown: "Snapshot missing",
+};
+
+const PETS = {
+  no_pets: "No pets",
+  pets_allowed: "Pets allowed",
+  pets_on_request: "Pets on request",
+};
+
+export function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function yesNo(value) {
+  if (value == null) return "Not on file";
+  return value ? "Yes" : "No";
+}
+
+function amenities(list) {
+  if (!list?.length) return "Not on file";
+  return list.map((item) => item.replaceAll("_", " ")).join(", ");
+}
+
+function layout({ title, path, notice, body }) {
+  const links = NAV.map(([href, label]) => {
+    const current = path === href ? ' aria-current="page"' : "";
+    return `<a href="${href}"${current}>${label}</a>`;
+  }).join("");
+  const alert = notice ? `<p class="alert" role="alert">${escapeHtml(notice)}</p>` : "";
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>${escapeHtml(title)}</title>
+  <style>${CSS}</style>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <p class="eyebrow">STR Operator</p>
+    <p class="brand">Breckhaus Aframe · Summit County</p>
+    <nav class="nav" aria-label="Sections">${links}</nav>
+  </header>
+  <main id="content">
+    <p class="banner">Sample week of December 14, 2026. Figures are fixtures, not a live market read. Suggestions only. Nothing is posted, priced, or written back.</p>
+    ${alert}
+    ${body}
+  </main>
+</body>
+</html>`;
+}
+
+export function dashboardPage({ workspace, plan, status, notice }) {
+  const closest = workspace.competitors.filter((row) => row.included && row.closest);
+  const cards = closest.map((row) => {
+    const rating = row.rating == null ? "No sample rating" : `Sample rating ${row.rating} from ${row.review_count ?? "an unknown number of"} reviews`;
+    return `<li><strong>${escapeHtml(row.name)}</strong> · similarity ${(row.similarity * 100).toFixed(0)}% · ${escapeHtml(rating)}</li>`;
+  }).join("");
+  const connectors = status.connectors.map((slot) => `<li>${escapeHtml(slot.vendor)}: disconnected${slot.key_configured ? ", key stored" : ""}</li>`).join("");
+  const body = `
+    <h1>This week</h1>
+    <p class="lede">${escapeHtml(plan.pace.label)} Closest matches are flagged so the comparison stays on similar houses.</p>
+    <section class="panel">
+      <h2>Your pace</h2>
+      <p>${plan.pace.booked} booked, ${plan.pace.open} open. Owner reviews are not imported. The Hospitable slot is empty.</p>
+      <h2>Closest matches</h2>
+      <ul>${cards || "<li>None flagged.</li>"}</ul>
+      <p><a class="button" href="/week">Open the weekly plan</a></p>
+    </section>
+    <section class="panel">
+      <h2>Connectors</h2>
+      <ul>${connectors}</ul>
+      <p>${escapeHtml(status.feedback.message)}</p>
+    </section>`;
+  return layout({ title: "Dashboard · STR Operator", path: "/", notice, body });
+}
+
+export function weekPage({ workspace, plan, notice }) {
+  const moves = new Map(plan.items.map((item) => [item.date, item]));
+  const rows = workspace.nights.map((night) => {
+    const item = moves.get(night.night);
+    if (!item) {
+      return `<article class="night booked"><h2>${escapeHtml(formatDate(night.night))}</h2><p>Booked in the sample calendar. No move.</p></article>`;
+    }
+    const comps = item.comps.length
+      ? `<ul>${item.comps.map((comp) => `<li>${escapeHtml(comp.name)}: ${escapeHtml(comp.availability)}${comp.rate_label ? `, sample ${escapeHtml(comp.rate_label)}` : ""}</li>`).join("")}</ul>`
+      : "<p>No closest-match snapshot on this date.</p>";
+    const draft = item.instagram;
+    return `<article class="night">
+      <div class="move-grid">
+        <div>
+          <p class="rank">Rank ${item.rank} · ${escapeHtml(SIGNALS[item.signal] ?? item.signal)}</p>
+          <h2>${escapeHtml(item.date_label)}</h2>
+          <p>You: open${item.asking_label ? `. Sample asking rate ${escapeHtml(item.asking_label)}` : ""}. Source: ${escapeHtml(night.source)}.</p>
+          <h3>Closest matches</h3>
+          ${comps}
+          <h3>The move</h3>
+          <p><strong>${escapeHtml(item.what)}</strong></p>
+          <p>${escapeHtml(item.why)}</p>
+          <p>${escapeHtml(item.move)}</p>
+        </div>
+        <aside class="draft">
+          <h3>Instagram draft</h3>
+          <p class="theme">${escapeHtml(draft.theme)}</p>
+          <p>Post ${escapeHtml(draft.post_at_label)}</p>
+          <p>${escapeHtml(draft.post_reason)}</p>
+          <pre>${escapeHtml(draft.caption)}</pre>
+          <p class="draft-note">Draft. You approve and post. This tool does not publish.</p>
+        </aside>
+      </div>
+    </article>`;
+  }).join("");
+  const body = `<h1>Weekly plan</h1><p class="lede">One ranked move per open night, with a draft beside it. ${escapeHtml(plan.price_labs.message)}</p>${rows}`;
+  return layout({ title: "Weekly plan · STR Operator", path: "/week", notice, body });
+}
+
+function partList(parts) {
+  return parts.map((part) => {
+    const score = part.score == null ? "Not compared" : `${Math.round(part.score * 100)}%`;
+    return `<li><span>${escapeHtml(fieldLabel(part.key))}</span> <strong>${score}</strong> ${escapeHtml(part.reason)}</li>`;
+  }).join("");
+}
+
+export function competitorsPage({ workspace, notice }) {
+  const cards = workspace.competitors.map((row) => {
+    const flags = [
+      row.closest ? "Closest match" : "Not a closest match",
+      row.included ? "In the comparison" : "Left out",
+      row.rank_override != null || row.closest_override != null ? "Owner adjusted" : "Score order",
+    ].map((flag) => `<span class="pill">${flag}</span>`).join("");
+    const checked = row.included ? " checked" : "";
+    const closestValue = row.closest_override == null ? "" : String(row.closest_override);
+    const options = ["", "1", "0"].map((value) => {
+      const label = value === "" ? "Use the score" : value === "1" ? "Flag as closest" : "Do not flag";
+      const selected = value === closestValue ? " selected" : "";
+      return `<option value="${value}"${selected}>${label}</option>`;
+    }).join("");
+    return `<article class="card" id="${escapeHtml(row.id)}">
+      <p class="rank">Shown as #${row.display_rank} · similarity rank #${row.score_rank} · ${(row.similarity * 100).toFixed(0)}%</p>
+      <h2>${escapeHtml(row.name)}</h2>
+      <p class="pills">${flags}</p>
+      <dl class="facts">
+        <div><dt>Town</dt><dd>${escapeHtml(row.town || "Not on file")}</dd></div>
+        <div><dt>Square footage</dt><dd>${row.sqft ?? "Not on file"}</dd></div>
+        <div><dt>Proximity</dt><dd>${row.distance_miles == null ? "Not on file" : `${row.distance_miles} miles`}</dd></div>
+        <div><dt>Bedrooms</dt><dd>${row.bedrooms ?? "Not on file"}</dd></div>
+        <div><dt>Bathrooms</dt><dd>${row.bathrooms ?? "Not on file"}</dd></div>
+        <div><dt>Amenities</dt><dd>${escapeHtml(amenities(row.amenities))}</dd></div>
+        <div><dt>View</dt><dd>${escapeHtml(row.view_label || "Not on file")}</dd></div>
+        <div><dt>Elevation</dt><dd>${row.elevation_ft == null ? "Not on file" : `${row.elevation_ft} ft`}</dd></div>
+        <div><dt>Year built</dt><dd>${row.year_built ?? "Not on file"}</dd></div>
+        <div><dt>Last renovation</dt><dd>${row.year_renovated ?? "Not on file"}</dd></div>
+        <div><dt>Hot tub</dt><dd>${yesNo(row.hot_tub)}</dd></div>
+        <div><dt>Sauna</dt><dd>${yesNo(row.sauna)}</dd></div>
+        <div><dt>Pets</dt><dd>${escapeHtml(PETS[row.pet_policy] || "Not on file")}</dd></div>
+        <div><dt>Sample rating</dt><dd>${row.rating == null ? "Not on file" : `${row.rating} from ${row.review_count ?? "unknown"} reviews`}</dd></div>
+      </dl>
+      <p class="source">Source ${escapeHtml(row.signal_source)}, checked ${escapeHtml(row.signal_checked)}, confidence ${escapeHtml(row.confidence)}.</p>
+      <details>
+        <summary>Match scores</summary>
+        <ul class="scores">${partList(row.parts)}</ul>
+      </details>
+      <form method="post" action="/competitors/${escapeHtml(row.id)}">
+        <label>Rank override <input name="rank_override" inputmode="numeric" value="${row.rank_override ?? ""}" placeholder="Blank uses the score"></label>
+        <label class="check"><input type="checkbox" name="included"${checked}> Include in comparisons</label>
+        <label>Closest match <select name="closest_override">${options}</select></label>
+        <button type="submit">Save adjustment</button>
+      </form>
+    </article>`;
+  }).join("");
+  const body = `
+    <h1>Competitor set</h1>
+    <p class="lede">You curate 5 to 10 Summit County properties. They are ranked on town, size, proximity, bedrooms, bathrooms, amenities, view and elevation, year built or last renovation, hot tub or sauna, and pet policy. A closest match is within 3 percentage points of the best score. Breckhaus has no year or elevation on file, so those are not scored and cannot fake a match.</p>
+    <p>${workspace.competitors.length} in the set. PriceLabs is not connected, so these readings are the sample snapshots or what you type. Listing sites are not fetched.</p>
+    ${cards}
+    <details class="card">
+      <summary>Add a competitor</summary>
+      <form method="post" action="/competitors">
+        <label>Name <input name="name" required maxlength="80"></label>
+        <label>Town <input name="town" required maxlength="80"></label>
+        <label>Square footage <input name="sqft" inputmode="numeric"></label>
+        <label>Miles from Breckhaus <input name="distance_miles" inputmode="decimal"></label>
+        <label>Bedrooms <input name="bedrooms" inputmode="decimal"></label>
+        <label>Bathrooms <input name="bathrooms" inputmode="decimal"></label>
+        <label>Amenities, comma separated <input name="amenities" placeholder="hot tub, sauna"></label>
+        <label>View <input name="view_label"></label>
+        <label>Elevation in feet <input name="elevation_ft" inputmode="numeric"></label>
+        <label>Year built <input name="year_built" inputmode="numeric"></label>
+        <label>Last renovation <input name="year_renovated" inputmode="numeric"></label>
+        <label class="check"><input type="checkbox" name="hot_tub"> Hot tub</label>
+        <label class="check"><input type="checkbox" name="sauna"> Sauna</label>
+        <label>Pet policy <select name="pet_policy"><option value="no_pets">No pets</option><option value="pets_allowed">Pets allowed</option><option value="pets_on_request">Pets on request</option></select></label>
+        <label>Public rating <input name="rating" inputmode="decimal"></label>
+        <label>Review count <input name="review_count" inputmode="numeric"></label>
+        <label>One night (optional) <input name="night" placeholder="2026-12-16"></label>
+        <label>Availability <select name="availability"><option value="">None</option><option value="open">Open</option><option value="sold_out">Sold out</option></select></label>
+        <label>Public rate in dollars <input name="rate" inputmode="decimal"></label>
+        <button type="submit">Add to the set</button>
+      </form>
+    </details>`;
+  return layout({ title: "Competitors · STR Operator", path: "/competitors", notice, body });
+}
+
+export function setupPage({ workspace, notice }) {
+  const fields = workspace.fields.map((field) => {
+    let value = field.value_json;
+    try { value = JSON.parse(field.value_json); } catch { /* keep raw */ }
+    return `<article class="card">
+      <h2>${escapeHtml(field.field_key.replaceAll("_", " "))}</h2>
+      <p>${escapeHtml(value)}</p>
+      <p class="source">Source ${escapeHtml(field.source)} · checked ${escapeHtml(field.last_checked)} · confidence ${escapeHtml(field.confidence)} · ${escapeHtml(field.provider)} ${escapeHtml(field.mode)}</p>
+    </article>`;
+  }).join("");
+  const events = workspace.events.map((event) => `<li>${escapeHtml(event.starts_on)} to ${escapeHtml(event.ends_on)}: ${escapeHtml(event.name)}. ${escapeHtml(event.detail)} Source ${escapeHtml(event.source)}, checked ${escapeHtml(event.last_checked)}, confidence ${escapeHtml(event.confidence)}.</li>`).join("");
+  const body = `<h1>Market setup</h1><p class="lede">Summit County is the hardcoded market. Every field keeps its source, the date it was checked, and a confidence label. A person still has to spot-check rules and taxes.</p>${fields}<section class="panel"><h2>Events parsed from the sample</h2><ul>${events}</ul></section>`;
+  return layout({ title: "Market setup · STR Operator", path: "/setup", notice, body });
+}
+
+export function connectorsPage({ status, notice }) {
+  const slots = status.connectors.map((slot) => `<article class="card"><h2>${escapeHtml(slot.vendor)}</h2><p>Status: ${escapeHtml(slot.status)}. Read-only. Live calls: no. Key stored: ${slot.key_configured ? "yes" : "no"}.</p><p>${escapeHtml(slot.instructions)}</p></article>`).join("");
+  const models = status.secrets.map((secret) => `<li>${escapeHtml(secret.name)}: ${secret.configured ? "stored" : "not stored"}</li>`).join("");
+  const body = `<h1>Connectors</h1><p class="lede">You connect your own keys later. This pass does not call Hospitable, PriceLabs, or Touchstay, and it does not fetch Airbnb, Vrbo, or Booking.com.</p>${slots}<section class="panel"><h2>Model providers</h2><ul>${models}</ul><p>Claude writes the weekly-plan prompt, OpenAI the normalization prompt, and Gemini the discovery prompt. With no key stored, those calls stay stubbed and the prompts stay in the code.</p><h2>Feedback</h2><p>${escapeHtml(status.feedback.message)}</p></section>`;
+  return layout({ title: "Connectors · STR Operator", path: "/connectors", notice, body });
+}
+
+const CSS = `
+:root { color-scheme: light; --ink: #1c1915; --paper: #f3efe4; --panel: #fffdf8; --line: #ddd4c4; --pine: #1f4d3a; --copper: #8c4a2f; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.45 "Segoe UI", sans-serif; color: var(--ink); background: var(--paper); }
+a { color: var(--pine); }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 8px; top: 8px; background: white; padding: 8px; z-index: 2; }
+.top, main { padding: 16px; }
+.eyebrow { margin: 0; letter-spacing: .08em; text-transform: uppercase; font-size: 12px; color: var(--copper); }
+.brand { margin: 4px 0 12px; font-family: Georgia, serif; font-size: 22px; }
+.nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; text-decoration: none; background: var(--panel); }
+.nav a[aria-current="page"] { background: var(--pine); color: white; }
+.banner, .alert { padding: 12px; border-radius: 12px; }
+.banner { background: #efe4cf; }
+.alert { background: #f3d6cc; }
+h1 { font-family: Georgia, serif; font-size: 32px; line-height: 1.15; margin: 20px 0 8px; }
+h2 { font-size: 20px; margin: 0 0 8px; }
+h3 { font-size: 16px; margin: 16px 0 4px; }
+.lede { font-size: 18px; }
+.panel, .card, .night, .draft { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin: 12px 0; }
+.move-grid, .facts { display: grid; gap: 12px; }
+.facts div { min-width: 0; }
+dt { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #5c564c; }
+dd { margin: 0 0 8px; }
+.rank { margin: 0; color: var(--copper); font-weight: 650; }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill { border: 1px solid var(--line); border-radius: 999px; padding: 4px 8px; font-size: 13px; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.4 ui-monospace, monospace; background: #f7f3ea; padding: 12px; border-radius: 12px; }
+form { display: grid; gap: 10px; margin-top: 12px; }
+label { display: grid; gap: 4px; font-size: 14px; }
+label.check { grid-template-columns: auto 1fr; align-items: center; min-height: 44px; }
+input, select, button { font: inherit; min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); width: 100%; background: white; color: var(--ink); }
+button, .button { background: var(--pine); color: white; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; border: 0; padding: 10px 14px; border-radius: 999px; min-height: 44px; }
+.button { width: auto; }
+.draft-note, .source { color: #5c564c; }
+.scores { padding-left: 18px; }
+.scores li { margin: 6px 0; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid var(--copper); outline-offset: 2px; }
+@media (min-width: 768px) {
+  .top, main { padding: 24px 32px; }
+  .facts { grid-template-columns: 1fr 1fr; }
+}
+@media (min-width: 1100px) {
+  main { max-width: 1100px; }
+  .move-grid { grid-template-columns: 1.15fr .85fr; align-items: start; }
+  .facts { grid-template-columns: 1fr 1fr 1fr; }
+}
+`;

@@ -1,0 +1,334 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { handle } from "../src/app.js";
+import { applySchema, openSqlite } from "../src/db.js";
+import { discoverMarket, parseDocument } from "../src/engine/discover.js";
+import { feedbackStatus, recordFeedback } from "../src/engine/feedback.js";
+import { buildWeeklyPlan } from "../src/engine/plan.js";
+import { presentCompetitors, scoreParts } from "../src/engine/similarity.js";
+import { ingestPublicSnapshot } from "../src/engine/snapshots.js";
+import { samples as bundledSamples } from "../src/generated/samples.js";
+import { loadSamplesFromDisk } from "../src/load-samples.js";
+import { DISCOVERY_PROMPT, NORMALIZE_PROMPT, REASONING_PROMPT, callProvider } from "../src/models/providers.js";
+import { SCHEMA_SQL } from "../src/schema.js";
+import { redact } from "../src/secrets.js";
+import { seed } from "../src/seed.js";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const samples = loadSamplesFromDisk();
+
+async function app() {
+  const store = openSqlite();
+  await applySchema(store);
+  await seed(store, samples, {});
+  return {
+    store,
+    async get(path, env = {}, fetchImpl) {
+      return handle(new Request(`http://127.0.0.1${path}`), { store, env, fetchImpl });
+    },
+    async post(path, body, env = {}, fetchImpl) {
+      return handle(new Request(`http://127.0.0.1${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(body),
+      }), { store, env, fetchImpl });
+    },
+  };
+}
+
+test("worker sample bundle matches the files on disk", () => {
+  assert.deepEqual(bundledSamples, samples);
+});
+
+test("schema file matches the embedded statements", () => {
+  const file = readFileSync(join(root, "migrations/0001_init.sql"), "utf8");
+  assert.equal(file.trim(), SCHEMA_SQL.trim());
+});
+
+test("sample documents become setup fields with source, date, and confidence", async () => {
+  const found = samples.documents.flatMap((document) => parseDocument(document.text).fields);
+  assert.ok(found.length >= 6);
+  for (const field of found) {
+    assert.ok(field.source.startsWith("http"));
+    assert.match(field.last_checked, /^\d{4}-\d{2}-\d{2}$/);
+    assert.ok(field.confidence);
+  }
+  const tax = found.find((field) => field.field_key === "tax_rules");
+  assert.equal(/\d+(\.\d+)?%/.test(tax.value), false);
+  const discovered = await discoverMarket({ documents: samples.documents, env: {}, allowLive: true });
+  assert.equal(discovered.mode, "stub");
+  assert.equal(discovered.provider, "gemini");
+});
+
+test("prompts stay in code and name their jobs", () => {
+  assert.match(REASONING_PROMPT, /one move per slow date/i);
+  assert.match(NORMALIZE_PROMPT, /Do not fetch listing sites/);
+  assert.match(DISCOVERY_PROMPT, /source, last_checked, and confidence/);
+});
+
+test("listing platforms and private URLs are refused without a fetch", () => {
+  assert.equal(ingestPublicSnapshot({ url: "https://www.airbnb.com/rooms/1", text: "rate 10" }).code, "listing_platform_fetch_disabled");
+  assert.equal(ingestPublicSnapshot({ url: "https://www.vrbo.com/1", text: "x" }).code, "listing_platform_fetch_disabled");
+  assert.equal(ingestPublicSnapshot({ url: "https://www.booking.com/hotel/1", text: "x" }).code, "listing_platform_fetch_disabled");
+  assert.equal(ingestPublicSnapshot({ url: "https://example.com/inbox/1", text: "x" }).code, "private_data_refused");
+  assert.equal(ingestPublicSnapshot({ text: "" }).code, "snapshot_required");
+  const source = readFileSync(join(root, "src/engine/snapshots.js"), "utf8");
+  assert.equal(source.includes("fetch("), false);
+  const slots = readFileSync(join(root, "src/connectors/slots.js"), "utf8");
+  assert.equal(slots.includes("fetch("), false);
+});
+
+test("blank year and elevation are not scored, and a pet mismatch ranks lower", () => {
+  const subject = {
+    town: "Breckenridge",
+    sqft: 2700,
+    bedrooms: 3,
+    bathrooms: 3,
+    amenities: ["hot_tub", "barrel_sauna"],
+    view_label: "Mt. Quandary",
+    elevation_ft: null,
+    year_built: null,
+    year_renovated: null,
+    hot_tub: 1,
+    sauna: 1,
+    pet_policy: "no_pets",
+  };
+  const twin = {
+    ...subject,
+    id: "twin",
+    name: "Twin",
+    distance_miles: 1,
+    elevation_ft: 10000,
+    year_renovated: 2019,
+  };
+  const pets = { ...twin, id: "pets", name: "Pets", pet_policy: "pets_allowed" };
+  const parts = scoreParts(subject, twin);
+  assert.equal(parts.find((part) => part.key === "year").score, null);
+  assert.match(parts.find((part) => part.key === "view_elevation").reason, /Elevation is blank/);
+  const ranked = presentCompetitors(subject, [twin, pets]);
+  assert.equal(ranked[0].id, "twin");
+  assert.ok(ranked.find((row) => row.id === "pets").similarity < ranked[0].similarity);
+
+  const measured = {
+    ...subject,
+    elevation_ft: 10000,
+    year_renovated: 2018,
+  };
+  const near = { ...twin, id: "near", name: "Near", elevation_ft: 10100, year_renovated: 2019 };
+  const far = { ...twin, id: "far", name: "Far", elevation_ft: 12000, year_built: 1970, year_renovated: null };
+  const again = presentCompetitors(measured, [far, near]);
+  assert.equal(again[0].id, "near");
+  assert.ok(again[0].parts.find((part) => part.key === "year").score > again[1].parts.find((part) => part.key === "year").score);
+});
+
+test("the seeded week has one move and one unpublishable draft per slow date", async () => {
+  const client = await app();
+  const response = await client.get("/api/week");
+  const plan = await response.json();
+  assert.equal(plan.provider, "claude");
+  assert.equal(plan.mode, "stub");
+  assert.equal(plan.publish_allowed, false);
+  assert.equal(plan.price_changes_allowed, false);
+  assert.equal(plan.price_labs.connected, false);
+  assert.deepEqual(plan.price_labs.comps, []);
+  const open = ["2026-12-16", "2026-12-17", "2026-12-19", "2026-12-20"];
+  assert.deepEqual(plan.items.map((item) => item.date).sort(), open);
+  const byDate = Object.fromEntries(plan.items.map((item) => [item.date, item]));
+  assert.equal(byDate["2026-12-16"].signal, "undercutting");
+  assert.equal(byDate["2026-12-17"].signal, "sold_out");
+  assert.equal(byDate["2026-12-19"].signal, "undercutting");
+  assert.equal(byDate["2026-12-20"].signal, "shared_slow_date");
+  for (const item of plan.items) {
+    assert.equal(item.instagram.publish_allowed, false);
+    assert.equal(item.instagram.status, "draft");
+    assert.match(item.instagram.caption, /https:\/\/breckhausaframe.com/);
+    assert.ok(item.instagram.hashtags.length <= 8);
+    assert.match(item.instagram.post_at, /-07:00$/);
+  }
+  assert.equal(byDate["2026-12-16"].instagram.theme_id, "remote_work");
+  assert.equal(byDate["2026-12-17"].instagram.theme_id, "ullr");
+  assert.match(byDate["2026-12-17"].instagram.post_reason, /Ullr/);
+  assert.equal(byDate["2026-12-20"].instagram.theme_id, "snow_drought_alternatives");
+  const page = await (await client.get("/week")).text();
+  assert.match(page, /does not publish/);
+  assert.equal(/<button[^>]*>[^<]*publish/i.test(page), false);
+  assert.equal(page.includes("auto-publish"), false);
+});
+
+test("owner override changes the shown order and the comparison", async () => {
+  const client = await app();
+  const before = await (await client.get("/api/competitors")).json();
+  assert.ok(before.length >= 5 && before.length <= 10);
+  const leader = before.find((row) => row.score_rank === 1);
+  assert.equal(leader.closest, true);
+  const distant = before[before.length - 1];
+  assert.equal(distant.closest, false);
+  const saved = await client.post(`/competitors/${distant.id}`, {
+    rank_override: "1",
+    included: "1",
+    closest_override: "1",
+  });
+  assert.equal(saved.status, 303);
+  const after = await (await client.get("/api/competitors")).json();
+  assert.equal(after[0].id, distant.id);
+  assert.equal(after[0].display_rank, 1);
+  assert.equal(after[0].closest, true);
+  assert.ok(after[0].score_rank > 1);
+
+  const unflagged = await client.post(`/competitors/${leader.id}`, {
+    included: "1",
+    closest_override: "0",
+  });
+  assert.equal(unflagged.status, 303);
+  const plan = await (await client.get("/api/week")).json();
+  const sixteenth = plan.items.find((item) => item.date === "2026-12-16");
+  assert.equal(sixteenth.comps.some((comp) => comp.name === leader.name), false);
+});
+
+test("secrets are reported as present or absent and never echoed", async () => {
+  const secret = "sk-test-should-not-leak-123456";
+  const client = await app();
+  const response = await client.get("/api/status", { ANTHROPIC_API_KEY: secret, OPENAI_API_KEY: "   " });
+  const body = await response.text();
+  assert.equal(body.includes(secret), false);
+  const status = JSON.parse(body);
+  assert.equal(status.secrets.find((item) => item.name === "ANTHROPIC_API_KEY").configured, true);
+  assert.equal(status.secrets.find((item) => item.name === "OPENAI_API_KEY").configured, false);
+  assert.equal(Object.hasOwn(status.secrets[0], "value"), false);
+  assert.equal(redact({ ANTHROPIC_API_KEY: secret }, `header ${secret}`), "header [redacted]");
+});
+
+test("a live model call happens only when a secret exists and live use is allowed", async () => {
+  let calls = 0;
+  const fetchImpl = async (url, options) => {
+    calls += 1;
+    assert.equal(String(url).includes("sk-live-test-987654"), false);
+    assert.equal(options.headers["x-api-key"], "sk-live-test-987654");
+    return new Response(JSON.stringify({
+      content: [{ text: JSON.stringify({ moves: [] }) }],
+    }), { status: 200 });
+  };
+  const skipped = await callProvider({
+    env: {},
+    provider: "claude",
+    prompt: REASONING_PROMPT,
+    fetchImpl,
+    allowLive: true,
+  });
+  assert.equal(skipped.mode, "stub");
+  assert.equal(calls, 0);
+  const called = await callProvider({
+    env: { ANTHROPIC_API_KEY: "sk-live-test-987654" },
+    provider: "claude",
+    prompt: REASONING_PROMPT,
+    fetchImpl,
+    allowLive: true,
+  });
+  assert.equal(called.mode, "live");
+  assert.equal(calls, 1);
+  const held = await callProvider({
+    env: { ANTHROPIC_API_KEY: "sk-live-test-987654" },
+    provider: "claude",
+    prompt: REASONING_PROMPT,
+    fetchImpl,
+    allowLive: false,
+  });
+  assert.equal(held.mode, "stub");
+  assert.equal(calls, 1);
+});
+
+test("invented model rates are rejected and the deterministic move stays", async () => {
+  const client = await app();
+  const workspace = await (await client.get("/api/week")).json();
+  const fetchImpl = async () => new Response(JSON.stringify({
+    content: [{ text: JSON.stringify({
+      moves: workspace.items.map((item) => ({ date: item.date, signal: item.signal, move: "Drop the rate to $1 tonight." })),
+    }) }],
+  }));
+  const { buildDeterministicPlan } = await import("../src/engine/plan.js");
+  void buildDeterministicPlan;
+  const store = client.store;
+  const { loadWorkspace } = await import("../src/store.js");
+  const state = await loadWorkspace(store);
+  const plan = await buildWeeklyPlan({
+    week: ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"],
+    nights: state.nights,
+    competitors: state.competitors,
+    events: state.events,
+    env: { ANTHROPIC_API_KEY: "sk-live-test-987654" },
+    fetchImpl,
+    allowLive: true,
+  });
+  assert.equal(plan.mode, "live_rejected");
+  assert.equal(plan.items.some((item) => item.move.includes("$1")), false);
+});
+
+test("feedback is stubbed and does not write a row", async () => {
+  const client = await app();
+  assert.equal(feedbackStatus().built, false);
+  assert.throws(() => recordFeedback(), /feedback_stub/);
+  const response = await client.post("/api/feedback", {});
+  assert.equal(response.status, 501);
+  const row = await client.store.get("SELECT COUNT(*) AS n FROM feedback_log");
+  assert.equal(row.n, 0);
+});
+
+test("the owner can add a competitor and cannot pass 10", async () => {
+  const client = await app();
+  const added = await client.post("/competitors", {
+    name: "Sample Owner Cabin",
+    town: "Breckenridge",
+    sqft: "2400",
+    distance_miles: "1.5",
+    bedrooms: "3",
+    bathrooms: "3",
+    amenities: "hot tub, sauna",
+    view_label: "Mt. Quandary",
+    elevation_ft: "9800",
+    year_built: "1995",
+    year_renovated: "2020",
+    hot_tub: "1",
+    sauna: "1",
+    pet_policy: "no_pets",
+    rating: "4.7",
+    review_count: "12",
+    night: "2026-12-16",
+    availability: "open",
+    rate: "350.50",
+  });
+  assert.equal(added.status, 303);
+  const rows = await (await client.get("/api/competitors")).json();
+  const created = rows.find((row) => row.name === "Sample Owner Cabin");
+  assert.ok(created);
+  assert.equal(created.signal_source, "owner-entered");
+  assert.equal(created.elevation_ft, 9800);
+  assert.equal(created.year_renovated, 2020);
+  for (let index = rows.length; index < 10; index += 1) {
+    const response = await client.post("/competitors", {
+      name: `Extra ${index}`,
+      town: "Frisco",
+      pet_policy: "no_pets",
+    });
+    assert.equal(response.status, 303);
+  }
+  const blocked = await client.post("/competitors", { name: "Eleventh", town: "Dillon", pet_policy: "no_pets" });
+  assert.equal(blocked.status, 303);
+  assert.match(decodeURIComponent(blocked.headers.get("location")), /already has 10/);
+  const count = await client.store.get("SELECT COUNT(*) AS n FROM competitors");
+  assert.equal(count.n, 10);
+});
+
+test("setup and connectors render on the phone-width document", async () => {
+  const client = await app();
+  const setup = await (await client.get("/setup")).text();
+  assert.match(setup, /needs_review/);
+  assert.match(setup, /viewport/);
+  const connectors = await (await client.get("/connectors")).text();
+  assert.match(connectors, /hospitable/);
+  assert.match(connectors, /pricelabs/);
+  assert.match(connectors, /touchstay/);
+  assert.match(connectors, /does not call Hospitable, PriceLabs, or Touchstay/);
+});

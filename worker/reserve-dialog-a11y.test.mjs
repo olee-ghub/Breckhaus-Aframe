@@ -108,6 +108,12 @@ test("open nights keep a price and show the live minimum", () => {
   assert.equal(script.includes("!i.closed_for_checkin;"), true);
   assert.equal(script.includes("i.closed_for_checkout) return false;"), true);
   assert.equal(script.includes("Minimum '+n+' nights"), true);
+  assert.equal(script.includes("showDayPop('Check-in not offered this day.')"), true);
+  assert.equal(script.includes("showDayPop('Check-out not offered this day.')"), true);
+  assert.equal(script.includes("pop.classList.add('on','bh302-daynote')"), true);
+  assert.equal(inject.includes("#bh-v302-dlg .bh302-minpop.bh302-daynote{font-size:10px;line-height:10px}"), true);
+  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-minpop.bh302-daynote{font-size:13px;line-height:13px}}"), true);
+  assert.equal(phone.includes("#bh-v302-dlg .bh302-minpop.bh302-daynote{font-size:9px!important;line-height:9px!important}"), true);
   assert.equal(script.includes("function beginCheckin(t, info)"), true);
   assert.equal(script.includes("setErr(noEndpoint(t)"), false);
   assert.equal(inject.includes("font:440 9px/10px \"Jost\",system-ui,sans-serif;letter-spacing:0}"), true);

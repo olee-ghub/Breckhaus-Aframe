@@ -55,7 +55,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes('id="bh302-grid2"'), false);
   assert.equal(inject.includes("bh302-month2"), false);
   assert.equal(inject.includes("padding:4px 0;margin-bottom:12px"), true);
-  assert.equal(inject.includes('font:500 17px/1.5 "Jost",system-ui,sans-serif;font-weight:500;padding:4px 0'), true);
+  assert.equal(inject.includes('font:400 17px/1.5 "Jost",system-ui,sans-serif;font-weight:400;padding:4px 0'), true);
   assert.equal(phone.includes("line-height:1.5!important;padding:4px 0!important"), true);
   assert.equal(inject.includes("-webkit-appearance:none"), true);
   assert.equal(inject.includes("#bh-v302-dlg .bh302-x:focus-visible"), true);

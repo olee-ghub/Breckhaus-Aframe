@@ -133,10 +133,13 @@ test("reserve dialog traps focus and names its controls", () => {
   assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 18px/1.35 \"Jost\",system-ui,sans-serif;font-weight:400;color:var(--gold,#C8923A)}"), true);
   assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;font:400 18px/1.35 \"Jost\",system-ui,sans-serif;color:#9A9488}"), true);
   assert.equal(inject.includes("color:#C8923A;text-decoration:underline;text-underline-offset:.3em"), true);
+  assert.equal(inject.includes(".bh302-d.wknd{background-color:#d9d3ca;color:#1a1814}"), true);
+  assert.equal(inject.includes(".bh302-policy{opacity:1;font-weight:400;margin-bottom:20px}"), true);
+  assert.equal(inject.includes("#e8d6be"), false);
   assert.equal(inject.includes('href="#faq">Cancellation Policy'), true);
   assert.equal(inject.includes("Select your dates</p>"), false);
   assert.equal(inject.includes("See cancellation policy and FAQ"), false);
-  assert.equal(inject.includes(".bh302-meta{display:flex;flex-direction:column;gap:8px;padding:32px 16px 0;min-width:0}"), true);
+  assert.equal(inject.includes(".bh302-meta{display:flex;flex-direction:column;gap:8px;padding:12px 16px 0;min-width:0}"), true);
   assert.equal(inject.includes("a.setAttribute('href','#faq')"), true);
   assert.equal(inject.includes("bh302-a-hint"), false);
   assert.equal(inject.includes("bh302-c-hint"), false);

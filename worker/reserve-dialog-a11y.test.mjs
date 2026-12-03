@@ -110,7 +110,8 @@ test("open nights keep a price and show the live minimum", () => {
   assert.equal(script.includes("Minimum '+n+' nights"), true);
   assert.equal(script.includes("function beginCheckin(t, info)"), true);
   assert.equal(script.includes("setErr(noEndpoint(t)"), false);
-  assert.equal(inject.includes("font:600 9px/10px \"Jost\",system-ui,sans-serif;letter-spacing:0}"), true);
+  assert.equal(inject.includes("font:400 9px/10px \"Jost\",system-ui,sans-serif;letter-spacing:0}"), true);
+  assert.equal(inject.includes("#bh-v302-dlg .bh302-dow,#bh-v302-dlg .bh302-date,#bh-v302-dlg .bh302-date b,#bh-v302-dlg .bh302-price,#bh-v302-dlg .bh302-min,#bh-v302-dlg .bh302-minpop{font-weight:400!important"), true);
   assert.equal(inject.includes('class="bh302-minpop"'), true);
   assert.equal(script.includes("minLabel+' nt</span>'"), true);
 });

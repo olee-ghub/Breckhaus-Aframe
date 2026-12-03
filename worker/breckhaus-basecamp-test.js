@@ -3235,6 +3235,10 @@ async function maybeRewriteHtml(request, env, res) {
     html = html.replace("</body>", '<style id="bh-type-110">html{font-size:110%}html body,html body *{-webkit-font-smoothing:subpixel-antialiased!important;-moz-osx-font-smoothing:auto!important;text-rendering:optimizeSpeed!important;font-kerning:none!important;font-synthesis:none!important}html body :is(p,li,a,label,small){font-weight:500!important}html body :is(h1,h2,h3,h4,h5,h6,button,strong,b,.bh302-date,.bh302-dow,.bh302-price,.bh302-confirm,.bh302-clear,.bh302-min,.bh302-minpop){font-weight:600!important}</style></body>');
     changed = true;
   }
+  if (!html.includes('id="bh-ev-plus-inch"') && html.includes("</body>")) {
+    html = html.replace("</body>", '<style id="bh-ev-plus-inch">#bh-ev-panel{max-height:calc(min(70vh,28rem) + 96px)!important;padding-bottom:calc(.55rem + 96px)!important}@media (max-width:767px){#bh-ev-panel{max-height:calc(100vh - var(--nav-h, 76px) - 8px + 96px)!important}}@media (min-width:768px) and (max-width:1023px){#bh-ev-panel{max-height:calc(100dvh - 8rem + 96px)!important}}</style></body>');
+    changed = true;
+  }
   if (changed) {
     h.set("Cache-Control", "no-store, max-age=0");
     h.set("CDN-Cache-Control", "no-store");

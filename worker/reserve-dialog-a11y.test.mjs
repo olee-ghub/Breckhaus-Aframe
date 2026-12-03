@@ -111,7 +111,8 @@ test("open nights keep a price and show the live minimum", () => {
   assert.equal(script.includes("function beginCheckin(t, info)"), true);
   assert.equal(script.includes("setErr(noEndpoint(t)"), false);
   assert.equal(inject.includes("font:440 9px/10px \"Jost\",system-ui,sans-serif;letter-spacing:0}"), true);
-  assert.equal(inject.includes("#bh-v302-dlg .bh302-dow,#bh-v302-dlg .bh302-date,#bh-v302-dlg .bh302-date b,#bh-v302-dlg .bh302-price,#bh-v302-dlg .bh302-min,#bh-v302-dlg .bh302-minpop{font-weight:440!important"), true);
+  assert.equal(inject.includes("#bh-v302-dlg .bh302-dow,#bh-v302-dlg .bh302-date,#bh-v302-dlg .bh302-date b,#bh-v302-dlg .bh302-min,#bh-v302-dlg .bh302-minpop{font-weight:440!important"), true);
+  assert.equal(inject.includes("color:#D1A35C;font-size:10px;font-weight:484"), true);
   assert.equal(inject.includes('class="bh302-minpop"'), true);
   assert.equal(script.includes("minLabel+' nt</span>'"), true);
 });
@@ -133,7 +134,7 @@ test("reserve dialog traps focus and names its controls", () => {
   assert.equal(inject.includes("#bh-v302-dlg .bh302-age{color:#DCD8D0"), true);
   assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 18px/1.35 \"Jost\",system-ui,sans-serif;font-weight:400;color:var(--gold,#C8923A)}"), true);
   assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;font:400 18px/1.35 \"Jost\",system-ui,sans-serif;color:#9A9488}"), true);
-  assert.equal(inject.includes("color:#C8923A;text-decoration:underline;text-underline-offset:.3em"), true);
+  assert.equal(inject.includes("color:#D1A35C;text-decoration:underline;text-underline-offset:.3em"), true);
   assert.equal(inject.includes(".bh302-d.wknd{background-color:#6e6860;color:#1a1814}"), true);
   assert.equal(inject.includes(".bh302-policy{opacity:1;font-weight:400;margin-bottom:20px}"), true);
   assert.equal(inject.includes("#e8d6be"), false);

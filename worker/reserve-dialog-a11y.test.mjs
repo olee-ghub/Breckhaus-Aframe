@@ -42,7 +42,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes("font:400 17px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
   assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:8px}}"), true);
-  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-price{font-size:12px;line-height:12px}}"), true);
+  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-dow{font-size:13px;line-height:14px;height:14px}#bh-v302-dlg .bh302-date,#bh-v302-dlg .bh302-date b{font-size:13px;line-height:13px}#bh-v302-dlg .bh302-price{font-size:13px;line-height:13px}}"), true);
   assert.equal(inject.includes("font-size:10px"), true);
   assert.equal(inject.includes("aspect-ratio:1/1"), true);
   assert.equal(inject.includes("bh302-price"), true);

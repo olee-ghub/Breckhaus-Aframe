@@ -135,7 +135,7 @@ test("reserve dialog traps focus and names its controls", () => {
   assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 18px/1.35 \"Jost\",system-ui,sans-serif;font-weight:400;color:var(--gold,#C8923A)}"), true);
   assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;font:400 18px/1.35 \"Jost\",system-ui,sans-serif;color:#9A9488}"), true);
   assert.equal(inject.includes("color:#D1A35C;text-decoration:underline;text-underline-offset:.3em"), true);
-  assert.equal(inject.includes(".bh302-d.wknd{background-color:#6e6860;color:#1a1814}"), true);
+  assert.equal(inject.includes(".bh302-d.wknd{background-color:#68645f;color:#1a1814}"), true);
   assert.equal(inject.includes(".bh302-policy{opacity:1;font-weight:400;margin-bottom:20px}"), true);
   assert.equal(inject.includes("#e8d6be"), false);
   assert.equal(inject.includes('href="#faq">Cancellation Policy'), true);

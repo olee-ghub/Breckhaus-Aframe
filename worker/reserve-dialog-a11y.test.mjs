@@ -39,11 +39,11 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes("See refund policy in FAQ"), false);
   assert.equal(inject.includes("font-size:smaller!important"), false);
   assert.equal(inject.includes("max-width:26rem"), true);
-  assert.equal(inject.includes("font:400 15px/1"), true);
+  assert.equal(inject.includes("font:400 17px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
   assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:8px}}"), true);
-  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-price{font-size:11px;line-height:11px}}"), true);
-  assert.equal(inject.includes("font-size:9px"), true);
+  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-price{font-size:12px;line-height:12px}}"), true);
+  assert.equal(inject.includes("font-size:10px"), true);
   assert.equal(inject.includes("aspect-ratio:1/1"), true);
   assert.equal(inject.includes("bh302-price"), true);
   assert.equal(inject.includes("bh302-date"), true);
@@ -55,7 +55,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes('id="bh302-grid2"'), false);
   assert.equal(inject.includes("bh302-month2"), false);
   assert.equal(inject.includes("padding:4px 0;margin-bottom:12px"), true);
-  assert.equal(inject.includes('font:500 15px/1.5 "Jost",system-ui,sans-serif;font-weight:500;padding:4px 0'), true);
+  assert.equal(inject.includes('font:500 17px/1.5 "Jost",system-ui,sans-serif;font-weight:500;padding:4px 0'), true);
   assert.equal(phone.includes("line-height:1.5!important;padding:4px 0!important"), true);
   assert.equal(inject.includes("-webkit-appearance:none"), true);
   assert.equal(inject.includes("#bh-v302-dlg .bh302-x:focus-visible"), true);
@@ -96,9 +96,8 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(script.includes("Night Stay - "), true);
   assert.equal(script.includes("if(s.getFullYear()!==e.getFullYear()) end+=', '+e.getFullYear();"), true);
   assert.equal(script.includes("else if(s) el.textContent=whenText(s, false);"), true);
-  assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 16px/1.35"), true);
+  assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 18px/1.35"), true);
   assert.equal(inject.includes("#2C261E"), false);
-  assert.equal(inject.includes("font:400 14px/1.35"), false);
 });
 
 test("phone sheet rules are still the live sheet", () => {
@@ -116,8 +115,8 @@ test("reserve dialog traps focus and names its controls", () => {
   assert.equal(inject.includes('id="bh302-a-label">Adults <span class="bh302-age">(ages 13+)</span>'), true);
   assert.equal(inject.includes('id="bh302-c-label">Children <span class="bh302-age">(ages 2&#8211;12)</span>'), true);
   assert.equal(inject.includes("#bh-v302-dlg .bh302-age{color:#DCD8D0"), true);
-  assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 16px/1.35 \"Jost\",system-ui,sans-serif;font-weight:400;color:var(--gold,#C8923A)}"), true);
-  assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;font:400 16px/1.35 \"Jost\",system-ui,sans-serif;color:#9A9488}"), true);
+  assert.equal(inject.includes(".bh302-when{margin:24px 16px 0;font:400 18px/1.35 \"Jost\",system-ui,sans-serif;font-weight:400;color:var(--gold,#C8923A)}"), true);
+  assert.equal(inject.includes(".bh302-deposit{margin:2px 0 0;font:400 18px/1.35 \"Jost\",system-ui,sans-serif;color:#9A9488}"), true);
   assert.equal(inject.includes("color:#9A9488;text-decoration:underline;text-underline-offset:.3em"), true);
   assert.equal(inject.includes('href="#faq">Cancellation Policy'), true);
   assert.equal(inject.includes("Select your dates</p>"), false);

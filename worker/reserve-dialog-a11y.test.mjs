@@ -107,6 +107,9 @@ test("open nights keep a price and show the live minimum", () => {
   assert.equal(script.includes("d.getDay()===6"), true);
   assert.equal(script.includes("d.getMonth()===11 && (d.getDate()===24 || d.getDate()===25)"), true);
   assert.equal(script.includes("Minimum '+n+' nights"), true);
+  assert.equal(script.includes("function beginCheckin(t, info)"), true);
+  assert.equal(script.includes("setErr(noEndpoint(t)"), false);
+  assert.equal(inject.includes("font:600 9px/10px \"Jost\",system-ui,sans-serif;letter-spacing:0}"), true);
   assert.equal(inject.includes('class="bh302-minpop"'), true);
   assert.equal(script.includes("minLabel+' nt</span>'"), true);
 });

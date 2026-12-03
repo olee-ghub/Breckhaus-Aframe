@@ -3,6 +3,9 @@
 ANTHROPIC_API_KEY=
 OPENAI_API_KEY=
 GEMINI_API_KEY=
+# Same kind of read-only Hospitable PAT the site worker uses for calendar pulls.
 HOSPITABLE_API_KEY=
+# Optional override. Defaults to the Breckhaus property UUID already used on the site.
+# HOSPITABLE_PROPERTY_UUID=
 PRICELABS_API_KEY=
 TOUCHSTAY_API_KEY=

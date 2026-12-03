@@ -1,3 +1,4 @@
+import { syncOwnerCalendar } from "./connectors/hospitable.js";
 import { presentCompetitors } from "./engine/similarity.js";
 import { buildWeeklyPlan } from "./engine/plan.js";
 import { weekDates } from "./engine/dates.js";
@@ -52,8 +53,17 @@ export async function loadWorkspace(store) {
 }
 
 export async function weeklyPlan(store, env, options = {}) {
-  const workspace = await loadWorkspace(store);
   const week = weekDates();
+  let hospitable = null;
+  if (options.allowLive === true) {
+    hospitable = await syncOwnerCalendar({
+      store,
+      env,
+      week,
+      fetchImpl: options.fetchImpl,
+    });
+  }
+  const workspace = await loadWorkspace(store);
   const nights = workspace.nights.filter((night) => night.night >= week[0] && night.night <= week[6]);
   const plan = await buildWeeklyPlan({
     week,
@@ -64,6 +74,23 @@ export async function weeklyPlan(store, env, options = {}) {
     fetchImpl: options.fetchImpl,
     allowLive: options.allowLive === true,
   });
+  plan.hospitable = hospitable
+    ? {
+        ok: Boolean(hospitable.ok),
+        live: Boolean(hospitable.live),
+        code: hospitable.code ?? null,
+        start: hospitable.start ?? null,
+        end: hospitable.end ?? null,
+        written: hospitable.written ?? 0,
+        open: hospitable.open ?? null,
+        booked: hospitable.booked ?? null,
+        error: hospitable.ok ? null : (hospitable.error ?? null),
+        source: hospitable.ok ? "hospitable-calendar" : null,
+      }
+    : { ok: false, live: false, code: "not_requested", error: null, written: 0 };
+  if (hospitable?.ok) {
+    plan.pace.label = `${plan.pace.booked} booked and ${plan.pace.open} open from the Hospitable calendar pull.`;
+  }
   const id = `${workspace.property.id}:${plan.week_start}`;
   await store.run(
     `INSERT INTO plans (id, property_id, week_start, created_at, provider, mode, plan_json)
@@ -75,7 +102,7 @@ export async function weeklyPlan(store, env, options = {}) {
        plan_json = excluded.plan_json`,
     [id, workspace.property.id, plan.week_start, new Date().toISOString(), plan.provider, plan.mode, JSON.stringify(plan)],
   );
-  return { ...workspace, plan };
+  return { ...workspace, plan, hospitable };
 }
 
 export async function saveCompetitorOverride(store, id, override) {

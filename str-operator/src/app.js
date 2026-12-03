@@ -1,4 +1,6 @@
+import { syncOwnerCalendar } from "./connectors/hospitable.js";
 import { connectorStatus } from "./connectors/slots.js";
+import { weekDates } from "./engine/dates.js";
 import { feedbackStatus, recordFeedback } from "./engine/feedback.js";
 import { parseCompetitor, parseOverride } from "./forms.js";
 import { logError, logInfo } from "./log.js";
@@ -38,10 +40,10 @@ async function readForm(request) {
   return data;
 }
 
-function statusOf(env) {
+function statusOf(env, extras = {}) {
   return {
     secrets: secretStatus(env),
-    connectors: connectorStatus(env),
+    connectors: connectorStatus(env, extras),
     feedback: feedbackStatus(),
     providers: {
       claude: "weekly plan prompt, stubbed unless a stored key is used on refresh",
@@ -73,7 +75,12 @@ export async function handle(request, ctx) {
       const workspace = await weeklyPlan(ctx.store, env, { allowLive: false, fetchImpl: ctx.fetchImpl });
       if (url.pathname === "/api/week") return json(workspace.plan);
       if (url.pathname === "/week") return html(weekPage({ workspace, plan: workspace.plan, notice }));
-      return html(dashboardPage({ workspace, plan: workspace.plan, status: statusOf(env), notice }));
+      return html(dashboardPage({
+        workspace,
+        plan: workspace.plan,
+        status: statusOf(env, { hospitable: workspace.hospitable }),
+        notice,
+      }));
     }
     if (request.method === "POST" && url.pathname === "/week/refresh") {
       await weeklyPlan(ctx.store, env, { allowLive: true, fetchImpl: ctx.fetchImpl });
@@ -148,6 +155,30 @@ export async function handle(request, ctx) {
     }
     if (request.method === "GET" && url.pathname === "/connectors") {
       return html(connectorsPage({ status: statusOf(env), notice }));
+    }
+    if (request.method === "GET" && url.pathname === "/api/connectors/hospitable") {
+      return json({
+        vendor: "hospitable",
+        read_only: true,
+        connectors: connectorStatus(env),
+      });
+    }
+    if (request.method === "POST" && url.pathname === "/connectors/hospitable/sync") {
+      const sync = await syncOwnerCalendar({
+        store: ctx.store,
+        env,
+        week: weekDates(),
+        fetchImpl: ctx.fetchImpl,
+      });
+      if (url.searchParams.get("format") === "json" || (request.headers.get("accept") || "").includes("application/json")) {
+        return json(sync, sync.ok ? 200 : (sync.code === "key_missing" ? 503 : 502));
+      }
+      if (!sync.ok) {
+        return redirect(`/connectors?error=${encodeURIComponent(sync.error || "Hospitable sync failed.")}`);
+      }
+      return redirect("/connectors?error=" + encodeURIComponent(
+        `Pulled ${sync.written} nights from Hospitable (${sync.open} open, ${sync.booked} booked). Read-only.`,
+      ));
     }
     return html(layoutMissing(), 404);
   } catch (error) {

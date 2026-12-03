@@ -78,13 +78,19 @@ export function dashboardPage({ workspace, plan, status, notice }) {
     const rating = row.rating == null ? "No sample rating" : `Sample rating ${row.rating} from ${row.review_count ?? "an unknown number of"} reviews`;
     return `<li><strong>${escapeHtml(row.name)}</strong> · similarity ${(row.similarity * 100).toFixed(0)}% · ${escapeHtml(rating)}</li>`;
   }).join("");
-  const connectors = status.connectors.map((slot) => `<li>${escapeHtml(slot.vendor)}: disconnected${slot.key_configured ? ", key stored" : ""}</li>`).join("");
+  const connectors = status.connectors.map((slot) => {
+    const live = slot.live ? ", live pull" : "";
+    return `<li>${escapeHtml(slot.vendor)}: ${escapeHtml(slot.status)}${slot.key_configured ? ", key stored" : ""}${live}</li>`;
+  }).join("");
+  const calendarNote = plan.hospitable?.ok
+    ? "Open and booked nights can come from a read-only Hospitable calendar pull."
+    : "Owner reviews are not imported. Sync Hospitable when a key is stored to replace the sample calendar for this week.";
   const body = `
     <h1>This week</h1>
     <p class="lede">${escapeHtml(plan.pace.label)} Closest matches are flagged so the comparison stays on similar houses.</p>
     <section class="panel">
       <h2>Your pace</h2>
-      <p>${plan.pace.booked} booked, ${plan.pace.open} open. Owner reviews are not imported. The Hospitable slot is empty.</p>
+      <p>${plan.pace.booked} booked, ${plan.pace.open} open. ${escapeHtml(calendarNote)}</p>
       <h2>Closest matches</h2>
       <ul>${cards || "<li>None flagged.</li>"}</ul>
       <p><a class="button" href="/week">Open the weekly plan</a></p>
@@ -239,9 +245,20 @@ export function setupPage({ workspace, notice }) {
 }
 
 export function connectorsPage({ status, notice }) {
-  const slots = status.connectors.map((slot) => `<article class="card"><h2>${escapeHtml(slot.vendor)}</h2><p>Status: ${escapeHtml(slot.status)}. Read-only. Live calls: no. Key stored: ${slot.key_configured ? "yes" : "no"}.</p><p>${escapeHtml(slot.instructions)}</p></article>`).join("");
+  const slots = status.connectors.map((slot) => {
+    const live = slot.vendor === "hospitable"
+      ? `Live calendar pull: ${slot.live ? "yes (last sync)" : "only when you sync or refresh with a key"}.`
+      : "Live calls: no.";
+    const sync = slot.last_sync?.ok
+      ? `<p class="source">Last sync wrote ${escapeHtml(slot.last_sync.written)} nights (${escapeHtml(slot.last_sync.open)} open, ${escapeHtml(slot.last_sync.booked)} booked) for ${escapeHtml(slot.last_sync.start)} to ${escapeHtml(slot.last_sync.end)}.</p>`
+      : (slot.last_sync?.error ? `<p class="source">Last sync: ${escapeHtml(slot.last_sync.error)}</p>` : "");
+    const action = slot.vendor === "hospitable"
+      ? `<form method="post" action="/connectors/hospitable/sync"><button type="submit">Sync calendar</button></form>`
+      : "";
+    return `<article class="card"><h2>${escapeHtml(slot.vendor)}</h2><p>Status: ${escapeHtml(slot.status)}. Read-only. ${escapeHtml(live)} Key stored: ${slot.key_configured ? "yes" : "no"}.</p><p>${escapeHtml(slot.instructions)}</p>${sync}${action}</article>`;
+  }).join("");
   const models = status.secrets.map((secret) => `<li>${escapeHtml(secret.name)}: ${secret.configured ? "stored" : "not stored"}</li>`).join("");
-  const body = `<h1>Connectors</h1><p class="lede">You connect your own keys later. This pass does not call Hospitable, PriceLabs, or Touchstay, and it does not fetch Airbnb, Vrbo, or Booking.com.</p>${slots}<section class="panel"><h2>Model providers</h2><ul>${models}</ul><p>Claude writes the weekly-plan prompt, OpenAI the normalization prompt, and Gemini the discovery prompt. With no key stored, those calls stay stubbed and the prompts stay in the code.</p><h2>Feedback</h2><p>${escapeHtml(status.feedback.message)}</p></section>`;
+  const body = `<h1>Connectors</h1><p class="lede">Hospitable can pull your calendar read-only when HOSPITABLE_API_KEY is stored. PriceLabs and Touchstay stay empty. Airbnb, Vrbo, and Booking.com are not fetched.</p>${slots}<section class="panel"><h2>Model providers</h2><ul>${models}</ul><p>Claude writes the weekly-plan prompt, OpenAI the normalization prompt, and Gemini the discovery prompt. With no key stored, those calls stay stubbed and the prompts stay in the code.</p><h2>Feedback</h2><p>${escapeHtml(status.feedback.message)}</p></section>`;
   return layout({ title: "Connectors · STR Operator", path: "/connectors", notice, body });
 }
 

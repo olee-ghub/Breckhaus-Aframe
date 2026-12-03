@@ -79,6 +79,9 @@ test("listing platforms and private URLs are refused without a fetch", () => {
   assert.equal(source.includes("fetch("), false);
   const slots = readFileSync(join(root, "src/connectors/slots.js"), "utf8");
   assert.equal(slots.includes("fetch("), false);
+  const hospitable = readFileSync(join(root, "src/connectors/hospitable.js"), "utf8");
+  assert.match(hospitable, /method: "GET"/);
+  assert.equal(/method:\s*"(POST|PUT|PATCH|DELETE)"/.test(hospitable), false);
 });
 
 test("blank year and elevation are not scored, and a pet mismatch ranks lower", () => {
@@ -330,5 +333,81 @@ test("setup and connectors render on the phone-width document", async () => {
   assert.match(connectors, /hospitable/);
   assert.match(connectors, /pricelabs/);
   assert.match(connectors, /touchstay/);
-  assert.match(connectors, /does not call Hospitable, PriceLabs, or Touchstay/);
+  assert.match(connectors, /Hospitable can pull your calendar read-only/);
+  assert.match(connectors, /PriceLabs and Touchstay stay empty/);
+  assert.match(connectors, /Sync calendar/);
+});
+
+test("hospitable calendar sync is read-only and updates owner nights", async () => {
+  const secret = "hosp-test-token-should-not-leak";
+  const client = await app();
+  let calls = 0;
+  const fetchImpl = async (url, options) => {
+    calls += 1;
+    assert.equal(options.method, "GET");
+    assert.equal(options.headers.authorization, `Bearer ${secret}`);
+    assert.match(String(url), /public\.api\.hospitable\.com\/v2\/properties\/01932fb5-2252-45bd-af66-6bf5baa6fb1c\/calendar/);
+    assert.match(String(url), /start_date=2026-12-14/);
+    assert.match(String(url), /end_date=2026-12-20/);
+    assert.equal(String(url).includes(secret), false);
+    return new Response(JSON.stringify({
+      data: {
+        days: [
+          { date: "2026-12-14", status: { available: false, reason: "BOOKED" } },
+          { date: "2026-12-15", status: { available: false, reason: "BOOKED" } },
+          { date: "2026-12-16", status: { available: true, reason: null } },
+          { date: "2026-12-17", status: { available: true, reason: null } },
+          { date: "2026-12-18", status: { available: false, reason: "BOOKED" } },
+          { date: "2026-12-19", status: { available: false, reason: "BOOKED" } },
+          { date: "2026-12-20", status: { available: true, reason: null } },
+        ],
+      },
+    }), { status: 200 });
+  };
+
+  const skipped = await client.post("/connectors/hospitable/sync", {}, {}, fetchImpl);
+  assert.equal(skipped.status, 303);
+  assert.match(decodeURIComponent(skipped.headers.get("location")), /HOSPITABLE_API_KEY is not stored/);
+  assert.equal(calls, 0);
+
+  const synced = await client.post(
+    "/connectors/hospitable/sync",
+    {},
+    { HOSPITABLE_API_KEY: secret },
+    fetchImpl,
+  );
+  assert.equal(synced.status, 303);
+  assert.match(decodeURIComponent(synced.headers.get("location")), /Pulled 7 nights/);
+  assert.equal(calls, 1);
+
+  const body = await (await client.get("/api/week")).json();
+  assert.equal(body.includes?.(secret), undefined);
+  const planText = JSON.stringify(body);
+  assert.equal(planText.includes(secret), false);
+  assert.deepEqual(body.items.map((item) => item.date).sort(), ["2026-12-16", "2026-12-17", "2026-12-20"]);
+  const sixteenth = await client.store.get(
+    "SELECT status, asking_cents, source FROM nights WHERE property_id = ? AND night = ?",
+    ["breckhaus-aframe", "2026-12-16"],
+  );
+  assert.equal(sixteenth.status, "open");
+  assert.equal(sixteenth.source, "hospitable-calendar");
+  assert.equal(sixteenth.asking_cents, 40000);
+  const nineteenth = await client.store.get(
+    "SELECT status, source FROM nights WHERE property_id = ? AND night = ?",
+    ["breckhaus-aframe", "2026-12-19"],
+  );
+  assert.equal(nineteenth.status, "booked");
+  assert.equal(nineteenth.source, "hospitable-calendar");
+
+  const { weeklyPlan } = await import("../src/store.js");
+  const refreshed = await weeklyPlan(client.store, { HOSPITABLE_API_KEY: secret }, {
+    allowLive: true,
+    fetchImpl,
+  });
+  assert.equal(refreshed.hospitable.ok, true);
+  assert.equal(refreshed.hospitable.live, true);
+  assert.equal(refreshed.hospitable.open, 3);
+  assert.equal(refreshed.hospitable.booked, 4);
+  assert.equal(calls, 2);
+  assert.match(refreshed.plan.pace.label, /Hospitable calendar pull/);
 });

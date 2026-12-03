@@ -103,9 +103,10 @@ test("reserve popup is a single-month sheet with no prices", () => {
 test("open nights keep a price and show the live minimum", () => {
   const script = inject.slice(inject.indexOf("<script"));
   assert.equal(script.includes("else if(info.closed_for_checkin && info.closed_for_checkout) cls+=' blocked'"), false);
-  assert.equal(script.includes("function noEndpoint(d)"), true);
-  assert.equal(script.includes("d.getDay()===6"), true);
-  assert.equal(script.includes("d.getMonth()===11 && (d.getDate()===24 || d.getDate()===25)"), true);
+  assert.equal(script.includes("function noEndpoint"), false);
+  assert.equal(script.includes("d.getMonth()===11"), false);
+  assert.equal(script.includes("!i.closed_for_checkin;"), true);
+  assert.equal(script.includes("i.closed_for_checkout) return false;"), true);
   assert.equal(script.includes("Minimum '+n+' nights"), true);
   assert.equal(script.includes("function beginCheckin(t, info)"), true);
   assert.equal(script.includes("setErr(noEndpoint(t)"), false);

@@ -28,6 +28,12 @@ export function parseOverride(form) {
   return { included, rank_override, closest_override };
 }
 
+export function parseSetupConfirm(form) {
+  const note = String(form.get("note") ?? "").trim();
+  if (note.length > 500) return { error: "Spot-check notes stay under 500 characters." };
+  return { note: note || null };
+}
+
 export function parseCompetitor(form, { id, checked }) {
   const name = String(form.get("name") ?? "").trim();
   const town = String(form.get("town") ?? "").trim();

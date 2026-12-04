@@ -51,6 +51,10 @@ The connector calls `GET https://public.api.hospitable.com/v2/properties/{uuid}/
 
 Keys are read from the environment or from Wrangler’s secret store (`.dev.vars` locally, `wrangler secret put` when a worker is deployed later). Names are listed in `.dev.vars.example`. Values are not in source, and status responses only say whether a name is stored.
 
+## Curate comps and spot-check setup
+
+On Competitors, clear the sample fixtures, remove any listing you do not want, and add 5 to 10 properties you curate. On Market setup, mark each rules or tax field as owner-confirmed after you check the source. The dashboard reports when both are ready.
+
 ## Next step
 
-Replace the sample competitor set with 5 to 10 properties the owner curates, and spot-check the rules and tax fields before treating the market as live. PriceLabs stays an empty comp slot until that connector is deliberately built, and listing sites stay unfetched.
+PriceLabs stays an empty comp slot until that connector is deliberately built. Listing sites stay unfetched.

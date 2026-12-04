@@ -72,19 +72,32 @@ function layout({ title, path, notice, body }) {
 </html>`;
 }
 
-export function dashboardPage({ workspace, plan, status, notice }) {
+export function dashboardPage({ workspace, plan, status, notice, curation, review }) {
   const closest = workspace.competitors.filter((row) => row.included && row.closest);
   const cards = closest.map((row) => {
     const rating = row.rating == null ? "No sample rating" : `Sample rating ${row.rating} from ${row.review_count ?? "an unknown number of"} reviews`;
     return `<li><strong>${escapeHtml(row.name)}</strong> · similarity ${(row.similarity * 100).toFixed(0)}% · ${escapeHtml(rating)}</li>`;
   }).join("");
-  const connectors = status.connectors.map((slot) => `<li>${escapeHtml(slot.vendor)}: disconnected${slot.key_configured ? ", key stored" : ""}</li>`).join("");
+  const connectors = status.connectors.map((slot) => {
+    const live = slot.live ? ", live pull" : "";
+    return `<li>${escapeHtml(slot.vendor)}: ${escapeHtml(slot.status)}${slot.key_configured ? ", key stored" : ""}${live}</li>`;
+  }).join("");
+  const calendarNote = plan.hospitable?.ok
+    ? "Open and booked nights can come from a read-only Hospitable calendar pull."
+    : "Owner reviews are not imported. Sync Hospitable when a key is stored to replace the sample calendar for this week.";
+  const curationNote = curation?.ready
+    ? `Competitor set is owner-curated (${curation.included} included).`
+    : `Competitor set still has ${curation?.samples ?? 0} sample listing${(curation?.samples ?? 0) === 1 ? "" : "s"}; keep 5 to 10 owner-curated properties.`;
+  const reviewNote = review?.ready
+    ? "Rules and tax fields are owner-confirmed."
+    : `${review?.needs_review?.length ?? 0} setup field${(review?.needs_review?.length ?? 0) === 1 ? "" : "s"} still need a spot-check.`;
   const body = `
     <h1>This week</h1>
     <p class="lede">${escapeHtml(plan.pace.label)} Closest matches are flagged so the comparison stays on similar houses.</p>
     <section class="panel">
       <h2>Your pace</h2>
-      <p>${plan.pace.booked} booked, ${plan.pace.open} open. Owner reviews are not imported. The Hospitable slot is empty.</p>
+      <p>${plan.pace.booked} booked, ${plan.pace.open} open. ${escapeHtml(calendarNote)}</p>
+      <p>${escapeHtml(curationNote)} ${escapeHtml(reviewNote)}</p>
       <h2>Closest matches</h2>
       <ul>${cards || "<li>None flagged.</li>"}</ul>
       <p><a class="button" href="/week">Open the weekly plan</a></p>
@@ -143,9 +156,11 @@ function partList(parts) {
   }).join("");
 }
 
-export function competitorsPage({ workspace, notice }) {
+export function competitorsPage({ workspace, curation, notice }) {
   const cards = workspace.competitors.map((row) => {
+    const sample = row.signal_source !== "owner-entered";
     const flags = [
+      sample ? "Sample fixture" : "Owner entered",
       row.closest ? "Closest match" : "Not a closest match",
       row.included ? "In the comparison" : "Left out",
       row.rank_override != null || row.closest_override != null ? "Owner adjusted" : "Score order",
@@ -188,12 +203,22 @@ export function competitorsPage({ workspace, notice }) {
         <label>Closest match <select name="closest_override">${options}</select></label>
         <button type="submit">Save adjustment</button>
       </form>
+      <form method="post" action="/competitors/${escapeHtml(row.id)}/remove" class="danger">
+        <button type="submit">Remove from the set</button>
+      </form>
     </article>`;
   }).join("");
+  const status = curation?.ready
+    ? `Owner-curated set ready: ${curation.included} included (5 to 10).`
+    : `${curation?.total ?? workspace.competitors.length} in the set · ${curation?.owner ?? 0} owner-entered · ${curation?.samples ?? 0} samples · ${curation?.included ?? 0} included. Clear the samples, then keep 5 to 10 properties you curate.`;
+  const clear = (curation?.samples ?? 0) > 0
+    ? `<form method="post" action="/competitors/clear-samples" class="panel"><p>Sample fixtures are placeholders. Clear them before treating this market as live.</p><button type="submit">Clear sample competitors</button></form>`
+    : "";
   const body = `
     <h1>Competitor set</h1>
     <p class="lede">You curate 5 to 10 Summit County properties. They are ranked on town, size, proximity, bedrooms, bathrooms, amenities, view and elevation, year built or last renovation, hot tub or sauna, and pet policy. A closest match is within 3 percentage points of the best score. Breckhaus has no year or elevation on file, so those are not scored and cannot fake a match.</p>
-    <p>${workspace.competitors.length} in the set. PriceLabs is not connected, so these readings are the sample snapshots or what you type. Listing sites are not fetched.</p>
+    <p>${escapeHtml(status)} PriceLabs is not connected, so these readings are the sample snapshots or what you type. Listing sites are not fetched.</p>
+    ${clear}
     ${cards}
     <details class="card">
       <summary>Add a competitor</summary>
@@ -223,25 +248,48 @@ export function competitorsPage({ workspace, notice }) {
   return layout({ title: "Competitors · STR Operator", path: "/competitors", notice, body });
 }
 
-export function setupPage({ workspace, notice }) {
+export function setupPage({ workspace, review, notice }) {
   const fields = workspace.fields.map((field) => {
     let value = field.value_json;
     try { value = JSON.parse(field.value_json); } catch { /* keep raw */ }
-    return `<article class="card">
+    const confirmed = field.confidence === "owner_confirmed";
+    const form = confirmed
+      ? `<p class="source">Owner-confirmed. You can confirm again to refresh the checked date.</p>`
+      : `<p>Confirm after you spot-check the source. Tax rates and license fees stay out of these samples.</p>`;
+    return `<article class="card" id="${escapeHtml(field.field_key)}">
       <h2>${escapeHtml(field.field_key.replaceAll("_", " "))}</h2>
       <p>${escapeHtml(value)}</p>
       <p class="source">Source ${escapeHtml(field.source)} · checked ${escapeHtml(field.last_checked)} · confidence ${escapeHtml(field.confidence)} · ${escapeHtml(field.provider)} ${escapeHtml(field.mode)}</p>
+      ${form}
+      <form method="post" action="/setup/${escapeHtml(field.field_key)}/confirm">
+        <label>Optional note <input name="note" maxlength="500" placeholder="What you verified"></label>
+        <button type="submit">${confirmed ? "Reconfirm spot-check" : "Mark as owner-confirmed"}</button>
+      </form>
     </article>`;
   }).join("");
   const events = workspace.events.map((event) => `<li>${escapeHtml(event.starts_on)} to ${escapeHtml(event.ends_on)}: ${escapeHtml(event.name)}. ${escapeHtml(event.detail)} Source ${escapeHtml(event.source)}, checked ${escapeHtml(event.last_checked)}, confidence ${escapeHtml(event.confidence)}.</li>`).join("");
-  const body = `<h1>Market setup</h1><p class="lede">Summit County is the hardcoded market. Every field keeps its source, the date it was checked, and a confidence label. A person still has to spot-check rules and taxes.</p>${fields}<section class="panel"><h2>Events parsed from the sample</h2><ul>${events}</ul></section>`;
+  const reviewLine = review?.ready
+    ? "All setup fields are owner-confirmed."
+    : `${review?.needs_review?.length ?? 0} field${(review?.needs_review?.length ?? 0) === 1 ? "" : "s"} still marked needs_review.`;
+  const body = `<h1>Market setup</h1><p class="lede">Summit County is the hardcoded market. Every field keeps its source, the date it was checked, and a confidence label. Spot-check rules and taxes before treating the market as live.</p><p>${escapeHtml(reviewLine)}</p>${fields}<section class="panel"><h2>Events parsed from the sample</h2><ul>${events}</ul></section>`;
   return layout({ title: "Market setup · STR Operator", path: "/setup", notice, body });
 }
 
 export function connectorsPage({ status, notice }) {
-  const slots = status.connectors.map((slot) => `<article class="card"><h2>${escapeHtml(slot.vendor)}</h2><p>Status: ${escapeHtml(slot.status)}. Read-only. Live calls: no. Key stored: ${slot.key_configured ? "yes" : "no"}.</p><p>${escapeHtml(slot.instructions)}</p></article>`).join("");
+  const slots = status.connectors.map((slot) => {
+    const live = slot.vendor === "hospitable"
+      ? `Live calendar pull: ${slot.live ? "yes (last sync)" : "only when you sync or refresh with a key"}.`
+      : "Live calls: no.";
+    const sync = slot.last_sync?.ok
+      ? `<p class="source">Last sync wrote ${escapeHtml(slot.last_sync.written)} nights (${escapeHtml(slot.last_sync.open)} open, ${escapeHtml(slot.last_sync.booked)} booked) for ${escapeHtml(slot.last_sync.start)} to ${escapeHtml(slot.last_sync.end)}.</p>`
+      : (slot.last_sync?.error ? `<p class="source">Last sync: ${escapeHtml(slot.last_sync.error)}</p>` : "");
+    const action = slot.vendor === "hospitable"
+      ? `<form method="post" action="/connectors/hospitable/sync"><button type="submit">Sync calendar</button></form>`
+      : "";
+    return `<article class="card"><h2>${escapeHtml(slot.vendor)}</h2><p>Status: ${escapeHtml(slot.status)}. Read-only. ${escapeHtml(live)} Key stored: ${slot.key_configured ? "yes" : "no"}.</p><p>${escapeHtml(slot.instructions)}</p>${sync}${action}</article>`;
+  }).join("");
   const models = status.secrets.map((secret) => `<li>${escapeHtml(secret.name)}: ${secret.configured ? "stored" : "not stored"}</li>`).join("");
-  const body = `<h1>Connectors</h1><p class="lede">You connect your own keys later. This pass does not call Hospitable, PriceLabs, or Touchstay, and it does not fetch Airbnb, Vrbo, or Booking.com.</p>${slots}<section class="panel"><h2>Model providers</h2><ul>${models}</ul><p>Claude writes the weekly-plan prompt, OpenAI the normalization prompt, and Gemini the discovery prompt. With no key stored, those calls stay stubbed and the prompts stay in the code.</p><h2>Feedback</h2><p>${escapeHtml(status.feedback.message)}</p></section>`;
+  const body = `<h1>Connectors</h1><p class="lede">Hospitable can pull your calendar read-only when HOSPITABLE_API_KEY is stored. PriceLabs and Touchstay stay empty. Airbnb, Vrbo, and Booking.com are not fetched.</p>${slots}<section class="panel"><h2>Model providers</h2><ul>${models}</ul><p>Claude writes the weekly-plan prompt, OpenAI the normalization prompt, and Gemini the discovery prompt. With no key stored, those calls stay stubbed and the prompts stay in the code.</p><h2>Feedback</h2><p>${escapeHtml(status.feedback.message)}</p></section>`;
   return layout({ title: "Connectors · STR Operator", path: "/connectors", notice, body });
 }
 
@@ -280,6 +328,7 @@ label.check { grid-template-columns: auto 1fr; align-items: center; min-height: 
 input, select, button { font: inherit; min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); width: 100%; background: white; color: var(--ink); }
 button, .button { background: var(--pine); color: white; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; border: 0; padding: 10px 14px; border-radius: 999px; min-height: 44px; }
 .button { width: auto; }
+form.danger button { background: var(--copper); margin-top: 8px; }
 .draft-note, .source { color: #5c564c; }
 .scores { padding-left: 18px; }
 .scores li { margin: 6px 0; }

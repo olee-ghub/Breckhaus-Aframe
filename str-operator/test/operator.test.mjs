@@ -79,6 +79,9 @@ test("listing platforms and private URLs are refused without a fetch", () => {
   assert.equal(source.includes("fetch("), false);
   const slots = readFileSync(join(root, "src/connectors/slots.js"), "utf8");
   assert.equal(slots.includes("fetch("), false);
+  const hospitable = readFileSync(join(root, "src/connectors/hospitable.js"), "utf8");
+  assert.match(hospitable, /method: "GET"/);
+  assert.equal(/method:\s*"(POST|PUT|PATCH|DELETE)"/.test(hospitable), false);
 });
 
 test("blank year and elevation are not scored, and a pet mismatch ranks lower", () => {
@@ -160,7 +163,9 @@ test("the seeded week has one move and one unpublishable draft per slow date", a
 
 test("owner override changes the shown order and the comparison", async () => {
   const client = await app();
-  const before = await (await client.get("/api/competitors")).json();
+  const beforePayload = await (await client.get("/api/competitors")).json();
+  const before = beforePayload.competitors;
+  assert.equal(beforePayload.curation.samples, 7);
   assert.ok(before.length >= 5 && before.length <= 10);
   const leader = before.find((row) => row.score_rank === 1);
   assert.equal(leader.closest, true);
@@ -172,7 +177,7 @@ test("owner override changes the shown order and the comparison", async () => {
     closest_override: "1",
   });
   assert.equal(saved.status, 303);
-  const after = await (await client.get("/api/competitors")).json();
+  const after = (await (await client.get("/api/competitors")).json()).competitors;
   assert.equal(after[0].id, distant.id);
   assert.equal(after[0].display_rank, 1);
   assert.equal(after[0].closest, true);
@@ -300,7 +305,7 @@ test("the owner can add a competitor and cannot pass 10", async () => {
     rate: "350.50",
   });
   assert.equal(added.status, 303);
-  const rows = await (await client.get("/api/competitors")).json();
+  const rows = (await (await client.get("/api/competitors")).json()).competitors;
   const created = rows.find((row) => row.name === "Sample Owner Cabin");
   assert.ok(created);
   assert.equal(created.signal_source, "owner-entered");
@@ -330,5 +335,136 @@ test("setup and connectors render on the phone-width document", async () => {
   assert.match(connectors, /hospitable/);
   assert.match(connectors, /pricelabs/);
   assert.match(connectors, /touchstay/);
-  assert.match(connectors, /does not call Hospitable, PriceLabs, or Touchstay/);
+  assert.match(connectors, /Hospitable can pull your calendar read-only/);
+  assert.match(connectors, /PriceLabs and Touchstay stay empty/);
+  assert.match(connectors, /Sync calendar/);
+});
+
+test("hospitable calendar sync is read-only and updates owner nights", async () => {
+  const secret = "hosp-test-token-should-not-leak";
+  const client = await app();
+  let calls = 0;
+  const fetchImpl = async (url, options) => {
+    calls += 1;
+    assert.equal(options.method, "GET");
+    assert.equal(options.headers.authorization, `Bearer ${secret}`);
+    assert.match(String(url), /public\.api\.hospitable\.com\/v2\/properties\/01932fb5-2252-45bd-af66-6bf5baa6fb1c\/calendar/);
+    assert.match(String(url), /start_date=2026-12-14/);
+    assert.match(String(url), /end_date=2026-12-20/);
+    assert.equal(String(url).includes(secret), false);
+    return new Response(JSON.stringify({
+      data: {
+        days: [
+          { date: "2026-12-14", status: { available: false, reason: "BOOKED" } },
+          { date: "2026-12-15", status: { available: false, reason: "BOOKED" } },
+          { date: "2026-12-16", status: { available: true, reason: null } },
+          { date: "2026-12-17", status: { available: true, reason: null } },
+          { date: "2026-12-18", status: { available: false, reason: "BOOKED" } },
+          { date: "2026-12-19", status: { available: false, reason: "BOOKED" } },
+          { date: "2026-12-20", status: { available: true, reason: null } },
+        ],
+      },
+    }), { status: 200 });
+  };
+
+  const skipped = await client.post("/connectors/hospitable/sync", {}, {}, fetchImpl);
+  assert.equal(skipped.status, 303);
+  assert.match(decodeURIComponent(skipped.headers.get("location")), /HOSPITABLE_API_KEY is not stored/);
+  assert.equal(calls, 0);
+
+  const synced = await client.post(
+    "/connectors/hospitable/sync",
+    {},
+    { HOSPITABLE_API_KEY: secret },
+    fetchImpl,
+  );
+  assert.equal(synced.status, 303);
+  assert.match(decodeURIComponent(synced.headers.get("location")), /Pulled 7 nights/);
+  assert.equal(calls, 1);
+
+  const body = await (await client.get("/api/week")).json();
+  assert.equal(body.includes?.(secret), undefined);
+  const planText = JSON.stringify(body);
+  assert.equal(planText.includes(secret), false);
+  assert.deepEqual(body.items.map((item) => item.date).sort(), ["2026-12-16", "2026-12-17", "2026-12-20"]);
+  const sixteenth = await client.store.get(
+    "SELECT status, asking_cents, source FROM nights WHERE property_id = ? AND night = ?",
+    ["breckhaus-aframe", "2026-12-16"],
+  );
+  assert.equal(sixteenth.status, "open");
+  assert.equal(sixteenth.source, "hospitable-calendar");
+  assert.equal(sixteenth.asking_cents, 40000);
+  const nineteenth = await client.store.get(
+    "SELECT status, source FROM nights WHERE property_id = ? AND night = ?",
+    ["breckhaus-aframe", "2026-12-19"],
+  );
+  assert.equal(nineteenth.status, "booked");
+  assert.equal(nineteenth.source, "hospitable-calendar");
+
+  const { weeklyPlan } = await import("../src/store.js");
+  const refreshed = await weeklyPlan(client.store, { HOSPITABLE_API_KEY: secret }, {
+    allowLive: true,
+    fetchImpl,
+  });
+  assert.equal(refreshed.hospitable.ok, true);
+  assert.equal(refreshed.hospitable.live, true);
+  assert.equal(refreshed.hospitable.open, 3);
+  assert.equal(refreshed.hospitable.booked, 4);
+  assert.equal(calls, 2);
+  assert.match(refreshed.plan.pace.label, /Hospitable calendar pull/);
+});
+
+test("owner can clear samples, remove a competitor, and confirm setup fields", async () => {
+  const client = await app();
+  const cleared = await client.post("/competitors/clear-samples", {});
+  assert.equal(cleared.status, 303);
+  let payload = await (await client.get("/api/competitors")).json();
+  assert.equal(payload.curation.samples, 0);
+  assert.equal(payload.curation.total, 0);
+  assert.equal(payload.curation.ready, false);
+
+  for (let index = 0; index < 5; index += 1) {
+    const response = await client.post("/competitors", {
+      name: `Owner Cabin ${index}`,
+      town: "Breckenridge",
+      pet_policy: "no_pets",
+      sqft: "2500",
+      bedrooms: "3",
+      bathrooms: "3",
+      hot_tub: "1",
+      sauna: "1",
+    });
+    assert.equal(response.status, 303);
+  }
+  payload = await (await client.get("/api/competitors")).json();
+  assert.equal(payload.curation.owner, 5);
+  assert.equal(payload.curation.samples, 0);
+  assert.equal(payload.curation.ready, true);
+
+  const victim = payload.competitors[0];
+  const removed = await client.post(`/competitors/${victim.id}/remove`, {});
+  assert.equal(removed.status, 303);
+  payload = await (await client.get("/api/competitors")).json();
+  assert.equal(payload.curation.total, 4);
+  assert.equal(payload.competitors.some((row) => row.id === victim.id), false);
+  assert.equal(payload.curation.ready, false);
+
+  const setup = await (await client.get("/api/setup")).json();
+  assert.ok(setup.review.needs_review.includes("licensing_rules"));
+  assert.equal(setup.review.ready, false);
+  const confirmed = await client.post("/setup/licensing_rules/confirm", {
+    note: "Checked the town site; no fee copied.",
+  });
+  assert.equal(confirmed.status, 303);
+  const after = await (await client.get("/api/setup")).json();
+  const field = after.fields.find((item) => item.field_key === "licensing_rules");
+  assert.equal(field.confidence, "owner_confirmed");
+  assert.equal(field.mode, "owner_review");
+  assert.match(String(field.value), /Owner spot-check note/);
+  assert.equal(after.review.needs_review.includes("licensing_rules"), false);
+
+  const competitorsPageHtml = await (await client.get("/competitors")).text();
+  assert.match(competitorsPageHtml, /Clear sample competitors|Owner-curated set ready|owner-entered/);
+  const setupPageHtml = await (await client.get("/setup")).text();
+  assert.match(setupPageHtml, /Mark as owner-confirmed|Reconfirm spot-check/);
 });

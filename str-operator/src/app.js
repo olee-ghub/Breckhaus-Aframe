@@ -1,9 +1,21 @@
+import { syncOwnerCalendar } from "./connectors/hospitable.js";
 import { connectorStatus } from "./connectors/slots.js";
+import { weekDates } from "./engine/dates.js";
 import { feedbackStatus, recordFeedback } from "./engine/feedback.js";
-import { parseCompetitor, parseOverride } from "./forms.js";
+import { parseCompetitor, parseOverride, parseSetupConfirm } from "./forms.js";
 import { logError, logInfo } from "./log.js";
 import { secretStatus } from "./secrets.js";
-import { competitorCount, insertCompetitor, saveCompetitorOverride, weeklyPlan } from "./store.js";
+import {
+  clearSampleCompetitors,
+  competitorCount,
+  confirmSetupField,
+  curationSummary,
+  insertCompetitor,
+  removeCompetitor,
+  saveCompetitorOverride,
+  setupReviewSummary,
+  weeklyPlan,
+} from "./store.js";
 import { competitorsPage, connectorsPage, dashboardPage, setupPage, weekPage } from "./views/page.js";
 
 function todayDenver() {
@@ -38,10 +50,10 @@ async function readForm(request) {
   return data;
 }
 
-function statusOf(env) {
+function statusOf(env, extras = {}) {
   return {
     secrets: secretStatus(env),
-    connectors: connectorStatus(env),
+    connectors: connectorStatus(env, extras),
     feedback: feedbackStatus(),
     providers: {
       claude: "weekly plan prompt, stubbed unless a stored key is used on refresh",
@@ -73,7 +85,14 @@ export async function handle(request, ctx) {
       const workspace = await weeklyPlan(ctx.store, env, { allowLive: false, fetchImpl: ctx.fetchImpl });
       if (url.pathname === "/api/week") return json(workspace.plan);
       if (url.pathname === "/week") return html(weekPage({ workspace, plan: workspace.plan, notice }));
-      return html(dashboardPage({ workspace, plan: workspace.plan, status: statusOf(env), notice }));
+      return html(dashboardPage({
+        workspace,
+        plan: workspace.plan,
+        status: statusOf(env, { hospitable: workspace.hospitable }),
+        curation: await curationSummary(ctx.store),
+        review: await setupReviewSummary(ctx.store),
+        notice,
+      }));
     }
     if (request.method === "POST" && url.pathname === "/week/refresh") {
       await weeklyPlan(ctx.store, env, { allowLive: true, fetchImpl: ctx.fetchImpl });
@@ -81,36 +100,41 @@ export async function handle(request, ctx) {
     }
     if (request.method === "GET" && (url.pathname === "/competitors" || url.pathname === "/api/competitors")) {
       const workspace = await weeklyPlan(ctx.store, env, { allowLive: false });
+      const curation = await curationSummary(ctx.store);
       if (url.pathname === "/api/competitors") {
-        return json(workspace.competitors.map((row) => ({
-          id: row.id,
-          name: row.name,
-          display_rank: row.display_rank,
-          score_rank: row.score_rank,
-          similarity: row.similarity,
-          closest: row.closest,
-          included: row.included,
-          auto_closest: row.auto_closest,
-          rank_override: row.rank_override,
-          closest_override: row.closest_override,
-          town: row.town,
-          sqft: row.sqft,
-          distance_miles: row.distance_miles,
-          bedrooms: row.bedrooms,
-          bathrooms: row.bathrooms,
-          view_label: row.view_label,
-          elevation_ft: row.elevation_ft,
-          year_built: row.year_built,
-          year_renovated: row.year_renovated,
-          hot_tub: row.hot_tub,
-          sauna: row.sauna,
-          pet_policy: row.pet_policy,
-          rating: row.rating,
-          review_count: row.review_count,
-          signal_source: row.signal_source,
-        })));
+        return json({
+          curation,
+          competitors: workspace.competitors.map((row) => ({
+            id: row.id,
+            name: row.name,
+            display_rank: row.display_rank,
+            score_rank: row.score_rank,
+            similarity: row.similarity,
+            closest: row.closest,
+            included: row.included,
+            auto_closest: row.auto_closest,
+            rank_override: row.rank_override,
+            closest_override: row.closest_override,
+            town: row.town,
+            sqft: row.sqft,
+            distance_miles: row.distance_miles,
+            bedrooms: row.bedrooms,
+            bathrooms: row.bathrooms,
+            view_label: row.view_label,
+            elevation_ft: row.elevation_ft,
+            year_built: row.year_built,
+            year_renovated: row.year_renovated,
+            hot_tub: row.hot_tub,
+            sauna: row.sauna,
+            pet_policy: row.pet_policy,
+            rating: row.rating,
+            review_count: row.review_count,
+            signal_source: row.signal_source,
+            sample: row.signal_source !== "owner-entered",
+          })),
+        });
       }
-      return html(competitorsPage({ workspace, notice }));
+      return html(competitorsPage({ workspace, curation, notice }));
     }
     if (request.method === "POST" && url.pathname === "/competitors") {
       const count = await competitorCount(ctx.store);
@@ -119,6 +143,16 @@ export async function handle(request, ctx) {
       if (parsed.error) return redirect(`/competitors?error=${encodeURIComponent(parsed.error)}`);
       await insertCompetitor(ctx.store, parsed.competitor, parsed.night);
       return redirect(`/competitors#${parsed.competitor.id}`);
+    }
+    if (request.method === "POST" && url.pathname === "/competitors/clear-samples") {
+      const removed = await clearSampleCompetitors(ctx.store);
+      return redirect(`/competitors?error=${encodeURIComponent(`Removed ${removed} sample competitor${removed === 1 ? "" : "s"}. Add 5 to 10 properties you curate.`)}`);
+    }
+    const removeMatch = url.pathname.match(/^\/competitors\/([a-z0-9-]+)\/remove$/);
+    if (request.method === "POST" && removeMatch) {
+      const removed = await removeCompetitor(ctx.store, removeMatch[1]);
+      if (!removed) return redirect("/competitors?error=That%20competitor%20is%20not%20in%20the%20set.");
+      return redirect(`/competitors?error=${encodeURIComponent(`Removed ${removed.id} from the set.`)}`);
     }
     const override = url.pathname.match(/^\/competitors\/([a-z0-9-]+)$/);
     if (request.method === "POST" && override) {
@@ -130,8 +164,10 @@ export async function handle(request, ctx) {
     }
     if (request.method === "GET" && (url.pathname === "/setup" || url.pathname === "/api/setup")) {
       const workspace = await weeklyPlan(ctx.store, env, { allowLive: false });
+      const review = await setupReviewSummary(ctx.store);
       if (url.pathname === "/api/setup") {
         return json({
+          review,
           fields: workspace.fields.map((field) => ({
             field_key: field.field_key,
             value: JSON.parse(field.value_json),
@@ -144,10 +180,45 @@ export async function handle(request, ctx) {
           events: workspace.events,
         });
       }
-      return html(setupPage({ workspace, notice }));
+      return html(setupPage({ workspace, review, notice }));
+    }
+    const setupConfirm = url.pathname.match(/^\/setup\/([a-z0-9_]+)\/confirm$/);
+    if (request.method === "POST" && setupConfirm) {
+      const parsed = parseSetupConfirm(await readForm(request));
+      if (parsed.error) return redirect(`/setup?error=${encodeURIComponent(parsed.error)}`);
+      const saved = await confirmSetupField(ctx.store, setupConfirm[1], {
+        checked: todayDenver(),
+        note: parsed.note,
+      });
+      if (!saved) return redirect("/setup?error=That%20setup%20field%20was%20not%20found.");
+      return redirect(`/setup?error=${encodeURIComponent(`Marked ${saved.field_key} as owner-confirmed on ${saved.last_checked}.`)}`);
     }
     if (request.method === "GET" && url.pathname === "/connectors") {
       return html(connectorsPage({ status: statusOf(env), notice }));
+    }
+    if (request.method === "GET" && url.pathname === "/api/connectors/hospitable") {
+      return json({
+        vendor: "hospitable",
+        read_only: true,
+        connectors: connectorStatus(env),
+      });
+    }
+    if (request.method === "POST" && url.pathname === "/connectors/hospitable/sync") {
+      const sync = await syncOwnerCalendar({
+        store: ctx.store,
+        env,
+        week: weekDates(),
+        fetchImpl: ctx.fetchImpl,
+      });
+      if (url.searchParams.get("format") === "json" || (request.headers.get("accept") || "").includes("application/json")) {
+        return json(sync, sync.ok ? 200 : (sync.code === "key_missing" ? 503 : 502));
+      }
+      if (!sync.ok) {
+        return redirect(`/connectors?error=${encodeURIComponent(sync.error || "Hospitable sync failed.")}`);
+      }
+      return redirect("/connectors?error=" + encodeURIComponent(
+        `Pulled ${sync.written} nights from Hospitable (${sync.open} open, ${sync.booked} booked). Read-only.`,
+      ));
     }
     return html(layoutMissing(), 404);
   } catch (error) {

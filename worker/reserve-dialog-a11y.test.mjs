@@ -42,7 +42,7 @@ test("reserve popup is a single-month sheet with no prices", () => {
   assert.equal(inject.includes("font:400 17px/1"), true);
   assert.equal(inject.includes("padding:6px 16px 0"), true);
   assert.equal(inject.includes("@media (max-width:1024px){#bh-v302-dlg .bh302-h{padding-bottom:8px}}"), true);
-  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-dow{font-size:13px;line-height:14px;height:14px}#bh-v302-dlg .bh302-date,#bh-v302-dlg .bh302-date b{font-size:13px;line-height:13px}#bh-v302-dlg .bh302-price{font-size:13px;line-height:13px}}"), true);
+  assert.equal(inject.includes("@media (min-width:600px) and (max-width:1024px){#bh-v302-dlg .bh302-dow{font-size:13px;line-height:14px;height:14px}#bh-v302-dlg .bh302-date,#bh-v302-dlg .bh302-date b{font-size:13px;line-height:13px}#bh-v302-dlg .bh302-price{font-size:14.3px;line-height:14.3px}}"), true);
   assert.equal(inject.includes("font-size:10px"), true);
   assert.equal(inject.includes("aspect-ratio:1/1"), true);
   assert.equal(inject.includes("bh302-price"), true);
@@ -118,7 +118,7 @@ test("open nights keep a price and show the live minimum", () => {
   assert.equal(script.includes("setErr(noEndpoint(t)"), false);
   assert.equal(inject.includes("font:440 9px/10px \"Jost\",system-ui,sans-serif;letter-spacing:0}"), true);
   assert.equal(inject.includes("#bh-v302-dlg .bh302-dow,#bh-v302-dlg .bh302-date,#bh-v302-dlg .bh302-date b,#bh-v302-dlg .bh302-min,#bh-v302-dlg .bh302-minpop{font-weight:440!important"), true);
-  assert.equal(inject.includes("color:#D1A35C;font-size:10px;font-weight:484"), true);
+  assert.equal(inject.includes("color:#D1A35C;font-size:11px;font-weight:586"), true);
   assert.equal(inject.includes('class="bh302-minpop"'), true);
   assert.equal(script.includes("minLabel+' nt</span>'"), true);
 });

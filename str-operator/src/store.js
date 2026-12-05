@@ -236,12 +236,59 @@ export async function confirmSetupField(store, fieldKey, { checked, note } = {})
 
 export async function setupReviewSummary(store) {
   const fields = await store.all("SELECT field_key, confidence FROM setup_fields WHERE market_id = ?", ["summit-county"]);
+  const events = await store.all("SELECT id, confidence FROM events WHERE market_id = ?", ["summit-county"]);
   const needsReview = fields.filter((field) => field.confidence === "needs_review").map((field) => field.field_key);
   const confirmed = fields.filter((field) => field.confidence === "owner_confirmed").map((field) => field.field_key);
+  const eventsNeedReview = events.filter((event) => event.confidence === "needs_review").map((event) => event.id);
+  const eventsConfirmed = events.filter((event) => event.confidence === "owner_confirmed").map((event) => event.id);
   return {
     total: fields.length,
     needs_review: needsReview,
     owner_confirmed: confirmed,
-    ready: fields.length > 0 && needsReview.length === 0,
+    events_total: events.length,
+    events_needs_review: eventsNeedReview,
+    events_owner_confirmed: eventsConfirmed,
+    ready: fields.length > 0 && needsReview.length === 0 && eventsNeedReview.length === 0,
+  };
+}
+
+export async function updatePropertyProfile(store, propertyId, profile, { checked } = {}) {
+  const existing = await store.get("SELECT id FROM properties WHERE id = ?", [propertyId]);
+  if (!existing) return null;
+  const lastChecked = checked
+    ?? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(new Date());
+  await store.run(
+    `UPDATE properties
+     SET elevation_ft = ?, year_built = ?, year_renovated = ?, profile_checked = ?
+     WHERE id = ?`,
+    [profile.elevation_ft, profile.year_built, profile.year_renovated, lastChecked, propertyId],
+  );
+  return {
+    id: propertyId,
+    elevation_ft: profile.elevation_ft,
+    year_built: profile.year_built,
+    year_renovated: profile.year_renovated,
+    profile_checked: lastChecked,
+  };
+}
+
+export async function confirmEvent(store, eventId, { checked, note } = {}) {
+  const event = await store.get("SELECT * FROM events WHERE id = ? AND market_id = ?", [eventId, "summit-county"]);
+  if (!event) return null;
+  const lastChecked = checked
+    ?? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(new Date());
+  const detail = note
+    ? `${event.detail}\n\nOwner spot-check note (${lastChecked}): ${note}`.trim()
+    : event.detail;
+  await store.run(
+    `UPDATE events
+     SET detail = ?, last_checked = ?, confidence = ?
+     WHERE id = ?`,
+    [detail, lastChecked, "owner_confirmed", eventId],
+  );
+  return {
+    id: eventId,
+    last_checked: lastChecked,
+    confidence: "owner_confirmed",
   };
 }

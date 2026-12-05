@@ -467,4 +467,46 @@ test("owner can clear samples, remove a competitor, and confirm setup fields", a
   assert.match(competitorsPageHtml, /Clear sample competitors|Owner-curated set ready|owner-entered/);
   const setupPageHtml = await (await client.get("/setup")).text();
   assert.match(setupPageHtml, /Mark as owner-confirmed|Reconfirm spot-check/);
+  assert.match(setupPageHtml, /Breckhaus profile gaps/);
+  assert.match(setupPageHtml, /Mark event as owner-confirmed/);
+});
+
+test("owner can fill year and elevation and confirm events", async () => {
+  const client = await app();
+  const before = await (await client.get("/api/setup")).json();
+  assert.ok(before.review.events_needs_review.length > 0);
+  assert.equal(before.review.ready, false);
+
+  const bad = await client.post("/setup/property", {
+    elevation_ft: "9800",
+    year_built: "2020",
+    year_renovated: "1999",
+  });
+  assert.equal(bad.status, 303);
+  assert.match(decodeURIComponent(bad.headers.get("location")), /cannot be earlier/);
+
+  const saved = await client.post("/setup/property", {
+    elevation_ft: "9800",
+    year_built: "1995",
+    year_renovated: "2020",
+  });
+  assert.equal(saved.status, 303);
+  const property = await client.store.get("SELECT elevation_ft, year_built, year_renovated FROM properties WHERE id = ?", ["breckhaus-aframe"]);
+  assert.equal(property.elevation_ft, 9800);
+  assert.equal(property.year_built, 1995);
+  assert.equal(property.year_renovated, 2020);
+
+  const eventId = before.events[0].id;
+  const confirmed = await client.post(`/setup/events/${encodeURIComponent(eventId)}/confirm`, {
+    note: "Dates match the GoBreck calendar.",
+  });
+  assert.equal(confirmed.status, 303);
+  const after = await (await client.get("/api/setup")).json();
+  const event = after.events.find((item) => item.id === eventId);
+  assert.equal(event.confidence, "owner_confirmed");
+  assert.match(event.detail, /Owner spot-check note/);
+  assert.equal(after.review.events_needs_review.includes(eventId), false);
+
+  const week = await (await client.get("/week")).text();
+  assert.match(week, /sample calendar/);
 });

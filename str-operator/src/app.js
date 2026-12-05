@@ -2,18 +2,20 @@ import { syncOwnerCalendar } from "./connectors/hospitable.js";
 import { connectorStatus } from "./connectors/slots.js";
 import { weekDates } from "./engine/dates.js";
 import { feedbackStatus, recordFeedback } from "./engine/feedback.js";
-import { parseCompetitor, parseOverride, parseSetupConfirm } from "./forms.js";
+import { parseCompetitor, parseOverride, parsePropertyProfile, parseSetupConfirm } from "./forms.js";
 import { logError, logInfo } from "./log.js";
 import { secretStatus } from "./secrets.js";
 import {
   clearSampleCompetitors,
   competitorCount,
+  confirmEvent,
   confirmSetupField,
   curationSummary,
   insertCompetitor,
   removeCompetitor,
   saveCompetitorOverride,
   setupReviewSummary,
+  updatePropertyProfile,
   weeklyPlan,
 } from "./store.js";
 import { competitorsPage, connectorsPage, dashboardPage, setupPage, weekPage } from "./views/page.js";
@@ -192,6 +194,28 @@ export async function handle(request, ctx) {
       });
       if (!saved) return redirect("/setup?error=That%20setup%20field%20was%20not%20found.");
       return redirect(`/setup?error=${encodeURIComponent(`Marked ${saved.field_key} as owner-confirmed on ${saved.last_checked}.`)}`);
+    }
+    const eventConfirm = url.pathname.match(/^\/setup\/events\/([^/]+)\/confirm$/);
+    if (request.method === "POST" && eventConfirm) {
+      const parsed = parseSetupConfirm(await readForm(request));
+      if (parsed.error) return redirect(`/setup?error=${encodeURIComponent(parsed.error)}`);
+      let eventId = eventConfirm[1];
+      try { eventId = decodeURIComponent(eventId); } catch { /* keep raw */ }
+      const saved = await confirmEvent(ctx.store, eventId, {
+        checked: todayDenver(),
+        note: parsed.note,
+      });
+      if (!saved) return redirect("/setup?error=That%20event%20was%20not%20found.");
+      return redirect(`/setup?error=${encodeURIComponent(`Marked event ${saved.id} as owner-confirmed on ${saved.last_checked}.`)}`);
+    }
+    if (request.method === "POST" && url.pathname === "/setup/property") {
+      const parsed = parsePropertyProfile(await readForm(request));
+      if (parsed.error) return redirect(`/setup?error=${encodeURIComponent(parsed.error)}`);
+      const saved = await updatePropertyProfile(ctx.store, "breckhaus-aframe", parsed, {
+        checked: todayDenver(),
+      });
+      if (!saved) return redirect("/setup?error=The%20Breckhaus%20property%20row%20was%20not%20found.");
+      return redirect(`/setup?error=${encodeURIComponent(`Saved Breckhaus year and elevation. Checked ${saved.profile_checked}.`)}`);
     }
     if (request.method === "GET" && url.pathname === "/connectors") {
       return html(connectorsPage({ status: statusOf(env), notice }));

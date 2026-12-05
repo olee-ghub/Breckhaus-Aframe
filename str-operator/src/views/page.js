@@ -89,8 +89,8 @@ export function dashboardPage({ workspace, plan, status, notice, curation, revie
     ? `Competitor set is owner-curated (${curation.included} included).`
     : `Competitor set still has ${curation?.samples ?? 0} sample listing${(curation?.samples ?? 0) === 1 ? "" : "s"}; keep 5 to 10 owner-curated properties.`;
   const reviewNote = review?.ready
-    ? "Rules and tax fields are owner-confirmed."
-    : `${review?.needs_review?.length ?? 0} setup field${(review?.needs_review?.length ?? 0) === 1 ? "" : "s"} still need a spot-check.`;
+    ? "Rules, tax, and event fields are owner-confirmed."
+    : `${(review?.needs_review?.length ?? 0) + (review?.events_needs_review?.length ?? 0)} setup item${((review?.needs_review?.length ?? 0) + (review?.events_needs_review?.length ?? 0)) === 1 ? "" : "s"} still need a spot-check.`;
   const body = `
     <h1>This week</h1>
     <p class="lede">${escapeHtml(plan.pace.label)} Closest matches are flagged so the comparison stays on similar houses.</p>
@@ -110,23 +110,32 @@ export function dashboardPage({ workspace, plan, status, notice, curation, revie
   return layout({ title: "Dashboard · STR Operator", path: "/", notice, body });
 }
 
+function nightSourceLabel(source) {
+  if (source === "hospitable-calendar") return "Hospitable calendar (read-only)";
+  if (source === "sample-owner-export") return "sample calendar";
+  return source || "unknown source";
+}
+
 export function weekPage({ workspace, plan, notice }) {
   const moves = new Map(plan.items.map((item) => [item.date, item]));
   const rows = workspace.nights.map((night) => {
     const item = moves.get(night.night);
     if (!item) {
-      return `<article class="night booked"><h2>${escapeHtml(formatDate(night.night))}</h2><p>Booked in the sample calendar. No move.</p></article>`;
+      return `<article class="night booked"><h2>${escapeHtml(formatDate(night.night))}</h2><p>Booked in the ${escapeHtml(nightSourceLabel(night.source))}. No move.</p></article>`;
     }
     const comps = item.comps.length
       ? `<ul>${item.comps.map((comp) => `<li>${escapeHtml(comp.name)}: ${escapeHtml(comp.availability)}${comp.rate_label ? `, sample ${escapeHtml(comp.rate_label)}` : ""}</li>`).join("")}</ul>`
       : "<p>No closest-match snapshot on this date.</p>";
     const draft = item.instagram;
+    const asking = item.asking_label
+      ? `. Asking rate ${escapeHtml(item.asking_label)}${night.source === "hospitable-calendar" ? " (kept from the prior file)" : " (sample)"}`
+      : "";
     return `<article class="night">
       <div class="move-grid">
         <div>
           <p class="rank">Rank ${item.rank} · ${escapeHtml(SIGNALS[item.signal] ?? item.signal)}</p>
           <h2>${escapeHtml(item.date_label)}</h2>
-          <p>You: open${item.asking_label ? `. Sample asking rate ${escapeHtml(item.asking_label)}` : ""}. Source: ${escapeHtml(night.source)}.</p>
+          <p>You: open${asking}. Source: ${escapeHtml(nightSourceLabel(night.source))}.</p>
           <h3>Closest matches</h3>
           ${comps}
           <h3>The move</h3>
@@ -249,6 +258,7 @@ export function competitorsPage({ workspace, curation, notice }) {
 }
 
 export function setupPage({ workspace, review, notice }) {
+  const property = workspace.property;
   const fields = workspace.fields.map((field) => {
     let value = field.value_json;
     try { value = JSON.parse(field.value_json); } catch { /* keep raw */ }
@@ -267,11 +277,33 @@ export function setupPage({ workspace, review, notice }) {
       </form>
     </article>`;
   }).join("");
-  const events = workspace.events.map((event) => `<li>${escapeHtml(event.starts_on)} to ${escapeHtml(event.ends_on)}: ${escapeHtml(event.name)}. ${escapeHtml(event.detail)} Source ${escapeHtml(event.source)}, checked ${escapeHtml(event.last_checked)}, confidence ${escapeHtml(event.confidence)}.</li>`).join("");
+  const events = workspace.events.map((event) => {
+    const confirmed = event.confidence === "owner_confirmed";
+    return `<article class="card" id="event-${escapeHtml(event.id)}">
+      <h2>${escapeHtml(event.name)}</h2>
+      <p>${escapeHtml(event.starts_on)} to ${escapeHtml(event.ends_on)}. ${escapeHtml(event.detail)}</p>
+      <p class="source">Source ${escapeHtml(event.source)} · checked ${escapeHtml(event.last_checked)} · confidence ${escapeHtml(event.confidence)}</p>
+      <form method="post" action="/setup/events/${encodeURIComponent(event.id)}/confirm">
+        <label>Optional note <input name="note" maxlength="500" placeholder="What you verified"></label>
+        <button type="submit">${confirmed ? "Reconfirm event" : "Mark event as owner-confirmed"}</button>
+      </form>
+    </article>`;
+  }).join("");
   const reviewLine = review?.ready
-    ? "All setup fields are owner-confirmed."
-    : `${review?.needs_review?.length ?? 0} field${(review?.needs_review?.length ?? 0) === 1 ? "" : "s"} still marked needs_review.`;
-  const body = `<h1>Market setup</h1><p class="lede">Summit County is the hardcoded market. Every field keeps its source, the date it was checked, and a confidence label. Spot-check rules and taxes before treating the market as live.</p><p>${escapeHtml(reviewLine)}</p>${fields}<section class="panel"><h2>Events parsed from the sample</h2><ul>${events}</ul></section>`;
+    ? "All setup fields and events are owner-confirmed."
+    : `${review?.needs_review?.length ?? 0} field${(review?.needs_review?.length ?? 0) === 1 ? "" : "s"} and ${review?.events_needs_review?.length ?? 0} event${(review?.events_needs_review?.length ?? 0) === 1 ? "" : "s"} still marked needs_review.`;
+  const profile = `<section class="panel" id="property-profile">
+    <h2>Breckhaus profile gaps</h2>
+    <p>Year built, last renovation, and elevation are blank in the listing copy, so competitor scoring skips them until you fill them here.</p>
+    <form method="post" action="/setup/property">
+      <label>Elevation in feet <input name="elevation_ft" inputmode="numeric" value="${property.elevation_ft ?? ""}" placeholder="Blank stays unscored"></label>
+      <label>Year built <input name="year_built" inputmode="numeric" value="${property.year_built ?? ""}"></label>
+      <label>Last renovation <input name="year_renovated" inputmode="numeric" value="${property.year_renovated ?? ""}"></label>
+      <p class="source">Profile source ${escapeHtml(property.profile_source)}. Last checked ${escapeHtml(property.profile_checked)}.</p>
+      <button type="submit">Save year and elevation</button>
+    </form>
+  </section>`;
+  const body = `<h1>Market setup</h1><p class="lede">Summit County is the hardcoded market. Every field keeps its source, the date it was checked, and a confidence label. Spot-check rules, taxes, and events before treating the market as live.</p><p>${escapeHtml(reviewLine)}</p>${profile}${fields}<section class="panel"><h2>Events</h2>${events || "<p>No events parsed.</p>"}</section>`;
   return layout({ title: "Market setup · STR Operator", path: "/setup", notice, body });
 }
 

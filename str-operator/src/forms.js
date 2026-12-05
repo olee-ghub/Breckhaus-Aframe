@@ -34,6 +34,35 @@ export function parseSetupConfirm(form) {
   return { note: note || null };
 }
 
+export function parsePropertyProfile(form) {
+  const elevation = optionalNumber(form.get("elevation_ft"), "Elevation", { integer: true });
+  const yearBuilt = optionalNumber(form.get("year_built"), "Year built", { integer: true });
+  const yearRenovated = optionalNumber(form.get("year_renovated"), "Year renovated", { integer: true });
+  const invalid = [elevation, yearBuilt, yearRenovated].find((item) => item.error);
+  if (invalid) return { error: invalid.error };
+  if (yearBuilt.value != null && (yearBuilt.value < 1800 || yearBuilt.value > 2100)) {
+    return { error: "Year built needs a realistic four-digit year, or leave it blank." };
+  }
+  if (yearRenovated.value != null && (yearRenovated.value < 1800 || yearRenovated.value > 2100)) {
+    return { error: "Last renovation needs a realistic four-digit year, or leave it blank." };
+  }
+  if (
+    yearBuilt.value != null
+    && yearRenovated.value != null
+    && yearRenovated.value < yearBuilt.value
+  ) {
+    return { error: "Last renovation cannot be earlier than the year built." };
+  }
+  if (elevation.value != null && (elevation.value < 0 || elevation.value > 20000)) {
+    return { error: "Elevation needs feet above sea level, or leave it blank." };
+  }
+  return {
+    elevation_ft: elevation.value,
+    year_built: yearBuilt.value,
+    year_renovated: yearRenovated.value,
+  };
+}
+
 export function parseCompetitor(form, { id, checked }) {
   const name = String(form.get("name") ?? "").trim();
   const town = String(form.get("town") ?? "").trim();

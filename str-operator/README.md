@@ -53,7 +53,7 @@ Keys are read from the environment or from Wrangler’s secret store (`.dev.vars
 
 ## Curate comps and spot-check setup
 
-On Competitors, clear the sample fixtures, remove any listing you do not want, and add 5 to 10 properties you curate. On Market setup, mark each rules or tax field as owner-confirmed after you check the source. The dashboard reports when both are ready.
+On Competitors, clear the sample fixtures, remove any listing you do not want, and add 5 to 10 properties you curate. On Market setup, fill Breckhaus year/elevation if you have them, mark rules/tax fields and events as owner-confirmed after you check the source. The dashboard reports when both are ready.
 
 ## Next step
 

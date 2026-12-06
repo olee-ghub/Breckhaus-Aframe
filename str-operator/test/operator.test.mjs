@@ -510,3 +510,41 @@ test("owner can fill year and elevation and confirm events", async () => {
   const week = await (await client.get("/week")).text();
   assert.match(week, /sample calendar/);
 });
+
+test("readiness checklist and asking-rate edits", async () => {
+  const client = await app();
+  const starting = await (await client.get("/api/readiness")).json();
+  assert.equal(starting.ready, false);
+  assert.ok(starting.checklist.some((item) => item.id === "competitors" && item.ready === false));
+  assert.ok(starting.checklist.some((item) => item.id === "hospitable" && item.ready === false));
+
+  const saved = await client.post("/week/asking", {
+    night: "2026-12-16",
+    asking: "425.50",
+  });
+  assert.equal(saved.status, 303);
+  const night = await client.store.get(
+    "SELECT asking_cents FROM nights WHERE property_id = ? AND night = ?",
+    ["breckhaus-aframe", "2026-12-16"],
+  );
+  assert.equal(night.asking_cents, 42550);
+
+  const cleared = await client.post("/week/asking", {
+    night: "2026-12-16",
+    asking: "",
+  });
+  assert.equal(cleared.status, 303);
+  const blank = await client.store.get(
+    "SELECT asking_cents FROM nights WHERE property_id = ? AND night = ?",
+    ["breckhaus-aframe", "2026-12-16"],
+  );
+  assert.equal(blank.asking_cents, null);
+
+  const withKey = await (await client.get("/api/readiness", { HOSPITABLE_API_KEY: "hosp-ready-key" })).json();
+  assert.equal(withKey.hospitable_key, true);
+  assert.ok(withKey.checklist.find((item) => item.id === "hospitable").ready);
+
+  const dashboard = await (await client.get("/")).text();
+  assert.match(dashboard, /Readiness/);
+  assert.match(dashboard, /Owner-curated competitor set/);
+});

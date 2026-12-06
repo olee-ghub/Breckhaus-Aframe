@@ -72,7 +72,7 @@ function layout({ title, path, notice, body }) {
 </html>`;
 }
 
-export function dashboardPage({ workspace, plan, status, notice, curation, review }) {
+export function dashboardPage({ workspace, plan, status, notice, curation, review, readiness }) {
   const closest = workspace.competitors.filter((row) => row.included && row.closest);
   const cards = closest.map((row) => {
     const rating = row.rating == null ? "No sample rating" : `Sample rating ${row.rating} from ${row.review_count ?? "an unknown number of"} reviews`;
@@ -91,6 +91,9 @@ export function dashboardPage({ workspace, plan, status, notice, curation, revie
   const reviewNote = review?.ready
     ? "Rules, tax, and event fields are owner-confirmed."
     : `${(review?.needs_review?.length ?? 0) + (review?.events_needs_review?.length ?? 0)} setup item${((review?.needs_review?.length ?? 0) + (review?.events_needs_review?.length ?? 0)) === 1 ? "" : "s"} still need a spot-check.`;
+  const checklist = (readiness?.checklist ?? []).map((item) => (
+    `<li><strong>${item.ready ? "Ready" : "Todo"}:</strong> ${escapeHtml(item.label)} — ${escapeHtml(item.detail)}</li>`
+  )).join("");
   const body = `
     <h1>This week</h1>
     <p class="lede">${escapeHtml(plan.pace.label)} Closest matches are flagged so the comparison stays on similar houses.</p>
@@ -98,6 +101,9 @@ export function dashboardPage({ workspace, plan, status, notice, curation, revie
       <h2>Your pace</h2>
       <p>${plan.pace.booked} booked, ${plan.pace.open} open. ${escapeHtml(calendarNote)}</p>
       <p>${escapeHtml(curationNote)} ${escapeHtml(reviewNote)}</p>
+      <h2>Readiness</h2>
+      <p>${readiness?.ready ? "Operator checklist is complete for this pass." : "Finish the checklist before treating the market as live. PriceLabs stays empty until you ask for it."}</p>
+      <ul>${checklist || "<li>Checklist unavailable.</li>"}</ul>
       <h2>Closest matches</h2>
       <ul>${cards || "<li>None flagged.</li>"}</ul>
       <p><a class="button" href="/week">Open the weekly plan</a></p>
@@ -128,14 +134,20 @@ export function weekPage({ workspace, plan, notice }) {
       : "<p>No closest-match snapshot on this date.</p>";
     const draft = item.instagram;
     const asking = item.asking_label
-      ? `. Asking rate ${escapeHtml(item.asking_label)}${night.source === "hospitable-calendar" ? " (kept from the prior file)" : " (sample)"}`
-      : "";
+      ? `. Asking rate ${escapeHtml(item.asking_label)}${night.source === "hospitable-calendar" ? " (kept from the prior file unless you edit it)" : " (sample or owner-entered)"}`
+      : ". No asking rate on file yet";
+    const askingValue = night.asking_cents == null ? "" : (night.asking_cents / 100).toFixed(2);
     return `<article class="night">
       <div class="move-grid">
         <div>
           <p class="rank">Rank ${item.rank} · ${escapeHtml(SIGNALS[item.signal] ?? item.signal)}</p>
           <h2>${escapeHtml(item.date_label)}</h2>
           <p>You: open${asking}. Source: ${escapeHtml(nightSourceLabel(night.source))}.</p>
+          <form method="post" action="/week/asking">
+            <input type="hidden" name="night" value="${escapeHtml(night.night)}">
+            <label>Asking rate in dollars <input name="asking" inputmode="decimal" value="${escapeHtml(askingValue)}" placeholder="Blank clears the rate"></label>
+            <button type="submit">Save asking rate</button>
+          </form>
           <h3>Closest matches</h3>
           ${comps}
           <h3>The move</h3>

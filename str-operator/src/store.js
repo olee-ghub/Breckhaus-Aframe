@@ -1,7 +1,8 @@
-import { syncOwnerCalendar } from "./connectors/hospitable.js";
+import { HOSPITABLE_SECRET, syncOwnerCalendar } from "./connectors/hospitable.js";
 import { presentCompetitors } from "./engine/similarity.js";
 import { buildWeeklyPlan } from "./engine/plan.js";
 import { weekDates } from "./engine/dates.js";
+import { secretPresent } from "./secrets.js";
 
 function flag(value) {
   if (value == null) return null;
@@ -269,6 +270,113 @@ export async function updatePropertyProfile(store, propertyId, profile, { checke
     year_built: profile.year_built,
     year_renovated: profile.year_renovated,
     profile_checked: lastChecked,
+  };
+}
+
+export async function updateNightAsking(store, propertyId, night, askingCents) {
+  const existing = await store.get(
+    "SELECT property_id, night, status, asking_cents, source FROM nights WHERE property_id = ? AND night = ?",
+    [propertyId, night],
+  );
+  if (!existing) return null;
+  await store.run(
+    `UPDATE nights
+     SET asking_cents = ?
+     WHERE property_id = ? AND night = ?`,
+    [askingCents, propertyId, night],
+  );
+  return {
+    property_id: propertyId,
+    night,
+    status: existing.status,
+    asking_cents: askingCents,
+    source: existing.source,
+  };
+}
+
+export async function propertyProfileGaps(store, propertyId = "breckhaus-aframe") {
+  const property = await store.get(
+    "SELECT elevation_ft, year_built, year_renovated FROM properties WHERE id = ?",
+    [propertyId],
+  );
+  if (!property) {
+    return { elevation_ft: true, year_built: true, year_renovated: true, ready: false };
+  }
+  const gaps = {
+    elevation_ft: property.elevation_ft == null,
+    year_built: property.year_built == null,
+    year_renovated: property.year_renovated == null,
+  };
+  return {
+    ...gaps,
+    ready: !gaps.elevation_ft && !gaps.year_built && !gaps.year_renovated,
+  };
+}
+
+export async function buildReadiness(store, env = {}) {
+  const curation = await curationSummary(store);
+  const review = await setupReviewSummary(store);
+  const profile = await propertyProfileGaps(store);
+  const hospitableKey = secretPresent(env, HOSPITABLE_SECRET);
+  const nights = await store.all(
+    "SELECT night, status, asking_cents, source FROM nights WHERE property_id = ? ORDER BY night",
+    ["breckhaus-aframe"],
+  );
+  const openMissingAsk = nights.filter((night) => night.status === "open" && night.asking_cents == null);
+  const checklist = [
+    {
+      id: "competitors",
+      label: "Owner-curated competitor set (5 to 10, no samples)",
+      ready: curation.ready,
+      detail: curation.ready
+        ? `${curation.included} included`
+        : `${curation.samples} samples, ${curation.owner} owner-entered, ${curation.included} included`,
+    },
+    {
+      id: "setup",
+      label: "Rules, tax, and events spot-checked",
+      ready: review.ready,
+      detail: review.ready
+        ? "All owner-confirmed"
+        : `${review.needs_review.length} fields and ${review.events_needs_review.length} events still need review`,
+    },
+    {
+      id: "profile",
+      label: "Breckhaus year and elevation filled",
+      ready: profile.ready,
+      detail: profile.ready
+        ? "Elevation, year built, and renovation on file"
+        : [
+            profile.elevation_ft ? "elevation" : null,
+            profile.year_built ? "year built" : null,
+            profile.year_renovated ? "renovation" : null,
+          ].filter(Boolean).join(", ") + " still blank",
+    },
+    {
+      id: "hospitable",
+      label: "Hospitable read-only key stored",
+      ready: hospitableKey,
+      detail: hospitableKey
+        ? "HOSPITABLE_API_KEY is present for calendar sync"
+        : "Calendar stays on sample nights until the key is stored",
+    },
+    {
+      id: "asking_rates",
+      label: "Open nights have an asking rate",
+      ready: openMissingAsk.length === 0,
+      detail: openMissingAsk.length === 0
+        ? "Every open night has an asking rate"
+        : `${openMissingAsk.length} open night${openMissingAsk.length === 1 ? "" : "s"} missing an asking rate`,
+    },
+  ];
+  return {
+    ready: checklist.every((item) => item.ready),
+    checklist,
+    curation,
+    review,
+    profile,
+    hospitable_key: hospitableKey,
+    open_nights_missing_ask: openMissingAsk.map((night) => night.night),
   };
 }
 

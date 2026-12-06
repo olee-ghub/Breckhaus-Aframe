@@ -34,6 +34,18 @@ export function parseSetupConfirm(form) {
   return { note: note || null };
 }
 
+export function parseNightAsking(form) {
+  const night = String(form.get("night") ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(night)) {
+    return { error: "Night must be YYYY-MM-DD." };
+  }
+  const blank = String(form.get("asking") ?? "").trim() === "";
+  if (blank) return { night, asking_cents: null };
+  const rate = dollarsToCents(form.get("asking"));
+  if (rate.error) return { error: rate.error };
+  return { night, asking_cents: rate.cents };
+}
+
 export function parsePropertyProfile(form) {
   const elevation = optionalNumber(form.get("elevation_ft"), "Elevation", { integer: true });
   const yearBuilt = optionalNumber(form.get("year_built"), "Year built", { integer: true });

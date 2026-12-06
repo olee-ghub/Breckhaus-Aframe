@@ -2,10 +2,11 @@ import { syncOwnerCalendar } from "./connectors/hospitable.js";
 import { connectorStatus } from "./connectors/slots.js";
 import { weekDates } from "./engine/dates.js";
 import { feedbackStatus, recordFeedback } from "./engine/feedback.js";
-import { parseCompetitor, parseOverride, parsePropertyProfile, parseSetupConfirm } from "./forms.js";
+import { parseCompetitor, parseNightAsking, parseOverride, parsePropertyProfile, parseSetupConfirm } from "./forms.js";
 import { logError, logInfo } from "./log.js";
 import { secretStatus } from "./secrets.js";
 import {
+  buildReadiness,
   clearSampleCompetitors,
   competitorCount,
   confirmEvent,
@@ -15,6 +16,7 @@ import {
   removeCompetitor,
   saveCompetitorOverride,
   setupReviewSummary,
+  updateNightAsking,
   updatePropertyProfile,
   weeklyPlan,
 } from "./store.js";
@@ -75,6 +77,9 @@ export async function handle(request, ctx) {
       return json({ ok: true, app: "str-operator" });
     }
     if (request.method === "GET" && url.pathname === "/api/status") return json(statusOf(env));
+    if (request.method === "GET" && url.pathname === "/api/readiness") {
+      return json(await buildReadiness(ctx.store, env));
+    }
     if (request.method === "POST" && url.pathname === "/api/feedback") {
       try {
         recordFeedback();
@@ -87,18 +92,31 @@ export async function handle(request, ctx) {
       const workspace = await weeklyPlan(ctx.store, env, { allowLive: false, fetchImpl: ctx.fetchImpl });
       if (url.pathname === "/api/week") return json(workspace.plan);
       if (url.pathname === "/week") return html(weekPage({ workspace, plan: workspace.plan, notice }));
+      const readiness = await buildReadiness(ctx.store, env);
       return html(dashboardPage({
         workspace,
         plan: workspace.plan,
         status: statusOf(env, { hospitable: workspace.hospitable }),
-        curation: await curationSummary(ctx.store),
-        review: await setupReviewSummary(ctx.store),
+        curation: readiness.curation,
+        review: readiness.review,
+        readiness,
         notice,
       }));
     }
     if (request.method === "POST" && url.pathname === "/week/refresh") {
       await weeklyPlan(ctx.store, env, { allowLive: true, fetchImpl: ctx.fetchImpl });
       return redirect("/week");
+    }
+    if (request.method === "POST" && url.pathname === "/week/asking") {
+      const parsed = parseNightAsking(await readForm(request));
+      if (parsed.error) return redirect(`/week?error=${encodeURIComponent(parsed.error)}`);
+      const saved = await updateNightAsking(ctx.store, "breckhaus-aframe", parsed.night, parsed.asking_cents);
+      if (!saved) return redirect("/week?error=That%20night%20is%20not%20on%20the%20calendar.");
+      return redirect(`/week?error=${encodeURIComponent(
+        parsed.asking_cents == null
+          ? `Cleared the asking rate for ${parsed.night}.`
+          : `Saved asking rate for ${parsed.night}.`,
+      )}`);
     }
     if (request.method === "GET" && (url.pathname === "/competitors" || url.pathname === "/api/competitors")) {
       const workspace = await weeklyPlan(ctx.store, env, { allowLive: false });

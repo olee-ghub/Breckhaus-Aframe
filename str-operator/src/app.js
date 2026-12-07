@@ -2,7 +2,14 @@ import { syncOwnerCalendar } from "./connectors/hospitable.js";
 import { connectorStatus } from "./connectors/slots.js";
 import { weekDates } from "./engine/dates.js";
 import { feedbackStatus, recordFeedback } from "./engine/feedback.js";
-import { parseCompetitor, parseNightAsking, parseOverride, parsePropertyProfile, parseSetupConfirm } from "./forms.js";
+import {
+  parseCompetitor,
+  parseCompetitorNight,
+  parseNightAsking,
+  parseOverride,
+  parsePropertyProfile,
+  parseSetupConfirm,
+} from "./forms.js";
 import { logError, logInfo } from "./log.js";
 import { secretStatus } from "./secrets.js";
 import {
@@ -12,12 +19,15 @@ import {
   confirmEvent,
   confirmSetupField,
   curationSummary,
+  exportCompetitorSet,
   insertCompetitor,
   removeCompetitor,
   saveCompetitorOverride,
   setupReviewSummary,
+  updateCompetitor,
   updateNightAsking,
   updatePropertyProfile,
+  upsertCompetitorNight,
   weeklyPlan,
 } from "./store.js";
 import { competitorsPage, connectorsPage, dashboardPage, setupPage, weekPage } from "./views/page.js";
@@ -118,6 +128,19 @@ export async function handle(request, ctx) {
           : `Saved asking rate for ${parsed.night}.`,
       )}`);
     }
+    if (request.method === "GET" && url.pathname === "/api/competitors/export") {
+      const workspace = await weeklyPlan(ctx.store, env, { allowLive: false });
+      const curation = await curationSummary(ctx.store);
+      const payload = exportCompetitorSet(workspace.competitors, curation);
+      return new Response(JSON.stringify(payload, null, 2), {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "content-disposition": 'attachment; filename="str-operator-competitors.json"',
+        },
+      });
+    }
     if (request.method === "GET" && (url.pathname === "/competitors" || url.pathname === "/api/competitors")) {
       const workspace = await weeklyPlan(ctx.store, env, { allowLive: false });
       const curation = await curationSummary(ctx.store);
@@ -173,6 +196,36 @@ export async function handle(request, ctx) {
       const removed = await removeCompetitor(ctx.store, removeMatch[1]);
       if (!removed) return redirect("/competitors?error=That%20competitor%20is%20not%20in%20the%20set.");
       return redirect(`/competitors?error=${encodeURIComponent(`Removed ${removed.id} from the set.`)}`);
+    }
+    const editMatch = url.pathname.match(/^\/competitors\/([a-z0-9-]+)\/edit$/);
+    if (request.method === "POST" && editMatch) {
+      const parsed = parseCompetitor(await readForm(request), {
+        id: editMatch[1],
+        checked: todayDenver(),
+      });
+      if (parsed.error) return redirect(`/competitors?error=${encodeURIComponent(parsed.error)}`);
+      const saved = await updateCompetitor(ctx.store, editMatch[1], parsed.competitor);
+      if (!saved) return redirect("/competitors?error=That%20competitor%20is%20not%20in%20the%20set.");
+      if (parsed.night) {
+        await upsertCompetitorNight(ctx.store, editMatch[1], parsed.night, {
+          source: "owner-entered",
+          checked: todayDenver(),
+          confidence: "owner",
+        });
+      }
+      return redirect(`/competitors?error=${encodeURIComponent(`Saved ${parsed.competitor.name} as owner-entered.`)}#${editMatch[1]}`);
+    }
+    const nightMatch = url.pathname.match(/^\/competitors\/([a-z0-9-]+)\/night$/);
+    if (request.method === "POST" && nightMatch) {
+      const parsed = parseCompetitorNight(await readForm(request));
+      if (parsed.error) return redirect(`/competitors?error=${encodeURIComponent(parsed.error)}`);
+      const saved = await upsertCompetitorNight(ctx.store, nightMatch[1], parsed.night, {
+        source: "owner-entered",
+        checked: todayDenver(),
+        confidence: "owner",
+      });
+      if (!saved) return redirect("/competitors?error=That%20competitor%20is%20not%20in%20the%20set.");
+      return redirect(`/competitors?error=${encodeURIComponent(`Saved night ${parsed.night.night} for ${nightMatch[1]}.`)}#${nightMatch[1]}`);
     }
     const override = url.pathname.match(/^\/competitors\/([a-z0-9-]+)$/);
     if (request.method === "POST" && override) {

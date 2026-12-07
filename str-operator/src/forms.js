@@ -34,6 +34,20 @@ export function parseSetupConfirm(form) {
   return { note: note || null };
 }
 
+export function parseCompetitorNight(form) {
+  const nightText = String(form.get("night") ?? "").trim();
+  const availability = String(form.get("availability") ?? "").trim();
+  const rate = dollarsToCents(form.get("rate"));
+  if (rate.error) return { error: rate.error };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(nightText)) return { error: "Night must be YYYY-MM-DD." };
+  if (availability !== "open" && availability !== "sold_out") {
+    return { error: "Availability must be open or sold out." };
+  }
+  return {
+    night: { night: nightText, availability, rate_cents: rate.cents },
+  };
+}
+
 export function parseNightAsking(form) {
   const night = String(form.get("night") ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(night)) {

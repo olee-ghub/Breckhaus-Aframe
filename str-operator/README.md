@@ -53,7 +53,7 @@ Keys are read from the environment or from Wrangler’s secret store (`.dev.vars
 
 ## Curate comps and spot-check setup
 
-On Competitors, clear the sample fixtures, remove any listing you do not want, and add 5 to 10 properties you curate. On Market setup, fill Breckhaus year/elevation if you have them, mark rules/tax fields and events as owner-confirmed after you check the source. On the weekly plan, set or clear asking rates for open nights. `GET /api/readiness` and the dashboard checklist report when the pass is ready.
+On Competitors, clear or adopt sample fixtures, edit listing facts, add night signals, and download `GET /api/competitors/export`. Keep 5 to 10 owner-curated properties. On Market setup, fill Breckhaus year/elevation if you have them, mark rules/tax fields and events as owner-confirmed after you check the source. On the weekly plan, set or clear asking rates for open nights. `GET /api/readiness` and the dashboard checklist report when the pass is ready.
 
 ## Next step
 

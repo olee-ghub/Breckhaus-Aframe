@@ -224,6 +224,42 @@ export function competitorsPage({ workspace, curation, notice }) {
         <label>Closest match <select name="closest_override">${options}</select></label>
         <button type="submit">Save adjustment</button>
       </form>
+      <details>
+        <summary>Edit listing facts</summary>
+        <form method="post" action="/competitors/${escapeHtml(row.id)}/edit">
+          <label>Name <input name="name" required maxlength="80" value="${escapeHtml(row.name)}"></label>
+          <label>Town <input name="town" required maxlength="80" value="${escapeHtml(row.town || "")}"></label>
+          <label>Square footage <input name="sqft" inputmode="numeric" value="${row.sqft ?? ""}"></label>
+          <label>Miles from Breckhaus <input name="distance_miles" inputmode="decimal" value="${row.distance_miles ?? ""}"></label>
+          <label>Bedrooms <input name="bedrooms" inputmode="decimal" value="${row.bedrooms ?? ""}"></label>
+          <label>Bathrooms <input name="bathrooms" inputmode="decimal" value="${row.bathrooms ?? ""}"></label>
+          <label>Amenities, comma separated <input name="amenities" value="${escapeHtml((row.amenities || []).map((item) => item.replaceAll("_", " ")).join(", "))}"></label>
+          <label>View <input name="view_label" value="${escapeHtml(row.view_label || "")}"></label>
+          <label>Elevation in feet <input name="elevation_ft" inputmode="numeric" value="${row.elevation_ft ?? ""}"></label>
+          <label>Year built <input name="year_built" inputmode="numeric" value="${row.year_built ?? ""}"></label>
+          <label>Last renovation <input name="year_renovated" inputmode="numeric" value="${row.year_renovated ?? ""}"></label>
+          <label class="check"><input type="checkbox" name="hot_tub"${row.hot_tub ? " checked" : ""}> Hot tub</label>
+          <label class="check"><input type="checkbox" name="sauna"${row.sauna ? " checked" : ""}> Sauna</label>
+          <label>Pet policy <select name="pet_policy">${["no_pets", "pets_allowed", "pets_on_request"].map((value) => {
+            const selected = value === row.pet_policy ? " selected" : "";
+            const label = PETS[value] || value;
+            return `<option value="${value}"${selected}>${label}</option>`;
+          }).join("")}</select></label>
+          <label>Public rating <input name="rating" inputmode="decimal" value="${row.rating ?? ""}"></label>
+          <label>Review count <input name="review_count" inputmode="numeric" value="${row.review_count ?? ""}"></label>
+          <p class="source">Saving marks this listing owner-entered, even if it started as a sample.</p>
+          <button type="submit">Save listing facts</button>
+        </form>
+      </details>
+      <details>
+        <summary>Add or update one night signal</summary>
+        <form method="post" action="/competitors/${escapeHtml(row.id)}/night">
+          <label>Night <input name="night" required placeholder="2026-12-16"></label>
+          <label>Availability <select name="availability"><option value="open">Open</option><option value="sold_out">Sold out</option></select></label>
+          <label>Public rate in dollars <input name="rate" inputmode="decimal" placeholder="Optional"></label>
+          <button type="submit">Save night signal</button>
+        </form>
+      </details>
       <form method="post" action="/competitors/${escapeHtml(row.id)}/remove" class="danger">
         <button type="submit">Remove from the set</button>
       </form>
@@ -233,12 +269,13 @@ export function competitorsPage({ workspace, curation, notice }) {
     ? `Owner-curated set ready: ${curation.included} included (5 to 10).`
     : `${curation?.total ?? workspace.competitors.length} in the set · ${curation?.owner ?? 0} owner-entered · ${curation?.samples ?? 0} samples · ${curation?.included ?? 0} included. Clear the samples, then keep 5 to 10 properties you curate.`;
   const clear = (curation?.samples ?? 0) > 0
-    ? `<form method="post" action="/competitors/clear-samples" class="panel"><p>Sample fixtures are placeholders. Clear them before treating this market as live.</p><button type="submit">Clear sample competitors</button></form>`
+    ? `<form method="post" action="/competitors/clear-samples" class="panel"><p>Sample fixtures are placeholders. Clear them before treating this market as live, or edit a sample to adopt it as owner-entered.</p><button type="submit">Clear sample competitors</button></form>`
     : "";
   const body = `
     <h1>Competitor set</h1>
     <p class="lede">You curate 5 to 10 Summit County properties. They are ranked on town, size, proximity, bedrooms, bathrooms, amenities, view and elevation, year built or last renovation, hot tub or sauna, and pet policy. A closest match is within 3 percentage points of the best score. Breckhaus has no year or elevation on file, so those are not scored and cannot fake a match.</p>
     <p>${escapeHtml(status)} PriceLabs is not connected, so these readings are the sample snapshots or what you type. Listing sites are not fetched.</p>
+    <p><a class="button" href="/api/competitors/export">Download competitor JSON</a></p>
     ${clear}
     ${cards}
     <details class="card">

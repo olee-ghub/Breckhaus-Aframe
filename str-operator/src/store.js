@@ -123,6 +123,110 @@ export async function competitorCount(store) {
   return row?.n ?? 0;
 }
 
+export async function updateCompetitor(store, id, competitor) {
+  const existing = await store.get("SELECT id FROM competitors WHERE id = ?", [id]);
+  if (!existing) return null;
+  await store.run(
+    `UPDATE competitors SET
+      name = ?, town = ?, sqft = ?, distance_miles = ?, bedrooms = ?, bathrooms = ?, amenities_json = ?,
+      view_label = ?, elevation_ft = ?, year_built = ?, year_renovated = ?, hot_tub = ?, sauna = ?, pet_policy = ?,
+      rating = ?, review_count = ?, signal_source = ?, signal_checked = ?, confidence = ?, notes = ?
+     WHERE id = ?`,
+    [
+      competitor.name,
+      competitor.town,
+      competitor.sqft,
+      competitor.distance_miles,
+      competitor.bedrooms,
+      competitor.bathrooms,
+      JSON.stringify(competitor.amenities),
+      competitor.view_label,
+      competitor.elevation_ft,
+      competitor.year_built,
+      competitor.year_renovated,
+      flag(competitor.hot_tub),
+      flag(competitor.sauna),
+      competitor.pet_policy,
+      competitor.rating,
+      competitor.review_count,
+      competitor.signal_source,
+      competitor.signal_checked,
+      competitor.confidence,
+      competitor.notes,
+      id,
+    ],
+  );
+  return { id };
+}
+
+export async function upsertCompetitorNight(store, competitorId, night, meta) {
+  const existing = await store.get("SELECT id FROM competitors WHERE id = ?", [competitorId]);
+  if (!existing) return null;
+  await store.run(
+    `INSERT INTO comp_nights (competitor_id, night, availability, rate_cents, source, last_checked, confidence)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(competitor_id, night) DO UPDATE SET
+       availability = excluded.availability,
+       rate_cents = excluded.rate_cents,
+       source = excluded.source,
+       last_checked = excluded.last_checked,
+       confidence = excluded.confidence`,
+    [
+      competitorId,
+      night.night,
+      night.availability,
+      night.rate_cents,
+      meta.source,
+      meta.checked,
+      meta.confidence,
+    ],
+  );
+  return { competitor_id: competitorId, night: night.night };
+}
+
+export function exportCompetitorSet(competitors, curation) {
+  return {
+    exported_at: new Date().toISOString(),
+    market: "summit-county",
+    property_id: "breckhaus-aframe",
+    curation,
+    competitors: competitors.map((row) => ({
+      id: row.id,
+      name: row.name,
+      town: row.town,
+      sqft: row.sqft,
+      distance_miles: row.distance_miles,
+      bedrooms: row.bedrooms,
+      bathrooms: row.bathrooms,
+      amenities: row.amenities,
+      view_label: row.view_label,
+      elevation_ft: row.elevation_ft,
+      year_built: row.year_built,
+      year_renovated: row.year_renovated,
+      hot_tub: row.hot_tub,
+      sauna: row.sauna,
+      pet_policy: row.pet_policy,
+      rating: row.rating,
+      review_count: row.review_count,
+      signal_source: row.signal_source,
+      signal_checked: row.signal_checked,
+      confidence: row.confidence,
+      included: row.included,
+      rank_override: row.rank_override,
+      closest_override: row.closest_override,
+      notes: row.notes,
+      nights: (row.nights ?? []).map((night) => ({
+        night: night.night,
+        availability: night.availability,
+        rate_cents: night.rate_cents,
+        source: night.source,
+        last_checked: night.last_checked,
+        confidence: night.confidence,
+      })),
+    })),
+  };
+}
+
 export async function insertCompetitor(store, competitor, night) {
   await store.run(
     `INSERT INTO competitors (

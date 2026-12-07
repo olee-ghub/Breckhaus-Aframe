@@ -511,6 +511,58 @@ test("owner can fill year and elevation and confirm events", async () => {
   assert.match(week, /sample calendar/);
 });
 
+test("owner can edit a competitor, add a night signal, and export JSON", async () => {
+  const client = await app();
+  const before = (await (await client.get("/api/competitors")).json()).competitors;
+  const sample = before.find((row) => row.signal_source !== "owner-entered");
+  assert.ok(sample);
+
+  const edited = await client.post(`/competitors/${sample.id}/edit`, {
+    name: "Adopted Ridge Cabin",
+    town: "Breckenridge",
+    pet_policy: "no_pets",
+    sqft: "2600",
+    bedrooms: "3",
+    bathrooms: "3",
+    elevation_ft: "9900",
+    year_built: "1998",
+    year_renovated: "2019",
+    hot_tub: "1",
+    sauna: "1",
+    amenities: "hot tub, sauna",
+  });
+  assert.equal(edited.status, 303);
+
+  const night = await client.post(`/competitors/${sample.id}/night`, {
+    night: "2026-12-16",
+    availability: "open",
+    rate: "410",
+  });
+  assert.equal(night.status, 303);
+
+  const after = (await (await client.get("/api/competitors")).json()).competitors;
+  const adopted = after.find((row) => row.id === sample.id);
+  assert.equal(adopted.name, "Adopted Ridge Cabin");
+  assert.equal(adopted.signal_source, "owner-entered");
+  assert.equal(adopted.sample, false);
+
+  const signal = await client.store.get(
+    "SELECT availability, rate_cents, source FROM comp_nights WHERE competitor_id = ? AND night = ?",
+    [sample.id, "2026-12-16"],
+  );
+  assert.equal(signal.availability, "open");
+  assert.equal(signal.rate_cents, 41000);
+  assert.equal(signal.source, "owner-entered");
+
+  const exported = await client.get("/api/competitors/export");
+  assert.equal(exported.status, 200);
+  assert.match(exported.headers.get("content-disposition") || "", /str-operator-competitors\.json/);
+  const payload = await exported.json();
+  assert.equal(payload.property_id, "breckhaus-aframe");
+  assert.ok(payload.competitors.some((row) => row.id === sample.id && row.name === "Adopted Ridge Cabin"));
+  assert.ok(payload.competitors.find((row) => row.id === sample.id).nights.some((item) => item.night === "2026-12-16"));
+});
+
 test("readiness checklist and asking-rate edits", async () => {
   const client = await app();
   const starting = await (await client.get("/api/readiness")).json();

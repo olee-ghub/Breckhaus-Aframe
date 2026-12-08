@@ -4,6 +4,7 @@ import { weekDates } from "./engine/dates.js";
 import { feedbackStatus, recordFeedback } from "./engine/feedback.js";
 import {
   parseCompetitor,
+  parseCompetitorImport,
   parseCompetitorNight,
   parseNightAsking,
   parseOverride,
@@ -16,10 +17,12 @@ import {
   buildReadiness,
   clearSampleCompetitors,
   competitorCount,
+  confirmAllSetup,
   confirmEvent,
   confirmSetupField,
   curationSummary,
   exportCompetitorSet,
+  importCompetitorSet,
   insertCompetitor,
   removeCompetitor,
   saveCompetitorOverride,
@@ -191,6 +194,18 @@ export async function handle(request, ctx) {
       const removed = await clearSampleCompetitors(ctx.store);
       return redirect(`/competitors?error=${encodeURIComponent(`Removed ${removed} sample competitor${removed === 1 ? "" : "s"}. Add 5 to 10 properties you curate.`)}`);
     }
+    if (request.method === "POST" && url.pathname === "/competitors/import") {
+      const parsed = parseCompetitorImport(await readForm(request));
+      if (parsed.error) return redirect(`/competitors?error=${encodeURIComponent(parsed.error)}`);
+      const imported = await importCompetitorSet(ctx.store, parsed.competitors, {
+        checked: todayDenver(),
+        replace: parsed.replace,
+      });
+      if (!imported.ok) return redirect(`/competitors?error=${encodeURIComponent(imported.error)}`);
+      return redirect(`/competitors?error=${encodeURIComponent(
+        `Imported ${imported.written} competitor${imported.written === 1 ? "" : "s"} and ${imported.nights} night signal${imported.nights === 1 ? "" : "s"}${imported.replaced ? " after clearing the set" : ""}.`,
+      )}`);
+    }
     const removeMatch = url.pathname.match(/^\/competitors\/([a-z0-9-]+)\/remove$/);
     if (request.method === "POST" && removeMatch) {
       const removed = await removeCompetitor(ctx.store, removeMatch[1]);
@@ -287,6 +302,17 @@ export async function handle(request, ctx) {
       });
       if (!saved) return redirect("/setup?error=The%20Breckhaus%20property%20row%20was%20not%20found.");
       return redirect(`/setup?error=${encodeURIComponent(`Saved Breckhaus year and elevation. Checked ${saved.profile_checked}.`)}`);
+    }
+    if (request.method === "POST" && url.pathname === "/setup/confirm-all") {
+      const parsed = parseSetupConfirm(await readForm(request));
+      if (parsed.error) return redirect(`/setup?error=${encodeURIComponent(parsed.error)}`);
+      const saved = await confirmAllSetup(ctx.store, {
+        checked: todayDenver(),
+        note: parsed.note,
+      });
+      return redirect(`/setup?error=${encodeURIComponent(
+        `Confirmed ${saved.fields} field${saved.fields === 1 ? "" : "s"} and ${saved.events} event${saved.events === 1 ? "" : "s"} on ${saved.checked}.`,
+      )}`);
     }
     if (request.method === "GET" && url.pathname === "/connectors") {
       return html(connectorsPage({ status: statusOf(env), notice }));

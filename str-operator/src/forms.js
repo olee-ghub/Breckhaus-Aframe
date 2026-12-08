@@ -34,6 +34,105 @@ export function parseSetupConfirm(form) {
   return { note: note || null };
 }
 
+export function parseCompetitorImport(form) {
+  const raw = String(form.get("payload") ?? "").trim();
+  if (!raw) return { error: "Paste the competitor JSON export into the payload field." };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { error: "Competitor import must be valid JSON." };
+  }
+  const rows = Array.isArray(parsed) ? parsed : parsed?.competitors;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { error: "Import JSON needs a non-empty competitors array." };
+  }
+  if (rows.length > 10) {
+    return { error: "Import is limited to 10 competitors." };
+  }
+  const replace = form.get("replace") === "on" || form.get("replace") === "1" || parsed?.replace === true;
+  const competitors = [];
+  for (const [index, row] of rows.entries()) {
+    const name = String(row?.name ?? "").trim();
+    const town = String(row?.town ?? "").trim();
+    if (!name || !town) {
+      return { error: `Competitor ${index + 1} needs a name and town.` };
+    }
+    const pet_policy = String(row?.pet_policy ?? "no_pets");
+    if (!PETS.has(pet_policy)) {
+      return { error: `Competitor ${index + 1} has an invalid pet policy.` };
+    }
+    const amenities = Array.isArray(row?.amenities)
+      ? row.amenities.map((item) => String(item).trim().toLowerCase().replace(/\s+/g, "_")).filter(Boolean)
+      : [];
+    const nights = [];
+    for (const night of row?.nights ?? []) {
+      const nightText = String(night?.night ?? "").trim();
+      const availability = String(night?.availability ?? "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(nightText)) {
+        return { error: `Competitor ${index + 1} has an invalid night date.` };
+      }
+      if (availability !== "open" && availability !== "sold_out") {
+        return { error: `Competitor ${index + 1} night ${nightText} needs open or sold_out.` };
+      }
+      const rateCents = night?.rate_cents == null ? null : Number(night.rate_cents);
+      if (rateCents != null && (!Number.isInteger(rateCents) || rateCents < 0)) {
+        return { error: `Competitor ${index + 1} night ${nightText} has an invalid rate_cents.` };
+      }
+      nights.push({ night: nightText, availability, rate_cents: rateCents });
+    }
+    const id = String(row?.id ?? "").trim() || `owner-import-${index + 1}`;
+    if (!/^[a-z0-9-]+$/i.test(id)) {
+      return { error: `Competitor ${index + 1} id may only use letters, numbers, and dashes.` };
+    }
+    competitors.push({
+      id,
+      name,
+      town,
+      sqft: row.sqft == null || row.sqft === "" ? null : Number(row.sqft),
+      distance_miles: row.distance_miles == null || row.distance_miles === "" ? null : Number(row.distance_miles),
+      bedrooms: row.bedrooms == null || row.bedrooms === "" ? null : Number(row.bedrooms),
+      bathrooms: row.bathrooms == null || row.bathrooms === "" ? null : Number(row.bathrooms),
+      amenities,
+      view_label: String(row.view_label ?? "").trim() || null,
+      elevation_ft: row.elevation_ft == null || row.elevation_ft === "" ? null : Number(row.elevation_ft),
+      year_built: row.year_built == null || row.year_built === "" ? null : Number(row.year_built),
+      year_renovated: row.year_renovated == null || row.year_renovated === "" ? null : Number(row.year_renovated),
+      hot_tub: Boolean(row.hot_tub),
+      sauna: Boolean(row.sauna),
+      pet_policy,
+      rating: row.rating == null || row.rating === "" ? null : Number(row.rating),
+      review_count: row.review_count == null || row.review_count === "" ? null : Number(row.review_count),
+      included: row.included === 0 || row.included === false ? 0 : 1,
+      rank_override: row.rank_override == null || row.rank_override === "" ? null : Number(row.rank_override),
+      closest_override: row.closest_override == null || row.closest_override === "" ? null : Number(row.closest_override),
+      nights,
+      notes: String(row.notes ?? "Imported from owner JSON backup.").trim() || "Imported from owner JSON backup.",
+    });
+    const numericFields = [
+      ["sqft", competitors.at(-1).sqft],
+      ["distance_miles", competitors.at(-1).distance_miles],
+      ["bedrooms", competitors.at(-1).bedrooms],
+      ["bathrooms", competitors.at(-1).bathrooms],
+      ["elevation_ft", competitors.at(-1).elevation_ft],
+      ["year_built", competitors.at(-1).year_built],
+      ["year_renovated", competitors.at(-1).year_renovated],
+      ["rating", competitors.at(-1).rating],
+      ["review_count", competitors.at(-1).review_count],
+    ];
+    for (const [label, value] of numericFields) {
+      if (value != null && Number.isNaN(value)) {
+        return { error: `Competitor ${index + 1} has an invalid ${label}.` };
+      }
+    }
+  }
+  const ids = new Set(competitors.map((row) => row.id));
+  if (ids.size !== competitors.length) {
+    return { error: "Import competitor ids must be unique." };
+  }
+  return { replace, competitors };
+}
+
 export function parseCompetitorNight(form) {
   const nightText = String(form.get("night") ?? "").trim();
   const availability = String(form.get("availability") ?? "").trim();

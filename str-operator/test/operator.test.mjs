@@ -563,6 +563,56 @@ test("owner can edit a competitor, add a night signal, and export JSON", async (
   assert.ok(payload.competitors.find((row) => row.id === sample.id).nights.some((item) => item.night === "2026-12-16"));
 });
 
+test("owner can import competitor JSON and confirm all setup items", async () => {
+  const client = await app();
+  const exported = await (await client.get("/api/competitors/export")).json();
+  const payload = {
+    competitors: exported.competitors.slice(0, 5).map((row, index) => ({
+      ...row,
+      id: `import-${index + 1}`,
+      name: `Imported Cabin ${index + 1}`,
+      signal_source: "owner-entered",
+      nights: [{ night: "2026-12-16", availability: "open", rate_cents: 40000 + index }],
+    })),
+  };
+
+  const imported = await client.post("/competitors/import", {
+    payload: JSON.stringify(payload),
+    replace: "1",
+  });
+  assert.equal(imported.status, 303);
+  const after = await (await client.get("/api/competitors")).json();
+  assert.equal(after.curation.total, 5);
+  assert.equal(after.curation.samples, 0);
+  assert.equal(after.curation.owner, 5);
+  assert.equal(after.competitors[0].name.includes("Imported Cabin"), true);
+
+  const blocked = await client.post("/competitors/import", {
+    payload: JSON.stringify({
+      competitors: Array.from({ length: 6 }, (_, index) => ({
+        id: `extra-${index}`,
+        name: `Extra ${index}`,
+        town: "Frisco",
+        pet_policy: "no_pets",
+      })),
+    }),
+  });
+  assert.equal(blocked.status, 303);
+  assert.match(decodeURIComponent(blocked.headers.get("location")), /pass 10 competitors/);
+
+  const beforeSetup = await (await client.get("/api/setup")).json();
+  assert.equal(beforeSetup.review.ready, false);
+  const confirmed = await client.post("/setup/confirm-all", {
+    note: "Batch spot-check complete.",
+  });
+  assert.equal(confirmed.status, 303);
+  const setup = await (await client.get("/api/setup")).json();
+  assert.equal(setup.review.ready, true);
+  assert.equal(setup.review.needs_review.length, 0);
+  assert.equal(setup.review.events_needs_review.length, 0);
+  assert.match(String(setup.fields[0].value), /Owner spot-check note/);
+});
+
 test("readiness checklist and asking-rate edits", async () => {
   const client = await app();
   const starting = await (await client.get("/api/readiness")).json();

@@ -276,6 +276,16 @@ export function competitorsPage({ workspace, curation, notice }) {
     <p class="lede">You curate 5 to 10 Summit County properties. They are ranked on town, size, proximity, bedrooms, bathrooms, amenities, view and elevation, year built or last renovation, hot tub or sauna, and pet policy. A closest match is within 3 percentage points of the best score. Breckhaus has no year or elevation on file, so those are not scored and cannot fake a match.</p>
     <p>${escapeHtml(status)} PriceLabs is not connected, so these readings are the sample snapshots or what you type. Listing sites are not fetched.</p>
     <p><a class="button" href="/api/competitors/export">Download competitor JSON</a></p>
+    <details class="card">
+      <summary>Import competitor JSON</summary>
+      <form method="post" action="/competitors/import">
+        <label>Paste export JSON
+          <textarea name="payload" rows="8" required placeholder='{"competitors":[...]}'></textarea>
+        </label>
+        <label class="check"><input type="checkbox" name="replace"> Replace the current set before import</label>
+        <button type="submit">Import competitors</button>
+      </form>
+    </details>
     ${clear}
     ${cards}
     <details class="card">
@@ -341,6 +351,13 @@ export function setupPage({ workspace, review, notice }) {
   const reviewLine = review?.ready
     ? "All setup fields and events are owner-confirmed."
     : `${review?.needs_review?.length ?? 0} field${(review?.needs_review?.length ?? 0) === 1 ? "" : "s"} and ${review?.events_needs_review?.length ?? 0} event${(review?.events_needs_review?.length ?? 0) === 1 ? "" : "s"} still marked needs_review.`;
+  const bulk = review?.ready
+    ? ""
+    : `<form method="post" action="/setup/confirm-all" class="panel">
+        <p>Confirm every remaining needs_review field and event after you have spot-checked the sources. Tax rates and license fees stay out of the samples.</p>
+        <label>Optional note for all <input name="note" maxlength="500" placeholder="Checked town and county sources"></label>
+        <button type="submit">Confirm all remaining setup items</button>
+      </form>`;
   const profile = `<section class="panel" id="property-profile">
     <h2>Breckhaus profile gaps</h2>
     <p>Year built, last renovation, and elevation are blank in the listing copy, so competitor scoring skips them until you fill them here.</p>
@@ -352,7 +369,7 @@ export function setupPage({ workspace, review, notice }) {
       <button type="submit">Save year and elevation</button>
     </form>
   </section>`;
-  const body = `<h1>Market setup</h1><p class="lede">Summit County is the hardcoded market. Every field keeps its source, the date it was checked, and a confidence label. Spot-check rules, taxes, and events before treating the market as live.</p><p>${escapeHtml(reviewLine)}</p>${profile}${fields}<section class="panel"><h2>Events</h2>${events || "<p>No events parsed.</p>"}</section>`;
+  const body = `<h1>Market setup</h1><p class="lede">Summit County is the hardcoded market. Every field keeps its source, the date it was checked, and a confidence label. Spot-check rules, taxes, and events before treating the market as live.</p><p>${escapeHtml(reviewLine)}</p>${bulk}${profile}${fields}<section class="panel"><h2>Events</h2>${events || "<p>No events parsed.</p>"}</section>`;
   return layout({ title: "Market setup · STR Operator", path: "/setup", notice, body });
 }
 
@@ -406,7 +423,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.4 ui-monospac
 form { display: grid; gap: 10px; margin-top: 12px; }
 label { display: grid; gap: 4px; font-size: 14px; }
 label.check { grid-template-columns: auto 1fr; align-items: center; min-height: 44px; }
-input, select, button { font: inherit; min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); width: 100%; background: white; color: var(--ink); }
+input, select, textarea, button { font: inherit; min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); width: 100%; background: white; color: var(--ink); }
+textarea { min-height: 140px; resize: vertical; }
 button, .button { background: var(--pine); color: white; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; border: 0; padding: 10px 14px; border-radius: 999px; min-height: 44px; }
 .button { width: auto; }
 form.danger button { background: var(--copper); margin-top: 8px; }

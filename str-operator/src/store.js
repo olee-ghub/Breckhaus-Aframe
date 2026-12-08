@@ -184,6 +184,96 @@ export async function upsertCompetitorNight(store, competitorId, night, meta) {
   return { competitor_id: competitorId, night: night.night };
 }
 
+export async function clearAllCompetitors(store) {
+  await store.run("DELETE FROM comp_nights");
+  await store.run("DELETE FROM competitors");
+}
+
+export async function importCompetitorSet(store, competitors, { checked, replace = false } = {}) {
+  if (replace) await clearAllCompetitors(store);
+  const count = await competitorCount(store);
+  if (count + competitors.length > 10) {
+    return { ok: false, error: `Import would pass 10 competitors (${count} already in the set).` };
+  }
+  let written = 0;
+  let nights = 0;
+  for (const row of competitors) {
+    const existing = await store.get("SELECT id FROM competitors WHERE id = ?", [row.id]);
+    const competitor = {
+      id: row.id,
+      name: row.name,
+      town: row.town,
+      sqft: row.sqft,
+      distance_miles: row.distance_miles,
+      bedrooms: row.bedrooms,
+      bathrooms: row.bathrooms,
+      amenities: row.amenities,
+      view_label: row.view_label,
+      elevation_ft: row.elevation_ft,
+      year_built: row.year_built,
+      year_renovated: row.year_renovated,
+      hot_tub: row.hot_tub,
+      sauna: row.sauna,
+      pet_policy: row.pet_policy,
+      rating: row.rating,
+      review_count: row.review_count,
+      signal_source: "owner-entered",
+      signal_checked: checked,
+      confidence: "owner",
+      notes: row.notes,
+    };
+    if (existing) {
+      await updateCompetitor(store, row.id, competitor);
+      await store.run(
+        `UPDATE competitors
+         SET included = ?, rank_override = ?, closest_override = ?
+         WHERE id = ?`,
+        [row.included ?? 1, row.rank_override ?? null, row.closest_override ?? null, row.id],
+      );
+    } else {
+      await insertCompetitor(store, competitor, null);
+      await store.run(
+        `UPDATE competitors
+         SET included = ?, rank_override = ?, closest_override = ?
+         WHERE id = ?`,
+        [row.included ?? 1, row.rank_override ?? null, row.closest_override ?? null, row.id],
+      );
+    }
+    for (const night of row.nights ?? []) {
+      await upsertCompetitorNight(store, row.id, night, {
+        source: "owner-entered",
+        checked,
+        confidence: "owner",
+      });
+      nights += 1;
+    }
+    written += 1;
+  }
+  return { ok: true, written, nights, replaced: Boolean(replace) };
+}
+
+export async function confirmAllSetup(store, { checked, note } = {}) {
+  const fields = await store.all(
+    "SELECT field_key FROM setup_fields WHERE market_id = ? AND confidence = ?",
+    ["summit-county", "needs_review"],
+  );
+  const events = await store.all(
+    "SELECT id FROM events WHERE market_id = ? AND confidence = ?",
+    ["summit-county", "needs_review"],
+  );
+  for (const field of fields) {
+    await confirmSetupField(store, field.field_key, { checked, note });
+  }
+  for (const event of events) {
+    await confirmEvent(store, event.id, { checked, note });
+  }
+  return {
+    fields: fields.length,
+    events: events.length,
+    checked,
+  };
+}
+
 export function exportCompetitorSet(competitors, curation) {
   return {
     exported_at: new Date().toISOString(),

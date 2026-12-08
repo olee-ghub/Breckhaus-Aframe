@@ -20,9 +20,9 @@ Do not invent tax rates, license fees, or event times that are not written in th
 Return JSON: {"fields":[{"field_key":"","value":"","source":"","last_checked":"","confidence":""}],"events":[{"name":"","starts_on":"","ends_on":"","detail":"","source":"","last_checked":"","confidence":""}]}.`;
 
 const MODELS = {
-  claude: "claude-sonnet-4-5",
-  openai: "gpt-4.1-mini",
-  gemini: "gemini-2.5-flash",
+  cursor: "cursor-model",
+  grokbot: "grok-4.7",
+  gemini: "gemini-2.5-pro",
 };
 
 function numbersIn(value) {
@@ -57,8 +57,9 @@ export async function callProvider({ env, provider, prompt, fetchImpl, allowLive
 function modelText(provider, raw) {
   try {
     const body = JSON.parse(raw);
-    if (provider === "claude") return body?.content?.map((part) => part.text ?? "").join("\n") || raw;
-    if (provider === "openai") return body?.choices?.[0]?.message?.content || raw;
+    if (provider === "cursor" || provider === "grokbot") {
+      return body?.choices?.[0]?.message?.content || raw;
+    }
     if (provider === "gemini") {
       return body?.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("\n") || raw;
     }
@@ -69,30 +70,30 @@ function modelText(provider, raw) {
 }
 
 async function postProvider(fetchFn, provider, secret, prompt) {
-  if (provider === "claude") {
-    return fetchFn("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": secret,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: MODELS.claude,
-        max_tokens: 2000,
-        messages: [{ role: "user", content: prompt }],
-      }),
-    });
-  }
-  if (provider === "openai") {
-    return fetchFn("https://api.openai.com/v1/chat/completions", {
+  if (provider === "cursor") {
+    // OpenAI-compatible chat shape; Cursor keys authenticate with Bearer.
+    return fetchFn("https://api.cursor.com/v1/chat/completions", {
       method: "POST",
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${secret}`,
       },
       body: JSON.stringify({
-        model: MODELS.openai,
+        model: MODELS.cursor,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+  }
+  if (provider === "grokbot") {
+    // Separate xAI chat API — not Cursor agent / Cursor Grokbot subscription access.
+    return fetchFn("https://api.x.ai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${secret}`,
+      },
+      body: JSON.stringify({
+        model: MODELS.grokbot,
         messages: [{ role: "user", content: prompt }],
       }),
     });

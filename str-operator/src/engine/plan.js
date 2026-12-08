@@ -121,7 +121,7 @@ export function buildDeterministicPlan({ week, nights, competitors, events }) {
   return {
     week_start: week[0],
     week_end: week[week.length - 1],
-    provider: "claude",
+    provider: "cursor",
     mode: "stub",
     publish_allowed: false,
     price_changes_allowed: false,
@@ -156,7 +156,7 @@ export async function buildWeeklyPlan({ week, nights, competitors, events, env, 
   });
   const call = await callProvider({
     env,
-    provider: "claude",
+    provider: "cursor",
     prompt: `${REASONING_PROMPT}\n\nPacket:\n${packet}`,
     fetchImpl,
     allowLive,

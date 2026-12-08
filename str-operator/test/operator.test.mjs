@@ -131,7 +131,7 @@ test("the seeded week has one move and one unpublishable draft per slow date", a
   const client = await app();
   const response = await client.get("/api/week");
   const plan = await response.json();
-  assert.equal(plan.provider, "claude");
+  assert.equal(plan.provider, "cursor");
   assert.equal(plan.mode, "stub");
   assert.equal(plan.publish_allowed, false);
   assert.equal(plan.price_changes_allowed, false);
@@ -196,14 +196,21 @@ test("owner override changes the shown order and the comparison", async () => {
 test("secrets are reported as present or absent and never echoed", async () => {
   const secret = "sk-test-should-not-leak-123456";
   const client = await app();
-  const response = await client.get("/api/status", { ANTHROPIC_API_KEY: secret, OPENAI_API_KEY: "   " });
+  const response = await client.get("/api/status", { HOSPITABLE_API_KEY: secret, PRICELABS_API_KEY: "   " });
   const body = await response.text();
   assert.equal(body.includes(secret), false);
   const status = JSON.parse(body);
-  assert.equal(status.secrets.find((item) => item.name === "ANTHROPIC_API_KEY").configured, true);
-  assert.equal(status.secrets.find((item) => item.name === "OPENAI_API_KEY").configured, false);
+  assert.equal(status.secrets.find((item) => item.name === "HOSPITABLE_API_KEY").configured, true);
+  assert.equal(status.secrets.find((item) => item.name === "PRICELABS_API_KEY").configured, false);
+  assert.equal(status.secrets.length, 2);
+  assert.equal(status.secrets.some((item) => item.name === "GROKBOT_API_KEY"), false);
+  assert.equal(status.secrets.some((item) => item.name === "TOUCHSTAY_API_KEY"), false);
+  assert.equal(status.secrets.some((item) => item.name === "GEMINI_API_KEY"), false);
+  assert.equal(status.secrets.some((item) => item.name === "STR_CURSOR_API_KEY"), false);
+  assert.equal(status.secrets.some((item) => item.name === "ANTHROPIC_API_KEY"), false);
+  assert.equal(status.secrets.some((item) => item.name === "OPENAI_API_KEY"), false);
   assert.equal(Object.hasOwn(status.secrets[0], "value"), false);
-  assert.equal(redact({ ANTHROPIC_API_KEY: secret }, `header ${secret}`), "header [redacted]");
+  assert.equal(redact({ HOSPITABLE_API_KEY: secret }, `header ${secret}`), "header [redacted]");
 });
 
 test("a live model call happens only when a secret exists and live use is allowed", async () => {
@@ -211,14 +218,14 @@ test("a live model call happens only when a secret exists and live use is allowe
   const fetchImpl = async (url, options) => {
     calls += 1;
     assert.equal(String(url).includes("sk-live-test-987654"), false);
-    assert.equal(options.headers["x-api-key"], "sk-live-test-987654");
+    assert.equal(options.headers.authorization, "Bearer sk-live-test-987654");
     return new Response(JSON.stringify({
-      content: [{ text: JSON.stringify({ moves: [] }) }],
+      choices: [{ message: { content: JSON.stringify({ moves: [] }) } }],
     }), { status: 200 });
   };
   const skipped = await callProvider({
     env: {},
-    provider: "claude",
+    provider: "cursor",
     prompt: REASONING_PROMPT,
     fetchImpl,
     allowLive: true,
@@ -226,8 +233,8 @@ test("a live model call happens only when a secret exists and live use is allowe
   assert.equal(skipped.mode, "stub");
   assert.equal(calls, 0);
   const called = await callProvider({
-    env: { ANTHROPIC_API_KEY: "sk-live-test-987654" },
-    provider: "claude",
+    env: { STR_CURSOR_API_KEY: "sk-live-test-987654" },
+    provider: "cursor",
     prompt: REASONING_PROMPT,
     fetchImpl,
     allowLive: true,
@@ -235,8 +242,8 @@ test("a live model call happens only when a secret exists and live use is allowe
   assert.equal(called.mode, "live");
   assert.equal(calls, 1);
   const held = await callProvider({
-    env: { ANTHROPIC_API_KEY: "sk-live-test-987654" },
-    provider: "claude",
+    env: { STR_CURSOR_API_KEY: "sk-live-test-987654" },
+    provider: "cursor",
     prompt: REASONING_PROMPT,
     fetchImpl,
     allowLive: false,
@@ -249,9 +256,9 @@ test("invented model rates are rejected and the deterministic move stays", async
   const client = await app();
   const workspace = await (await client.get("/api/week")).json();
   const fetchImpl = async () => new Response(JSON.stringify({
-    content: [{ text: JSON.stringify({
+    choices: [{ message: { content: JSON.stringify({
       moves: workspace.items.map((item) => ({ date: item.date, signal: item.signal, move: "Drop the rate to $1 tonight." })),
-    }) }],
+    }) } }],
   }));
   const { buildDeterministicPlan } = await import("../src/engine/plan.js");
   void buildDeterministicPlan;
@@ -263,7 +270,7 @@ test("invented model rates are rejected and the deterministic move stays", async
     nights: state.nights,
     competitors: state.competitors,
     events: state.events,
-    env: { ANTHROPIC_API_KEY: "sk-live-test-987654" },
+    env: { STR_CURSOR_API_KEY: "sk-live-test-987654" },
     fetchImpl,
     allowLive: true,
   });

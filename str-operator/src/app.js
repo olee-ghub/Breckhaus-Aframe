@@ -73,9 +73,9 @@ function statusOf(env, extras = {}) {
     connectors: connectorStatus(env, extras),
     feedback: feedbackStatus(),
     providers: {
-      claude: "weekly plan prompt, stubbed unless a stored key is used on refresh",
-      openai: "normalization prompt, stubbed in this pass",
-      gemini: "discovery prompt, stubbed in this pass",
+      cursor: "weekly plan prompt; deterministic stub by default (no Cursor API key required)",
+      grokbot: "normalization prompt; local stub by default (Cursor Grokbot subscription is not this key)",
+      gemini: "discovery uses local sample docs; Gemini key not required",
     },
   };
 }

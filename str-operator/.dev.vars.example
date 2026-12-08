@@ -1,11 +1,12 @@
 # Copy to .dev.vars for `wrangler dev` only. Leave values empty to stay on stubs.
 # Do not commit .dev.vars. Do not paste real tokens into source, logs, or this example.
-ANTHROPIC_API_KEY=
-OPENAI_API_KEY=
-GEMINI_API_KEY=
 # Same kind of read-only Hospitable PAT the site worker uses for calendar pulls.
 HOSPITABLE_API_KEY=
 # Optional override. Defaults to the Breckhaus property UUID already used on the site.
 # HOSPITABLE_PROPERTY_UUID=
 PRICELABS_API_KEY=
-TOUCHSTAY_API_KEY=
+# Optional / not on the secure form (jobs stub without these):
+# TOUCHSTAY_API_KEY=      # empty connector; guidebook not pulled
+# GROKBOT_API_KEY=        # xAI API for live normalize only; Cursor Grokbot ≠ this
+# GEMINI_API_KEY=
+# STR_CURSOR_API_KEY=

@@ -1,5 +1,6 @@
 import { formatCents, formatDate } from "./dates.js";
 import { instagramDraft } from "./instagram.js";
+import { learnedSignalNote } from "./learning.js";
 import { REASONING_PROMPT, callProvider, extractJson, numbersAreAllowed } from "../models/providers.js";
 import { priceLabsComps } from "../connectors/slots.js";
 
@@ -43,13 +44,35 @@ function names(rows) {
   return rows.map((row) => row.name).join(", ");
 }
 
-export function moveFor(comparison, askingCents, priceLabs) {
+function priceLabsNightContext(plNight) {
+  if (!plNight) return null;
+  const bits = [];
+  if (plNight.p50_cents != null) {
+    const delta = plNight.delta_vs_p50_label ? ` (${plNight.delta_vs_p50_label})` : "";
+    bits.push(`P50 ${formatCents(plNight.p50_cents)}${delta}`);
+  }
+  if (plNight.median_booked_cents != null) {
+    bits.push(`booked median ${formatCents(plNight.median_booked_cents)}`);
+  }
+  if (plNight.rec_price_cents != null) {
+    bits.push(`PL rec ${formatCents(plNight.rec_price_cents)}`);
+  }
+  if (plNight.occupancy_pct != null) {
+    const stly = plNight.stly_occupancy_pct != null ? ` vs ${Math.round(plNight.stly_occupancy_pct)}% STLY` : "";
+    bits.push(`${Math.round(plNight.occupancy_pct)}% mkt occ${stly}`);
+  }
+  return bits.length ? `PriceLabs 3BR comps: ${bits.join(" · ")}.` : null;
+}
+
+export function moveFor(comparison, askingCents, priceLabs, { plNight = null } = {}) {
   const asking = formatCents(askingCents);
-  const slot = priceLabs.message;
+  const plDetail = priceLabsNightContext(plNight);
+  const slot = plDetail || priceLabs.message;
+
   if (comparison.signal === "withheld") {
     return {
       what: "Flag a closest match before this date is compared.",
-      why: "Rate, availability, and review comparisons stay on the closest matches so a distant property does not set the read.",
+      why: `Rate, availability, and review comparisons stay on the closest matches so a distant property does not set the read.${plDetail ? ` ${plDetail}` : ""}`,
       move: "One move: flag at least one closest match. Nothing is inferred from the rest of the list.",
     };
   }
@@ -57,35 +80,44 @@ export function moveFor(comparison, askingCents, priceLabs) {
     const cheaper = comparison.openCheaper
       .map((row) => `${row.name} at ${formatCents(row.reading.rate_cents)}`)
       .join("; ");
+    const targetHint = plNight?.p50_cents != null && askingCents != null && askingCents > plNight.p50_cents
+      ? ` Review trimming toward ${formatCents(plNight.p50_cents)} P50 in PriceLabs.`
+      : " Compare this date in PriceLabs before changing anything.";
     return {
       what: "Review the gap against a lower public rate.",
-      why: `Sample snapshots show ${cheaper}, below the sample asking rate of ${asking}.`,
-      move: `One move: compare this date in PriceLabs before you change anything. ${slot} This tool does not change the rate.`,
+      why: `Snapshots show ${cheaper}, below your asking rate of ${asking}.${plDetail ? ` ${plDetail}` : ""}`,
+      move: `One move:${targetHint} ${plDetail ? "" : `${slot} `}This tool does not change the rate.`,
     };
   }
   if (comparison.signal === "sold_out") {
+    const holdHint = plNight?.p75_cents != null
+      ? ` Closest comps are sold out; check whether your ${asking} ask fits the ${formatCents(plNight.p50_cents)}–${formatCents(plNight.p75_cents)} P50–P75 band (and check min-stay / listing visibility).`
+      : " Treat the open night as the outlier and review min-stay and rate in PriceLabs.";
     return {
       what: "Your night is open while the closest matches are sold out.",
-      why: `Every flagged closest match with a snapshot is sold out (${names(comparison.sold)}).`,
-      move: `One move: treat the open night as the outlier and review it in PriceLabs when the slot is connected. ${slot} This tool does not change the rate or the calendar.`,
+      why: `Every flagged closest match with a snapshot is sold out (${names(comparison.sold)}).${plDetail ? ` ${plDetail}` : ""}`,
+      move: `One move:${holdHint} ${plDetail ? "" : `${slot} `}This tool does not change the rate or the calendar.`,
     };
   }
   if (comparison.signal === "shared_slow_date") {
+    const occHint = plNight?.occupancy_pct != null && plNight.occupancy_pct < 40
+      ? ` Market occupancy is soft (${Math.round(plNight.occupancy_pct)}%), so use the Instagram draft instead of slashing rate blindly.`
+      : " Use the Instagram draft for this date.";
     return {
       what: "The slow date is shared.",
-      why: `${comparison.open.length} flagged closest match${comparison.open.length === 1 ? " is" : "es are"} still open and ${comparison.sold.length} ${comparison.sold.length === 1 ? "is" : "are"} sold out. None of the open sample rates sit below the sample asking rate.`,
-      move: `One move: use the Instagram draft for this date. ${slot} This tool does not post it.`,
+      why: `${comparison.open.length} flagged closest match${comparison.open.length === 1 ? " is" : "es are"} still open and ${comparison.sold.length} ${comparison.sold.length === 1 ? "is" : "are"} sold out. None of the open rates sit below ${asking}.${plDetail ? ` ${plDetail}` : ""}`,
+      move: `One move:${occHint} ${plDetail ? "" : `${slot} `}This tool does not post it.`,
     };
   }
   return {
     what: "The snapshot for this date is missing.",
-    why: "A flagged closest match has no public reading on this night.",
-    move: `One move: add the public rate and availability you can see, or wait for PriceLabs. ${slot} Nothing is filled in for you.`,
+    why: `A flagged closest match has no public reading on this night.${plDetail ? ` ${plDetail}` : ""}`,
+    move: `One move: add the public rate and availability you can see, or lean on the PriceLabs benchmark. ${plDetail ? "" : `${slot} `}Nothing is filled in for you.`,
   };
 }
 
-export function buildDeterministicPlan({ week, nights, competitors, events }) {
-  const priceLabs = priceLabsComps();
+export function buildDeterministicPlan({ week, nights, competitors, events, priceLabs = null, learning = null }) {
+  const pl = priceLabsComps(priceLabs);
   const closest = competitors.filter((row) => row.included && row.closest);
   const slow = nights.filter((night) => night.status === "open");
   const items = slow.map((night) => {
@@ -94,7 +126,9 @@ export function buildDeterministicPlan({ week, nights, competitors, events }) {
       askingCents: night.asking_cents,
       closest,
     });
-    const statement = moveFor(comparison, night.asking_cents, priceLabs);
+    const plNight = pl.by_night?.[night.night] ?? null;
+    const learnedNote = learnedSignalNote(learning, comparison.signal);
+    const statement = moveFor(comparison, night.asking_cents, pl, { plNight, learnedNote });
     return {
       date: night.night,
       date_label: formatDate(night.night),
@@ -103,6 +137,8 @@ export function buildDeterministicPlan({ week, nights, competitors, events }) {
       asking_cents: night.asking_cents,
       asking_label: night.asking_cents == null ? null : formatCents(night.asking_cents),
       asking_source: night.source,
+      pricelabs: plNight,
+      learned_note: learnedNote,
       ...statement,
       comps: comparison.known.map((row) => ({
         name: row.name,
@@ -125,7 +161,7 @@ export function buildDeterministicPlan({ week, nights, competitors, events }) {
     mode: "stub",
     publish_allowed: false,
     price_changes_allowed: false,
-    price_labs: priceLabs,
+    price_labs: pl,
     pace: {
       nights: nights.length,
       booked,
@@ -144,8 +180,18 @@ export function buildDeterministicPlan({ week, nights, competitors, events }) {
   };
 }
 
-export async function buildWeeklyPlan({ week, nights, competitors, events, env, fetchImpl, allowLive = false }) {
-  const plan = buildDeterministicPlan({ week, nights, competitors, events });
+export async function buildWeeklyPlan({
+  week,
+  nights,
+  competitors,
+  events,
+  priceLabs = null,
+  learning = null,
+  env,
+  fetchImpl,
+  allowLive = false,
+}) {
+  const plan = buildDeterministicPlan({ week, nights, competitors, events, priceLabs, learning });
   const packet = JSON.stringify({
     nights: plan.items.map((item) => ({
       date: item.date,

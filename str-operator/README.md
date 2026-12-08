@@ -31,8 +31,10 @@ That uses Wrangler’s local D1. It does not create a remote database and it doe
 - Ranks a curated set of 7 sample competitors (the set allows 5 to 10) on town, square footage, proximity, bedrooms, bathrooms, amenities, view and elevation, year built or last renovation, hot tub or sauna, and pet policy. Closest matches are the ones within 3 percentage points of the best score. The owner can reorder the list, include or leave out a property, and force the closest flag.
 - Builds one ranked move per open night in the sample week of December 14, 2026. The move says whether the closest matches are undercutting, sold out, or open on the same night. The running plan is deterministic. No Cursor API key is required — the Cursor coding agent is separate from this app. A stored optional model key is not called unless you POST `/week/refresh`. Market discovery parses bundled sample docs locally (no Gemini key).
 - Drafts an Instagram post for each open night: a theme, a caption, hashtags, and a Mountain Time posting slot taken from the events calendar and the gap. Drafts only.
-- Pulls the Hospitable calendar read-only when `HOSPITABLE_API_KEY` is stored and you sync or refresh. That replaces open/booked nights for the week. Asking rates already on file are kept. No guest messages, no rate writes, no calendar writes. PriceLabs and Touchstay stay empty. Airbnb, Vrbo, and Booking.com are not fetched.
-- Leaves the feedback log stubbed. POST `/api/feedback` returns 501 and writes nothing.
+- Pulls the Hospitable calendar read-only when `HOSPITABLE_API_KEY` is stored and you sync or refresh. That replaces open/booked nights for the week while keeping asking rates already on file. Every sync diffs open/booked transitions (`open -> booked`, `booked -> open`, stalled opens) into the self-learning loop. No guest messages, no rate writes, no calendar writes.
+- Pulls PriceLabs comps read-only when `PRICELABS_API_KEY` is stored (`GET /v1/neighborhood_data` and read-only lookup `POST /v1/listing_prices`) for nearby 3BR 25th/50th/75th/90th percentiles, median booked prices, market occupancy vs. STLY, and recommended prices. Never pushes rates or overrides.
+- Runs a deterministic self-learning loop (`GET /api/learning`, `POST /api/feedback`, `POST /feedback`) that tracks booking conversions across Hospitable syncs and logged owner actions, calibrates clearing spreads vs. PriceLabs P50, scores closest-comp outcome alignment, and surfaces concrete findings on the `/` one-pager brief (`GET /api/summary`).
+- Keeps Touchstay empty and never fetches Airbnb, Vrbo, or Booking.com.
 
 Sample competitor rates, ratings, distances, years, and elevations are fixtures. Breckhaus year and elevation are blank because they are not in the listing copy, so those fields are not scored.
 
@@ -57,4 +59,4 @@ On Competitors, clear or adopt sample fixtures, edit listing facts, add night si
 
 ## Next step
 
-PriceLabs stays an empty comp slot until that connector is deliberately built. Listing sites stay unfetched.
+Curate 5–10 real Breckenridge comps, store `HOSPITABLE_API_KEY` and `PRICELABS_API_KEY`, and run `POST /week/refresh` (or click Refresh live data on `/`) to populate the one-pager brief and begin accumulating self-learning conversion history. Listing sites stay unfetched.

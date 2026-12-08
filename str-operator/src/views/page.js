@@ -1,4 +1,4 @@
-import { formatCents, formatDate } from "../engine/dates.js";
+import { formatDate, formatDollarsCompact } from "../engine/dates.js";
 import { fieldLabel } from "../engine/similarity.js";
 
 const NAV = [
@@ -41,12 +41,40 @@ function amenities(list) {
   return list.map((item) => item.replaceAll("_", " ")).join(", ");
 }
 
-function layout({ title, path, notice, body }) {
+function shortDate(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso ?? ""))) return String(iso ?? "");
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year, month - 1, day)));
+}
+
+function centsOrDash(cents) {
+  return cents == null ? "—" : formatDollarsCompact(cents);
+}
+
+function pctOrDash(value) {
+  return value == null ? "—" : `${Math.round(value)}%`;
+}
+
+function deltaClass(cents) {
+  if (cents == null) return "muted";
+  if (cents > 5000) return "warn";
+  if (cents < -5000) return "good";
+  return "neutral";
+}
+
+function layout({ title, path, notice, body, banner }) {
   const links = NAV.map(([href, label]) => {
     const current = path === href ? ' aria-current="page"' : "";
     return `<a href="${href}"${current}>${label}</a>`;
   }).join("");
   const alert = notice ? `<p class="alert" role="alert">${escapeHtml(notice)}</p>` : "";
+  const bannerText = banner
+    || "Sample week of December 14, 2026. Suggestions only — read-only connectors. Nothing is auto-posted, repriced, or written back.";
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -59,12 +87,16 @@ function layout({ title, path, notice, body }) {
 <body>
   <a class="skip" href="#content">Skip to content</a>
   <header class="top">
-    <p class="eyebrow">STR Operator</p>
-    <p class="brand">Breckhaus Aframe · Summit County</p>
-    <nav class="nav" aria-label="Sections">${links}</nav>
+    <div class="top-row">
+      <div>
+        <p class="eyebrow">STR Operator</p>
+        <p class="brand">Breckhaus Aframe · Summit County</p>
+      </div>
+      <nav class="nav" aria-label="Sections">${links}</nav>
+    </div>
   </header>
   <main id="content">
-    <p class="banner">Sample week of December 14, 2026. Figures are fixtures, not a live market read. Suggestions only. Nothing is posted, priced, or written back.</p>
+    <p class="banner">${escapeHtml(bannerText)}</p>
     ${alert}
     ${body}
   </main>
@@ -72,48 +104,298 @@ function layout({ title, path, notice, body }) {
 </html>`;
 }
 
-export function dashboardPage({ workspace, plan, status, notice, curation, review, readiness }) {
-  const closest = workspace.competitors.filter((row) => row.included && row.closest);
-  const cards = closest.map((row) => {
-    const rating = row.rating == null ? "No sample rating" : `Sample rating ${row.rating} from ${row.review_count ?? "an unknown number of"} reviews`;
-    return `<li><strong>${escapeHtml(row.name)}</strong> · similarity ${(row.similarity * 100).toFixed(0)}% · ${escapeHtml(rating)}</li>`;
+function quickFeedbackForm({ night, returnTo = "/" }) {
+  return `<details class="inline-log">
+    <summary>Log move</summary>
+    <form method="post" action="/feedback" class="compact-form">
+      <input type="hidden" name="night" value="${escapeHtml(night)}">
+      <input type="hidden" name="return_to" value="${escapeHtml(returnTo)}">
+      <div class="form-row">
+        <label>Action
+          <select name="action">
+            <option value="followed_move">Followed move</option>
+            <option value="adjusted_rate">Adjusted rate</option>
+            <option value="held_rate">Held rate</option>
+            <option value="posted_ig">Posted IG draft</option>
+            <option value="dismissed">Dismissed</option>
+            <option value="note">Note</option>
+          </select>
+        </label>
+        <label>Outcome
+          <select name="outcome">
+            <option value="pending">Pending</option>
+            <option value="booked">Booked</option>
+            <option value="still_open">Still open</option>
+          </select>
+        </label>
+        <label>Rate tested ($)
+          <input name="asking" inputmode="decimal" placeholder="Optional">
+        </label>
+      </div>
+      <label>Short note <input name="note" maxlength="500" placeholder="e.g. Trimmed to $410 in PriceLabs"></label>
+      <button type="submit">Save to learning loop</button>
+    </form>
+  </details>`;
+}
+
+export function dashboardPage({ workspace, plan, summary, status, notice, readiness }) {
+  const pl = plan.price_labs;
+  const learning = plan.learning;
+  const calLive = Boolean(summary?.calendar_live);
+  const plLive = Boolean(pl?.connected);
+  const plAvg = pl?.week_avg ?? null;
+  const openDatesShort = (summary?.pace?.open_dates ?? []).map((date) => shortDate(date)).join(", ");
+
+  // KPI 1: Pace
+  const kpiPaceMain = `${plan.pace.booked}/${plan.pace.nights} booked`;
+  const kpiPaceSub = plan.pace.open > 0
+    ? `${plan.pace.open} open: ${openDatesShort}`
+    : "Fully booked this week";
+
+  // KPI 2: Open Ask vs PriceLabs P50
+  const kpiPriceMain = plLive && plAvg?.asking_cents != null
+    ? formatDollarsCompact(plAvg.asking_cents)
+    : (summary?.avg_open_ask_cents != null ? formatDollarsCompact(summary.avg_open_ask_cents) : "—");
+  const kpiPriceSub = plLive && plAvg?.p50_cents != null
+    ? `${plAvg.delta_vs_p50_label ?? "±$0"} vs ${formatDollarsCompact(plAvg.p50_cents)} P50${plAvg.rec_price_cents != null ? ` · PL rec ${formatDollarsCompact(plAvg.rec_price_cents)}` : ""}`
+    : (summary?.avg_open_ask_cents != null ? "Avg open ask · sync PriceLabs for P50 gap" : "No open asking rates on file");
+
+  // KPI 3: Market Occupancy (PriceLabs 3BR)
+  const kpiOccMain = plLive && plAvg?.occupancy_pct != null
+    ? `${Math.round(plAvg.occupancy_pct)}%`
+    : "—";
+  const occDeltaText = plAvg?.occupancy_vs_stly_pts != null
+    ? `${plAvg.occupancy_vs_stly_pts >= 0 ? "+" : ""}${Math.round(plAvg.occupancy_vs_stly_pts)} pts vs ${Math.round(plAvg.stly_occupancy_pct)}% STLY`
+    : null;
+  const kpiOccSub = plLive
+    ? [occDeltaText, pl.listings_used != null ? `${pl.listings_used} 3BR comps` : null].filter(Boolean).join(" · ") || "Live PriceLabs occ"
+    : "Sync PriceLabs for 3BR market occ";
+
+  // KPI 4: Self-Learning Signal
+  const convCount = learning?.counts?.conversions ?? 0;
+  const stalledCount = learning?.counts?.stalled_open ?? 0;
+  const syncCount = learning?.counts?.hospitable_syncs ?? 0;
+  const ownerActions = learning?.counts?.owner_actions ?? 0;
+  const kpiLearnMain = learning?.conversion_rate_pct != null
+    ? `${learning.conversion_rate_pct}% conv`
+    : `${convCount + ownerActions} logged`;
+  const kpiLearnSub = learning?.conversion_rate_pct != null
+    ? `${convCount}/${convCount + stalledCount} booked${learning.pricing_calibration?.avg_booked_vs_p50_label ? ` · avg ${learning.pricing_calibration.avg_booked_vs_p50_label} vs P50` : ""} · ${syncCount} sync${syncCount === 1 ? "" : "s"}`
+    : (syncCount > 0
+        ? `${syncCount} Hospitable sync${syncCount === 1 ? "" : "s"} · waiting for open→booked delta`
+        : "Sync Hospitable 2× or log a move");
+
+  // Top Ranked Moves (concise + concrete)
+  const movesHtml = plan.items.length
+    ? `<ol class="brief-moves">${plan.items.map((item) => {
+        const plN = item.pricelabs;
+        const benchBits = [];
+        if (item.asking_cents != null) benchBits.push(`Ask <strong>${escapeHtml(formatDollarsCompact(item.asking_cents))}</strong>`);
+        if (plN?.p50_cents != null) {
+          benchBits.push(`P50 ${escapeHtml(formatDollarsCompact(plN.p50_cents))}${plN.delta_vs_p50_label ? ` (<span class="${deltaClass(plN.delta_vs_p50_cents)}">${escapeHtml(plN.delta_vs_p50_label)}</span>)` : ""}`);
+        }
+        if (plN?.median_booked_cents != null) benchBits.push(`Booked med ${escapeHtml(formatDollarsCompact(plN.median_booked_cents))}`);
+        if (plN?.rec_price_cents != null) benchBits.push(`PL rec ${escapeHtml(formatDollarsCompact(plN.rec_price_cents))}`);
+        if (plN?.occupancy_pct != null) benchBits.push(`${Math.round(plN.occupancy_pct)}% occ`);
+        if (!plN && item.comps.length) {
+          const sampleComp = item.comps.map((comp) => `${comp.name}: ${comp.availability === "sold_out" ? "sold out" : (comp.rate_label || "open")}`).slice(0, 2).join(" · ");
+          benchBits.push(escapeHtml(sampleComp));
+        }
+        const learnedLine = item.learned_note
+          ? `<p class="move-learned">${escapeHtml(item.learned_note)}</p>`
+          : "";
+        return `<li>
+          <div class="move-head">
+            <span class="rank-badge">#${item.rank}</span>
+            <strong>${escapeHtml(shortDate(item.date))}</strong>
+            <span class="tag tag-${escapeHtml(item.signal)}">${escapeHtml(SIGNALS[item.signal] ?? item.signal)}</span>
+            <span class="move-metrics">${benchBits.join(" · ")}</span>
+          </div>
+          <p class="move-line"><strong>${escapeHtml(item.what)}</strong> ${escapeHtml(item.move)}</p>
+          ${learnedLine}
+          ${quickFeedbackForm({ night: item.date, returnTo: "/" })}
+        </li>`;
+      }).join("")}</ol>`
+    : `<p class="muted">No open nights in this week. Every night is booked.</p>`;
+
+  // PriceLabs Live Comps Table (concrete per-night figures)
+  const plRows = plLive
+    ? (pl.comps.filter((row) => row.status === "open").length ? pl.comps.filter((row) => row.status === "open") : pl.comps)
+    : [];
+  const priceLabsCard = plLive
+    ? `<div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Night</th>
+              <th>Ask</th>
+              <th>PL Rec</th>
+              <th>P50 / P75</th>
+              <th>Med Booked</th>
+              <th>Occ (STLY)</th>
+              <th>Gap vs P50</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${plRows.map((row) => `<tr>
+              <td><strong>${escapeHtml(shortDate(row.night))}</strong></td>
+              <td>${escapeHtml(centsOrDash(row.asking_cents))}</td>
+              <td>${escapeHtml(centsOrDash(row.rec_price_cents))}</td>
+              <td>${escapeHtml(centsOrDash(row.p50_cents))} / ${escapeHtml(centsOrDash(row.p75_cents))}</td>
+              <td>${escapeHtml(centsOrDash(row.median_booked_cents))}</td>
+              <td>${escapeHtml(pctOrDash(row.occupancy_pct))}${row.stly_occupancy_pct != null ? ` <span class="muted">(${Math.round(row.stly_occupancy_pct)}%)</span>` : ""}</td>
+              <td class="${deltaClass(row.delta_vs_p50_cents)}"><strong>${escapeHtml(row.delta_vs_p50_label ?? "—")}</strong></td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+      <p class="foot-note">${escapeHtml(pl.listings_used ?? "?")} nearby 3BR listings (${escapeHtml(pl.neighborhood_source || "PriceLabs")}) · Listing ${escapeHtml(pl.listing_id)} · Read-only</p>`
+    : `<p>No live PriceLabs snapshot yet for this week. Store <code>PRICELABS_API_KEY</code> and sync to benchmark every open night against nearby 3BR 25th/50th/75th percentiles, median booked rate, and market occupancy.</p>
+      <div class="inline-actions">
+        <form method="post" action="/connectors/pricelabs/sync">
+          <input type="hidden" name="return_to" value="/">
+          <button type="submit">Sync PriceLabs comps</button>
+        </form>
+        <a class="button ghost" href="/connectors">Connector settings</a>
+      </div>`;
+
+  // Self-Learning Brief Card (signal hit rates + calibration + curation tweaks + recent outcomes)
+  const signalRows = ["undercutting", "sold_out", "shared_slow_date"].map((sig) => {
+    const row = learning?.by_signal?.[sig];
+    const total = row?.total_outcomes ?? 0;
+    const hit = total > 0 ? `${row.booked}/${total} (${row.hit_rate_pct}%)` : "0 tracked";
+    const spread = row?.avg_booked_vs_p50_cents != null
+      ? `${row.avg_booked_vs_p50_cents >= 0 ? "+" : "-"}${formatDollarsCompact(Math.abs(row.avg_booked_vs_p50_cents))} vs P50`
+      : (row?.avg_booked_ask_cents != null ? `avg ${formatDollarsCompact(row.avg_booked_ask_cents)}` : "—");
+    return `<tr>
+      <td>${escapeHtml(SIGNALS[sig] ?? sig)}</td>
+      <td><strong>${escapeHtml(hit)}</strong></td>
+      <td>${escapeHtml(spread)}</td>
+    </tr>`;
   }).join("");
-  const connectors = status.connectors.map((slot) => {
-    const live = slot.live ? ", live pull" : "";
-    return `<li>${escapeHtml(slot.vendor)}: ${escapeHtml(slot.status)}${slot.key_configured ? ", key stored" : ""}${live}</li>`;
-  }).join("");
-  const calendarNote = plan.hospitable?.ok
-    ? "Open and booked nights can come from a read-only Hospitable calendar pull."
-    : "Owner reviews are not imported. Sync Hospitable when a key is stored to replace the sample calendar for this week.";
-  const curationNote = curation?.ready
-    ? `Competitor set is owner-curated (${curation.included} included).`
-    : `Competitor set still has ${curation?.samples ?? 0} sample listing${(curation?.samples ?? 0) === 1 ? "" : "s"}; keep 5 to 10 owner-curated properties.`;
-  const reviewNote = review?.ready
-    ? "Rules, tax, and event fields are owner-confirmed."
-    : `${(review?.needs_review?.length ?? 0) + (review?.events_needs_review?.length ?? 0)} setup item${((review?.needs_review?.length ?? 0) + (review?.events_needs_review?.length ?? 0)) === 1 ? "" : "s"} still need a spot-check.`;
-  const checklist = (readiness?.checklist ?? []).map((item) => (
-    `<li><strong>${item.ready ? "Ready" : "Todo"}:</strong> ${escapeHtml(item.label)} — ${escapeHtml(item.detail)}</li>`
+
+  const curationList = (learning?.curation_insights ?? []).slice(0, 3).map((item) => (
+    `<li><strong>${escapeHtml(item.title)}</strong> — ${escapeHtml(item.detail)}</li>`
   )).join("");
+
+  const recentList = (learning?.recent_events ?? []).slice(0, 4).map((ev) => {
+    const label = ev.event_type === "booking_conversion"
+      ? "open → booked"
+      : ev.event_type === "cancellation_reopened"
+        ? "booked → open"
+        : ev.event_type === "stalled_open"
+          ? "stalled open"
+          : (ev.action ? ev.action.replaceAll("_", " ") : "note");
+    const rate = ev.asking_cents != null ? ` · ${formatDollarsCompact(ev.asking_cents)}` : "";
+    const delta = ev.delta_vs_p50_label ? ` (${ev.delta_vs_p50_label} vs P50)` : "";
+    return `<li><strong>${escapeHtml(shortDate(ev.night))}</strong> · ${escapeHtml(label)}${escapeHtml(rate)}${escapeHtml(delta)}</li>`;
+  }).join("");
+
+  const learningCard = `
+    <p class="cal-line"><strong>Calibration:</strong> ${escapeHtml(learning?.pricing_calibration?.summary || "No outcomes recorded yet.")}</p>
+    <table class="data-table compact">
+      <thead><tr><th>Signal</th><th>Booked rate</th><th>Clearing level</th></tr></thead>
+      <tbody>${signalRows}</tbody>
+    </table>
+    ${curationList ? `<h3>Curation &amp; readiness signals</h3><ul class="tight-list">${curationList}</ul>` : ""}
+    ${recentList ? `<h3>Recent tracked outcomes</h3><ul class="tight-list">${recentList}</ul>` : ""}
+  `;
+
+  // Readiness Strip
+  const checklist = (readiness?.checklist ?? []).map((item) => (
+    `<li class="check-row"><span class="tag ${item.ready ? "tag-ready" : "tag-todo"}">${item.ready ? "Ready" : "Todo"}</span> <span><strong>${escapeHtml(item.label)}</strong> — ${escapeHtml(item.detail)}</span></li>`
+  )).join("");
+
+  const closest = workspace.competitors.filter((row) => row.included && row.closest);
+  const closestPills = closest.map((row) => (
+    `<span class="pill">${escapeHtml(row.name)} · ${(row.similarity * 100).toFixed(0)}%</span>`
+  )).join("");
+
+  const bannerText = calLive || plLive
+    ? `Week of ${formatDate(plan.week_start)}. Live read-only feeds active (${[calLive ? "Hospitable calendar" : null, plLive ? `PriceLabs ${pl.listings_used ?? ""} 3BR comps` : null].filter(Boolean).join(" + ")}). Suggestions only — nothing is auto-posted or repriced.`
+    : undefined;
+
   const body = `
-    <h1>This week</h1>
-    <p class="lede">${escapeHtml(plan.pace.label)} Closest matches are flagged so the comparison stays on similar houses.</p>
-    <section class="panel">
-      <h2>Your pace</h2>
-      <p>${plan.pace.booked} booked, ${plan.pace.open} open. ${escapeHtml(calendarNote)}</p>
-      <p>${escapeHtml(curationNote)} ${escapeHtml(reviewNote)}</p>
-      <h2>Readiness</h2>
-      <p>${readiness?.ready ? "Operator checklist is complete for this pass." : "Finish the checklist before treating the market as live. PriceLabs stays empty until you ask for it."}</p>
-      <ul>${checklist || "<li>Checklist unavailable.</li>"}</ul>
-      <h2>Closest matches</h2>
-      <ul>${cards || "<li>None flagged.</li>"}</ul>
-      <p><a class="button" href="/week">Open the weekly plan</a></p>
+    <section class="brief-header">
+      <div>
+        <h1>One-pager brief · ${escapeHtml(shortDate(plan.week_start))}–${escapeHtml(shortDate(plan.week_end))}</h1>
+        <p class="status-pills">
+          <span class="tag ${calLive ? "tag-ready" : "tag-todo"}">Calendar: ${calLive ? "Live Hospitable" : "Sample"}</span>
+          <span class="tag ${plLive ? "tag-ready" : "tag-todo"}">PriceLabs: ${plLive ? `Live · ${pl.listings_used ?? "?"} comps` : "Not synced"}</span>
+          <span class="tag ${learning?.maturity === "active" ? "tag-ready" : "tag-neutral"}">Learning: ${escapeHtml(learning?.maturity || "cold")} (${learning?.counts?.total_events ?? 0} events)</span>
+          <span class="tag ${readiness?.ready ? "tag-ready" : "tag-todo"}">Readiness: ${readiness?.ready_count ?? 0}/${readiness?.total_count ?? 0}</span>
+        </p>
+      </div>
+      <div class="inline-actions">
+        <form method="post" action="/week/refresh">
+          <input type="hidden" name="return_to" value="/">
+          <button type="submit">Refresh live data</button>
+        </form>
+        <a class="button ghost" href="/week">Full weekly plan</a>
+      </div>
     </section>
+
+    <section class="kpi-grid" aria-label="Key metrics">
+      <article class="kpi-card">
+        <p class="kpi-label">Your pace</p>
+        <p class="kpi-value">${escapeHtml(kpiPaceMain)}</p>
+        <p class="kpi-sub">${escapeHtml(kpiPaceSub)}</p>
+      </article>
+      <article class="kpi-card">
+        <p class="kpi-label">Open ask vs. P50</p>
+        <p class="kpi-value">${escapeHtml(kpiPriceMain)}</p>
+        <p class="kpi-sub">${escapeHtml(kpiPriceSub)}</p>
+      </article>
+      <article class="kpi-card">
+        <p class="kpi-label">3BR market occ</p>
+        <p class="kpi-value">${escapeHtml(kpiOccMain)}</p>
+        <p class="kpi-sub">${escapeHtml(kpiOccSub)}</p>
+      </article>
+      <article class="kpi-card">
+        <p class="kpi-label">Self-learning</p>
+        <p class="kpi-value">${escapeHtml(kpiLearnMain)}</p>
+        <p class="kpi-sub">${escapeHtml(kpiLearnSub)}</p>
+      </article>
+    </section>
+
     <section class="panel">
-      <h2>Connectors</h2>
-      <ul>${connectors}</ul>
-      <p>${escapeHtml(status.feedback.message)}</p>
+      <div class="section-head">
+        <h2>Top moves (${plan.items.length} open night${plan.items.length === 1 ? "" : "s"})</h2>
+        <a href="/week">Edit asking rates &amp; IG drafts →</a>
+      </div>
+      ${movesHtml}
+    </section>
+
+    <div class="two-col">
+      <section class="panel">
+        <div class="section-head">
+          <h2>PriceLabs live comps</h2>
+          <a href="/connectors">Sync / keys →</a>
+        </div>
+        ${priceLabsCard}
+      </section>
+      <section class="panel">
+        <div class="section-head">
+          <h2>Self-learning brief</h2>
+          <a href="/api/learning">JSON →</a>
+        </div>
+        ${learningCard}
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="section-head">
+        <h2>Readiness (${readiness?.ready_count ?? 0}/${readiness?.total_count ?? 0})</h2>
+        <span class="muted">${escapeHtml(status.feedback.message)}</span>
+      </div>
+      <ul class="check-list">${checklist || "<li>Checklist unavailable.</li>"}</ul>
+      <div class="closest-strip">
+        <strong>Closest matches:</strong>
+        <span class="pills">${closestPills || '<span class="muted">None flagged.</span>'}</span>
+        <a href="/competitors">Curate →</a>
+      </div>
     </section>`;
-  return layout({ title: "Dashboard · STR Operator", path: "/", notice, body });
+  return layout({ title: "Dashboard · STR Operator", path: "/", notice, body, banner: bannerText });
 }
 
 function nightSourceLabel(source) {
@@ -132,6 +414,13 @@ export function weekPage({ workspace, plan, notice }) {
     const comps = item.comps.length
       ? `<ul>${item.comps.map((comp) => `<li>${escapeHtml(comp.name)}: ${escapeHtml(comp.availability)}${comp.rate_label ? `, sample ${escapeHtml(comp.rate_label)}` : ""}</li>`).join("")}</ul>`
       : "<p>No closest-match snapshot on this date.</p>";
+    const plN = item.pricelabs;
+    const plStrip = plN
+      ? `<p class="pl-strip"><strong>PriceLabs 3BR comps:</strong> P25 ${escapeHtml(centsOrDash(plN.p25_cents))} · P50 ${escapeHtml(centsOrDash(plN.p50_cents))} (${escapeHtml(plN.delta_vs_p50_label ?? "—")}) · P75 ${escapeHtml(centsOrDash(plN.p75_cents))} · Med booked ${escapeHtml(centsOrDash(plN.median_booked_cents))} · PL rec ${escapeHtml(centsOrDash(plN.rec_price_cents))} · Occ ${escapeHtml(pctOrDash(plN.occupancy_pct))}</p>`
+      : "";
+    const learnedBlock = item.learned_note
+      ? `<p class="move-learned">${escapeHtml(item.learned_note)}</p>`
+      : "";
     const draft = item.instagram;
     const asking = item.asking_label
       ? `. Asking rate ${escapeHtml(item.asking_label)}${night.source === "hospitable-calendar" ? " (kept from the prior file unless you edit it)" : " (sample or owner-entered)"}`
@@ -143,6 +432,7 @@ export function weekPage({ workspace, plan, notice }) {
           <p class="rank">Rank ${item.rank} · ${escapeHtml(SIGNALS[item.signal] ?? item.signal)}</p>
           <h2>${escapeHtml(item.date_label)}</h2>
           <p>You: open${asking}. Source: ${escapeHtml(nightSourceLabel(night.source))}.</p>
+          ${plStrip}
           <form method="post" action="/week/asking">
             <input type="hidden" name="night" value="${escapeHtml(night.night)}">
             <label>Asking rate in dollars <input name="asking" inputmode="decimal" value="${escapeHtml(askingValue)}" placeholder="Blank clears the rate"></label>
@@ -154,6 +444,8 @@ export function weekPage({ workspace, plan, notice }) {
           <p><strong>${escapeHtml(item.what)}</strong></p>
           <p>${escapeHtml(item.why)}</p>
           <p>${escapeHtml(item.move)}</p>
+          ${learnedBlock}
+          ${quickFeedbackForm({ night: night.night, returnTo: "/week" })}
         </div>
         <aside class="draft">
           <h3>Instagram draft</h3>
@@ -274,7 +566,7 @@ export function competitorsPage({ workspace, curation, notice }) {
   const body = `
     <h1>Competitor set</h1>
     <p class="lede">You curate 5 to 10 Summit County properties. They are ranked on town, size, proximity, bedrooms, bathrooms, amenities, view and elevation, year built or last renovation, hot tub or sauna, and pet policy. A closest match is within 3 percentage points of the best score. Breckhaus has no year or elevation on file, so those are not scored and cannot fake a match.</p>
-    <p>${escapeHtml(status)} PriceLabs is not connected, so these readings are the sample snapshots or what you type. Listing sites are not fetched.</p>
+    <p>${escapeHtml(status)} Listing sites are not fetched. Pair your curated comps with live PriceLabs percentiles on the dashboard.</p>
     <p><a class="button" href="/api/competitors/export">Download competitor JSON</a></p>
     <details class="card">
       <summary>Import competitor JSON</summary>
@@ -377,67 +669,126 @@ export function connectorsPage({ status, notice }) {
   const slots = status.connectors.map((slot) => {
     const live = slot.vendor === "hospitable"
       ? `Live calendar pull: ${slot.live ? "yes (last sync)" : "only when you sync or refresh with a key"}.`
-      : "Live calls: no.";
-    const sync = slot.last_sync?.ok
-      ? `<p class="source">Last sync wrote ${escapeHtml(slot.last_sync.written)} nights (${escapeHtml(slot.last_sync.open)} open, ${escapeHtml(slot.last_sync.booked)} booked) for ${escapeHtml(slot.last_sync.start)} to ${escapeHtml(slot.last_sync.end)}.</p>`
-      : (slot.last_sync?.error ? `<p class="source">Last sync: ${escapeHtml(slot.last_sync.error)}</p>` : "");
+      : slot.vendor === "pricelabs"
+        ? `Live comp pull: ${slot.live ? "yes (synced)" : "only when you sync or refresh with a key"}.`
+        : "Live calls: no.";
+    let sync = "";
+    if (slot.vendor === "hospitable" && slot.last_sync?.ok) {
+      sync = `<p class="source">Last sync wrote ${escapeHtml(slot.last_sync.written)} nights (${escapeHtml(slot.last_sync.open)} open, ${escapeHtml(slot.last_sync.booked)} booked) for ${escapeHtml(slot.last_sync.start)} to ${escapeHtml(slot.last_sync.end)}.</p>`;
+    } else if (slot.vendor === "pricelabs" && slot.last_sync?.ok) {
+      sync = `<p class="source">Last sync wrote ${escapeHtml(slot.last_sync.written)} nights (${escapeHtml(slot.last_sync.listings_used ?? "?")} nearby 3BR comps) for ${escapeHtml(slot.last_sync.start)} to ${escapeHtml(slot.last_sync.end)}.</p>`;
+    } else if (slot.last_sync?.error) {
+      sync = `<p class="source">Last sync: ${escapeHtml(slot.last_sync.error)}</p>`;
+    }
     const action = slot.vendor === "hospitable"
       ? `<form method="post" action="/connectors/hospitable/sync"><button type="submit">Sync calendar</button></form>`
-      : "";
+      : slot.vendor === "pricelabs"
+        ? `<form method="post" action="/connectors/pricelabs/sync"><button type="submit">Sync PriceLabs comps</button></form>`
+        : "";
     return `<article class="card"><h2>${escapeHtml(slot.vendor)}</h2><p>Status: ${escapeHtml(slot.status)}. Read-only. ${escapeHtml(live)} Key stored: ${slot.key_configured ? "yes" : "no"}.</p><p>${escapeHtml(slot.instructions)}</p>${sync}${action}</article>`;
   }).join("");
   const models = status.secrets.map((secret) => `<li>${escapeHtml(secret.name)}: ${secret.configured ? "stored" : "not stored"}</li>`).join("");
-  const body = `<h1>Connectors</h1><p class="lede">Hospitable can pull your calendar read-only when HOSPITABLE_API_KEY is stored. PriceLabs and Touchstay stay empty. Airbnb, Vrbo, and Booking.com are not fetched.</p>${slots}<section class="panel"><h2>Model providers</h2><ul>${models}</ul><p>Weekly-plan moves are deterministic without a model key. Normalization uses a local stub — a Cursor Grokbot subscription does not feed this app. Live normalize would need a separate xAI API key, which is not required. Market discovery parses bundled Summit County sample docs locally.</p><h2>Feedback</h2><p>${escapeHtml(status.feedback.message)}</p></section>`;
+  const body = `<h1>Connectors</h1><p class="lede">Hospitable pulls your calendar read-only (HOSPITABLE_API_KEY) and feeds the self-learning loop. PriceLabs pulls nearby 3BR percentiles, market occupancy, and recommended rates read-only (PRICELABS_API_KEY). Touchstay stays empty. Airbnb, Vrbo, and Booking.com are not fetched.</p>${slots}<section class="panel"><h2>Stored secrets</h2><ul>${models}</ul><p>Weekly-plan moves are deterministic without a model key. Normalization uses a local stub. Market discovery parses bundled Summit County sample docs locally.</p><h2>Self-learning &amp; feedback</h2><p>${escapeHtml(status.feedback.message)}</p></section>`;
   return layout({ title: "Connectors · STR Operator", path: "/connectors", notice, body });
 }
 
 const CSS = `
-:root { color-scheme: light; --ink: #1c1915; --paper: #f3efe4; --panel: #fffdf8; --line: #ddd4c4; --pine: #1f4d3a; --copper: #8c4a2f; }
+:root { color-scheme: light; --ink: #1c1915; --muted: #5c564c; --paper: #f3efe4; --panel: #fffdf8; --panel-soft: #f8f4ea; --line: #ddd4c4; --pine: #1f4d3a; --pine-soft: #e6f0eb; --copper: #8c4a2f; --copper-soft: #f6e7e0; }
 * { box-sizing: border-box; }
-body { margin: 0; font: 16px/1.45 "Segoe UI", sans-serif; color: var(--ink); background: var(--paper); }
+body { margin: 0; font: 15px/1.45 "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif; color: var(--ink); background: var(--paper); }
 a { color: var(--pine); }
+code { font: 13px ui-monospace, monospace; background: var(--panel-soft); padding: 1px 5px; border-radius: 5px; }
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 8px; top: 8px; background: white; padding: 8px; z-index: 2; }
 .top, main { padding: 16px; }
-.eyebrow { margin: 0; letter-spacing: .08em; text-transform: uppercase; font-size: 12px; color: var(--copper); }
-.brand { margin: 4px 0 12px; font-family: Georgia, serif; font-size: 22px; }
+.top-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; max-width: 1120px; }
+.eyebrow { margin: 0; letter-spacing: .08em; text-transform: uppercase; font-size: 11px; color: var(--copper); font-weight: 700; }
+.brand { margin: 2px 0 0; font-family: Georgia, serif; font-size: 21px; }
 .nav { display: flex; flex-wrap: wrap; gap: 8px; }
-.nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; text-decoration: none; background: var(--panel); }
-.nav a[aria-current="page"] { background: var(--pine); color: white; }
-.banner, .alert { padding: 12px; border-radius: 12px; }
+.nav a { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; text-decoration: none; background: var(--panel); font-size: 14px; }
+.nav a[aria-current="page"] { background: var(--pine); color: white; border-color: var(--pine); }
+.banner, .alert { padding: 10px 14px; border-radius: 12px; font-size: 14px; margin: 0 0 12px; }
 .banner { background: #efe4cf; }
 .alert { background: #f3d6cc; }
-h1 { font-family: Georgia, serif; font-size: 32px; line-height: 1.15; margin: 20px 0 8px; }
-h2 { font-size: 20px; margin: 0 0 8px; }
-h3 { font-size: 16px; margin: 16px 0 4px; }
-.lede { font-size: 18px; }
+h1 { font-family: Georgia, serif; font-size: 28px; line-height: 1.15; margin: 12px 0 8px; }
+h2 { font-size: 18px; margin: 0 0 8px; }
+h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 14px 0 6px; }
+.lede { font-size: 16px; color: var(--muted); margin: 0 0 12px; }
+.muted { color: var(--muted); }
+.good { color: var(--pine); }
+.warn { color: var(--copper); }
+.neutral { color: var(--ink); }
 .panel, .card, .night, .draft { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin: 12px 0; }
+.brief-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
+.status-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 0; }
+.inline-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.inline-actions form { margin: 0; }
+.kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.kpi-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+.kpi-label { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
+.kpi-value { margin: 4px 0 2px; font-size: 26px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
+.kpi-sub { margin: 0; font-size: 13px; color: var(--muted); }
+.section-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.section-head h2 { margin: 0; }
+.section-head a { font-size: 13px; text-decoration: none; font-weight: 600; }
+.two-col { display: grid; gap: 12px; }
+.tag { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 650; border: 1px solid var(--line); background: var(--panel-soft); color: var(--ink); white-space: nowrap; }
+.tag-ready, .tag-sold_out { background: var(--pine-soft); border-color: #b7d3c5; color: var(--pine); }
+.tag-todo, .tag-undercutting { background: var(--copper-soft); border-color: #e0b9a9; color: var(--copper); }
+.tag-shared_slow_date, .tag-neutral { background: var(--panel-soft); color: var(--muted); }
+.brief-moves { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.brief-moves > li { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-soft); }
+.move-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.rank-badge { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 999px; background: var(--pine); color: white; font-size: 12px; font-weight: 700; }
+.move-metrics { font-size: 13px; color: var(--muted); }
+.move-line { margin: 0; font-size: 14px; }
+.move-learned { margin: 6px 0 0; font-size: 13px; color: var(--pine); background: var(--pine-soft); padding: 6px 10px; border-radius: 8px; }
+.pl-strip { font-size: 13px; background: var(--panel-soft); border: 1px solid var(--line); padding: 8px 10px; border-radius: 10px; }
+.inline-log { margin-top: 8px; font-size: 13px; }
+.inline-log summary { cursor: pointer; color: var(--pine); font-weight: 600; }
+.compact-form { margin-top: 8px; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.form-row { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.data-table th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 6px 8px; border-bottom: 2px solid var(--line); white-space: nowrap; }
+.data-table td { padding: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.data-table tr:last-child td { border-bottom: 0; }
+.data-table.compact td, .data-table.compact th { padding: 6px; }
+.cal-line { margin: 0 0 10px; font-size: 14px; padding: 10px 12px; background: var(--panel-soft); border-radius: 10px; border-left: 3px solid var(--pine); }
+.tight-list { margin: 4px 0 0; padding-left: 18px; font-size: 13px; display: grid; gap: 4px; }
+.foot-note { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+.check-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.check-row { display: flex; align-items: baseline; gap: 8px; font-size: 14px; }
+.closest-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; }
 .move-grid, .facts { display: grid; gap: 12px; }
 .facts div { min-width: 0; }
-dt { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #5c564c; }
+dt { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 dd { margin: 0 0 8px; }
 .rank { margin: 0; color: var(--copper); font-weight: 650; }
 .pills { display: flex; flex-wrap: wrap; gap: 6px; }
-.pill { border: 1px solid var(--line); border-radius: 999px; padding: 4px 8px; font-size: 13px; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.4 ui-monospace, monospace; background: #f7f3ea; padding: 12px; border-radius: 12px; }
+.pill { border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; font-size: 12px; background: var(--panel-soft); }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.4 ui-monospace, monospace; background: #f7f3ea; padding: 12px; border-radius: 12px; }
 form { display: grid; gap: 10px; margin-top: 12px; }
-label { display: grid; gap: 4px; font-size: 14px; }
-label.check { grid-template-columns: auto 1fr; align-items: center; min-height: 44px; }
-input, select, textarea, button { font: inherit; min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); width: 100%; background: white; color: var(--ink); }
+label { display: grid; gap: 4px; font-size: 13px; }
+label.check { grid-template-columns: auto 1fr; align-items: center; min-height: 40px; }
+input, select, textarea, button { font: inherit; min-height: 40px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); width: 100%; background: white; color: var(--ink); }
 textarea { min-height: 140px; resize: vertical; }
-button, .button { background: var(--pine); color: white; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; border: 0; padding: 10px 14px; border-radius: 999px; min-height: 44px; }
+button, .button { background: var(--pine); color: white; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; border: 0; padding: 9px 14px; border-radius: 999px; min-height: 40px; cursor: pointer; font-weight: 600; font-size: 14px; }
 .button { width: auto; }
+.button.ghost { background: var(--panel); color: var(--pine); border: 1px solid var(--line); }
 form.danger button { background: var(--copper); margin-top: 8px; }
-.draft-note, .source { color: #5c564c; }
+.draft-note, .source { color: var(--muted); font-size: 13px; }
 .scores { padding-left: 18px; }
 .scores li { margin: 6px 0; }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid var(--copper); outline-offset: 2px; }
 @media (min-width: 768px) {
-  .top, main { padding: 24px 32px; }
+  .top, main { padding: 20px 28px; }
+  .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .facts { grid-template-columns: 1fr 1fr; }
 }
-@media (min-width: 1100px) {
-  main { max-width: 1100px; }
+@media (min-width: 1024px) {
+  .top, main { max-width: 1120px; margin: 0 auto; }
+  .two-col { grid-template-columns: 1.25fr 1fr; align-items: start; }
   .move-grid { grid-template-columns: 1.15fr .85fr; align-items: start; }
   .facts { grid-template-columns: 1fr 1fr 1fr; }
 }

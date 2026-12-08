@@ -1,7 +1,9 @@
 import { syncOwnerCalendar } from "./connectors/hospitable.js";
+import { buildPriceLabsSummary, loadPriceLabsSnapshots, syncPriceLabsComps } from "./connectors/pricelabs.js";
 import { connectorStatus } from "./connectors/slots.js";
 import { weekDates } from "./engine/dates.js";
-import { feedbackStatus, recordFeedback } from "./engine/feedback.js";
+import { feedbackStatus, parseFeedbackInput, recordFeedback } from "./engine/feedback.js";
+import { loadLearningState } from "./engine/learning.js";
 import {
   parseCompetitor,
   parseCompetitorImport,
@@ -14,6 +16,7 @@ import {
 import { logError, logInfo } from "./log.js";
 import { secretStatus } from "./secrets.js";
 import {
+  buildOnePagerMetrics,
   buildReadiness,
   clearSampleCompetitors,
   competitorCount,
@@ -24,6 +27,8 @@ import {
   exportCompetitorSet,
   importCompetitorSet,
   insertCompetitor,
+  latestSyncExtras,
+  loadWorkspace,
   removeCompetitor,
   saveCompetitorOverride,
   setupReviewSummary,
@@ -57,12 +62,21 @@ function redirect(location) {
   return new Response(null, { status: 303, headers: { location } });
 }
 
+function safeReturnPath(raw, fallback = "/") {
+  const value = String(raw ?? "").trim();
+  if (value === "/" || value === "/week" || value === "/connectors" || value === "/competitors" || value === "/setup") {
+    return value;
+  }
+  return fallback;
+}
+
 async function readForm(request) {
   const type = request.headers.get("content-type") ?? "";
   if (type.includes("application/json")) {
     const body = await request.json();
-    return new Map(Object.entries(body).map(([key, value]) => [key, value == null ? "" : String(value)]));
+    return new Map(Object.entries(body ?? {}).map(([key, value]) => [key, value == null ? "" : String(value)]));
   }
+  if (!type) return new Map();
   const data = await request.formData();
   return data;
 }
@@ -71,7 +85,7 @@ function statusOf(env, extras = {}) {
   return {
     secrets: secretStatus(env),
     connectors: connectorStatus(env, extras),
-    feedback: feedbackStatus(),
+    feedback: feedbackStatus(extras.learning ?? null),
     providers: {
       cursor: "weekly plan prompt; deterministic stub by default (no Cursor API key required)",
       grokbot: "normalization prompt; local stub by default (Cursor Grokbot subscription is not this key)",
@@ -89,27 +103,69 @@ export async function handle(request, ctx) {
     if (request.method === "GET" && url.pathname === "/health") {
       return json({ ok: true, app: "str-operator" });
     }
-    if (request.method === "GET" && url.pathname === "/api/status") return json(statusOf(env));
+    if (request.method === "GET" && url.pathname === "/api/status") {
+      const extras = await latestSyncExtras(ctx.store);
+      const learning = await loadLearningState(ctx.store);
+      return json(statusOf(env, { ...extras, learning }));
+    }
     if (request.method === "GET" && url.pathname === "/api/readiness") {
       return json(await buildReadiness(ctx.store, env));
     }
-    if (request.method === "POST" && url.pathname === "/api/feedback") {
-      try {
-        recordFeedback();
-      } catch (error) {
-        if (error.code === "feedback_stub") return json(feedbackStatus(), 501);
-        throw error;
-      }
+    if (request.method === "GET" && url.pathname === "/api/learning") {
+      const week = weekDates();
+      const workspace = await loadWorkspace(ctx.store);
+      const nights = workspace.nights.filter((night) => night.night >= week[0] && night.night <= week[6]);
+      const snapshots = await loadPriceLabsSnapshots(ctx.store, { start: week[0], end: week[6] });
+      const priceLabs = buildPriceLabsSummary(snapshots, nights);
+      const learning = await loadLearningState(ctx.store, { workspace, priceLabs });
+      return json(learning);
     }
-    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/week" || url.pathname === "/api/week")) {
+    if (request.method === "POST" && (url.pathname === "/api/feedback" || url.pathname === "/feedback")) {
+      const form = await readForm(request);
+      const parsed = parseFeedbackInput(form);
+      const isApi = url.pathname === "/api/feedback";
+      const back = safeReturnPath(form.get("return_to"), "/");
+      if (parsed.error) {
+        if (isApi) return json({ ok: false, error: parsed.error }, 400);
+        return redirect(`${back}?error=${encodeURIComponent(parsed.error)}`);
+      }
+      const week = weekDates();
+      const workspace = await loadWorkspace(ctx.store);
+      const snapshots = await loadPriceLabsSnapshots(ctx.store, { start: week[0], end: week[6] });
+      const priceLabs = buildPriceLabsSummary(snapshots, workspace.nights);
+      const entry = await recordFeedback(ctx.store, parsed, {
+        nights: workspace.nights,
+        competitors: workspace.competitors,
+        priceLabsByNight: priceLabs.by_night,
+      });
+      const learning = await loadLearningState(ctx.store, { workspace, priceLabs });
+      if (isApi) return json({ ok: true, entry, learning }, 201);
+      const label = entry.night === "general" ? "general note" : `${entry.night} (${entry.action.replaceAll("_", " ")})`;
+      return redirect(`${back}?error=${encodeURIComponent(`Logged feedback for ${label}. Self-learning summary updated.`)}`);
+    }
+    if (
+      request.method === "GET"
+      && (url.pathname === "/" || url.pathname === "/week" || url.pathname === "/api/week" || url.pathname === "/api/summary")
+    ) {
       const workspace = await weeklyPlan(ctx.store, env, { allowLive: false, fetchImpl: ctx.fetchImpl });
       if (url.pathname === "/api/week") return json(workspace.plan);
       if (url.pathname === "/week") return html(weekPage({ workspace, plan: workspace.plan, notice }));
       const readiness = await buildReadiness(ctx.store, env);
+      const extras = await latestSyncExtras(ctx.store);
+      const status = statusOf(env, {
+        hospitable: workspace.hospitable?.ok ? workspace.hospitable : extras.hospitable,
+        pricelabs: workspace.plan.price_labs?.connected ? workspace.plan.price_labs : extras.pricelabs,
+        learning: workspace.learning,
+      });
+      const summary = buildOnePagerMetrics({ workspace, plan: workspace.plan, readiness });
+      if (url.pathname === "/api/summary") {
+        return json({ ...summary, connectors: status.connectors, feedback: status.feedback });
+      }
       return html(dashboardPage({
         workspace,
         plan: workspace.plan,
-        status: statusOf(env, { hospitable: workspace.hospitable }),
+        summary,
+        status,
         curation: readiness.curation,
         review: readiness.review,
         readiness,
@@ -117,8 +173,24 @@ export async function handle(request, ctx) {
       }));
     }
     if (request.method === "POST" && url.pathname === "/week/refresh") {
-      await weeklyPlan(ctx.store, env, { allowLive: true, fetchImpl: ctx.fetchImpl });
-      return redirect("/week");
+      const form = await readForm(request);
+      const back = safeReturnPath(form.get("return_to"), "/week");
+      const refreshed = await weeklyPlan(ctx.store, env, { allowLive: true, fetchImpl: ctx.fetchImpl });
+      if (back === "/") {
+        const parts = [];
+        if (refreshed.hospitable?.ok) {
+          const conv = refreshed.hospitable.learning?.converted ?? 0;
+          parts.push(`Hospitable: ${refreshed.hospitable.booked} booked, ${refreshed.hospitable.open} open${conv ? ` (${conv} newly booked)` : ""}`);
+        } else if (refreshed.hospitable?.error) {
+          parts.push(refreshed.hospitable.error);
+        }
+        if (refreshed.plan.price_labs?.connected) {
+          parts.push(`PriceLabs: ${refreshed.plan.price_labs.comps.length} nights (${refreshed.plan.price_labs.listings_used ?? "?"} comps)`);
+        }
+        const msg = parts.length ? parts.join(" · ") : "Refreshed weekly plan.";
+        return redirect(`/?error=${encodeURIComponent(msg)}`);
+      }
+      return redirect(back);
     }
     if (request.method === "POST" && url.pathname === "/week/asking") {
       const parsed = parseNightAsking(await readForm(request));
@@ -315,16 +387,34 @@ export async function handle(request, ctx) {
       )}`);
     }
     if (request.method === "GET" && url.pathname === "/connectors") {
-      return html(connectorsPage({ status: statusOf(env), notice }));
+      const extras = await latestSyncExtras(ctx.store);
+      const learning = await loadLearningState(ctx.store);
+      return html(connectorsPage({ status: statusOf(env, { ...extras, learning }), notice }));
     }
     if (request.method === "GET" && url.pathname === "/api/connectors/hospitable") {
+      const extras = await latestSyncExtras(ctx.store);
       return json({
         vendor: "hospitable",
         read_only: true,
-        connectors: connectorStatus(env),
+        connectors: connectorStatus(env, extras),
+      });
+    }
+    if (request.method === "GET" && url.pathname === "/api/connectors/pricelabs") {
+      const week = weekDates();
+      const extras = await latestSyncExtras(ctx.store);
+      const workspace = await loadWorkspace(ctx.store);
+      const nights = workspace.nights.filter((night) => night.night >= week[0] && night.night <= week[6]);
+      const snapshots = await loadPriceLabsSnapshots(ctx.store, { start: week[0], end: week[6] });
+      return json({
+        vendor: "pricelabs",
+        read_only: true,
+        summary: buildPriceLabsSummary(snapshots, nights),
+        connectors: connectorStatus(env, extras),
       });
     }
     if (request.method === "POST" && url.pathname === "/connectors/hospitable/sync") {
+      const form = await readForm(request);
+      const back = safeReturnPath(form.get("return_to"), "/connectors");
       const sync = await syncOwnerCalendar({
         store: ctx.store,
         env,
@@ -335,10 +425,33 @@ export async function handle(request, ctx) {
         return json(sync, sync.ok ? 200 : (sync.code === "key_missing" ? 503 : 502));
       }
       if (!sync.ok) {
-        return redirect(`/connectors?error=${encodeURIComponent(sync.error || "Hospitable sync failed.")}`);
+        return redirect(`${back}?error=${encodeURIComponent(sync.error || "Hospitable sync failed.")}`);
       }
-      return redirect("/connectors?error=" + encodeURIComponent(
-        `Pulled ${sync.written} nights from Hospitable (${sync.open} open, ${sync.booked} booked). Read-only.`,
+      const conv = sync.learning?.converted ?? 0;
+      const convNote = conv ? ` ${conv} newly booked night${conv === 1 ? "" : "s"} recorded for self-learning.` : "";
+      return redirect(`${back}?error=` + encodeURIComponent(
+        `Pulled ${sync.written} nights from Hospitable (${sync.open} open, ${sync.booked} booked).${convNote} Read-only.`,
+      ));
+    }
+    if (request.method === "POST" && url.pathname === "/connectors/pricelabs/sync") {
+      const form = await readForm(request);
+      const back = safeReturnPath(form.get("return_to"), "/connectors");
+      const property = await ctx.store.get("SELECT bedrooms FROM properties WHERE id = ?", ["breckhaus-aframe"]);
+      const sync = await syncPriceLabsComps({
+        store: ctx.store,
+        env,
+        week: weekDates(),
+        bedrooms: property?.bedrooms ?? 3,
+        fetchImpl: ctx.fetchImpl,
+      });
+      if (url.searchParams.get("format") === "json" || (request.headers.get("accept") || "").includes("application/json")) {
+        return json(sync, sync.ok ? 200 : (sync.code === "key_missing" ? 503 : 502));
+      }
+      if (!sync.ok) {
+        return redirect(`${back}?error=${encodeURIComponent(sync.error || "PriceLabs sync failed.")}`);
+      }
+      return redirect(`${back}?error=` + encodeURIComponent(
+        `Pulled ${sync.written} PriceLabs comp nights (${sync.listings_used ?? "?"} nearby 3BR listings). Read-only.`,
       ));
     }
     return html(layoutMissing(), 404);

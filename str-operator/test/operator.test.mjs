@@ -278,14 +278,45 @@ test("invented model rates are rejected and the deterministic move stays", async
   assert.equal(plan.items.some((item) => item.move.includes("$1")), false);
 });
 
-test("feedback is stubbed and does not write a row", async () => {
+test("feedback logs owner moves and feeds the self-learning loop", async () => {
   const client = await app();
-  assert.equal(feedbackStatus().built, false);
-  assert.throws(() => recordFeedback(), /feedback_stub/);
-  const response = await client.post("/api/feedback", {});
-  assert.equal(response.status, 501);
-  const row = await client.store.get("SELECT COUNT(*) AS n FROM feedback_log");
-  assert.equal(row.n, 0);
+  assert.equal(feedbackStatus().built, true);
+  assert.equal(feedbackStatus().status, "active");
+
+  const bad = await client.post("/api/feedback", { action: "not_a_real_action" });
+  assert.equal(bad.status, 400);
+
+  const response = await client.post("/api/feedback", {
+    night: "2026-12-16",
+    action: "adjusted_rate",
+    outcome: "booked",
+    asking: "385",
+    note: "Trimmed asking rate in PriceLabs; booked same evening.",
+  });
+  assert.equal(response.status, 201);
+  const payload = await response.json();
+  assert.equal(payload.ok, true);
+  assert.equal(payload.entry.night, "2026-12-16");
+  assert.equal(payload.entry.signal, "undercutting");
+  assert.equal(payload.entry.asking_cents, 38500);
+  assert.equal(payload.learning.counts.owner_actions, 1);
+  assert.equal(payload.learning.counts.conversions, 1);
+  assert.equal(payload.learning.by_signal.undercutting.booked, 1);
+
+  const fbRow = await client.store.get("SELECT COUNT(*) AS n FROM feedback_log");
+  assert.equal(fbRow.n, 1);
+  const learnRow = await client.store.get("SELECT COUNT(*) AS n FROM learning_events");
+  assert.equal(learnRow.n, 1);
+
+  const htmlForm = await client.post("/feedback", {
+    night: "2026-12-17",
+    action: "held_rate",
+    outcome: "still_open",
+    note: "Kept $475 for Ullr night.",
+    return_to: "/",
+  });
+  assert.equal(htmlForm.status, 303);
+  assert.match(decodeURIComponent(htmlForm.headers.get("location")), /Logged feedback for 2026-12-17/);
 });
 
 test("the owner can add a competitor and cannot pass 10", async () => {
@@ -342,9 +373,11 @@ test("setup and connectors render on the phone-width document", async () => {
   assert.match(connectors, /hospitable/);
   assert.match(connectors, /pricelabs/);
   assert.match(connectors, /touchstay/);
-  assert.match(connectors, /Hospitable can pull your calendar read-only/);
-  assert.match(connectors, /PriceLabs and Touchstay stay empty/);
+  assert.match(connectors, /Hospitable pulls your calendar read-only/);
+  assert.match(connectors, /PriceLabs pulls nearby 3BR percentiles/);
+  assert.match(connectors, /Touchstay stays empty/);
   assert.match(connectors, /Sync calendar/);
+  assert.match(connectors, /Sync PriceLabs comps/);
 });
 
 test("hospitable calendar sync is read-only and updates owner nights", async () => {
@@ -656,4 +689,251 @@ test("readiness checklist and asking-rate edits", async () => {
   const dashboard = await (await client.get("/")).text();
   assert.match(dashboard, /Readiness/);
   assert.match(dashboard, /Owner-curated competitor set/);
+});
+
+function samplePriceLabsPayloads() {
+  const dates = [
+    "2026-12-14",
+    "2026-12-15",
+    "2026-12-16",
+    "2026-12-17",
+    "2026-12-18",
+    "2026-12-19",
+    "2026-12-20",
+  ];
+  const neighborhood = {
+    data: {
+      "Listings Used": 350,
+      "Neighborhood Data Source": "Nearby Listings",
+      "Future Percentile Prices": {
+        Labels: [
+          "25th Percentile",
+          "50th Percentile",
+          "75th Percentile",
+          "Median Booked Price",
+          "90th Percentile",
+          "N_Bookings",
+        ],
+        Category: {
+          "3": {
+            "Listings Used": 183,
+            X_values: dates,
+            Y_values: [
+              [247, 258, 274, 326, 392, 476, 495],
+              [326, 344, 379, 448, 557, 634, 695],
+              [424, 440, 500, 578, 709, 829, 904],
+              [412, 447, 548, 567, 650, 665, 703],
+              [557, 588, 618, 759, 899, 1033, 1150],
+              [59, 57, 62, 83, 98, 117, 116],
+            ],
+          },
+        },
+      },
+      "Future Occ/New/Canc": {
+        Labels: ["Occupancy", "New Bookings", "Canceled Bookings", "Occupancy_LY", "Occupancy_STLY"],
+        Category: {
+          "3": {
+            "Listings Used": 183,
+            X_values: dates,
+            Y_values: [
+              [[33.5, 32.4, 35.2, 46.9, 56.6, 68.8, 68.6]],
+              [[3.4, 2.8, 2.8, 3.4, 3.5, 5.3, 5.9]],
+              [[1.7, 1.7, 2.3, 2.8, 2.3, 1.2, 2.4]],
+              [[53.2, 54.1, 61.0, 69.8, 76.5, 77.4, 76.9]],
+              [[46.8, 46.7, 52.8, 60.3, 68.2, 68.4, 69.2]],
+            ],
+          },
+        },
+      },
+    },
+  };
+  const listingPrices = [
+    {
+      id: "1419246",
+      pms: "smartbnb",
+      data: [
+        { date: "2026-12-14", price: 525, user_price: 525, demand_desc: "Normal" },
+        { date: "2026-12-15", price: 530, user_price: 530, demand_desc: "Normal" },
+        { date: "2026-12-16", price: 545, user_price: 545, demand_desc: "Normal" },
+        { date: "2026-12-17", price: 610, user_price: 610, demand_desc: "High" },
+        { date: "2026-12-18", price: 720, user_price: 720, demand_desc: "High" },
+        { date: "2026-12-19", price: 890, user_price: 890, demand_desc: "Peak" },
+        { date: "2026-12-20", price: 910, user_price: 910, demand_desc: "Peak" },
+      ],
+    },
+  ];
+  return { neighborhood, listingPrices };
+}
+
+test("pricelabs live comps sync is read-only, persists benchmarks, and never leaks the key", async () => {
+  const secret = "pl-test-key-must-never-leak-999";
+  const client = await app();
+  const { neighborhood, listingPrices } = samplePriceLabsPayloads();
+  let calls = 0;
+
+  const fetchImpl = async (url, options) => {
+    calls += 1;
+    const target = String(url);
+    assert.equal(target.includes(secret), false);
+    assert.equal(options.headers["X-API-Key"], secret);
+    if (target.includes("/v1/neighborhood_data")) {
+      assert.equal(options.method, "GET");
+      assert.match(target, /listing_id=1419246/);
+      assert.match(target, /pms=smartbnb/);
+      return new Response(JSON.stringify(neighborhood), { status: 200 });
+    }
+    if (target.includes("/v1/listing_prices")) {
+      assert.equal(options.method, "POST");
+      return new Response(JSON.stringify(listingPrices), { status: 200 });
+    }
+    throw new Error(`Unexpected PriceLabs URL: ${target}`);
+  };
+
+  // Without key: no upstream call
+  const missing = await client.post("/connectors/pricelabs/sync?format=json", {}, {}, fetchImpl);
+  assert.equal(missing.status, 503);
+  assert.equal(calls, 0);
+
+  // With key: pulls neighborhood + listing prices read-only
+  const synced = await client.post(
+    "/connectors/pricelabs/sync?format=json",
+    {},
+    { PRICELABS_API_KEY: secret },
+    fetchImpl,
+  );
+  assert.equal(synced.status, 200);
+  const syncedJson = await synced.json();
+  assert.equal(syncedJson.ok, true);
+  assert.equal(syncedJson.read_only, true);
+  assert.equal(syncedJson.written, 7);
+  assert.equal(syncedJson.listings_used, 183);
+  assert.equal(calls, 2);
+
+  // Verify weekly plan, readiness, summary, and dashboard HTML all integrate live PriceLabs comps cleanly
+  const weekPlan = await (await client.get("/api/week", { PRICELABS_API_KEY: secret })).json();
+  assert.equal(weekPlan.price_changes_allowed, false);
+  assert.equal(weekPlan.price_labs.connected, true);
+  assert.equal(weekPlan.price_labs.listings_used, 183);
+  assert.equal(weekPlan.price_labs.comps.length, 7);
+  const dec16 = weekPlan.items.find((item) => item.date === "2026-12-16");
+  assert.equal(dec16.pricelabs.p50_cents, 37900);
+  assert.equal(dec16.pricelabs.median_booked_cents, 54800);
+  assert.equal(dec16.pricelabs.rec_price_cents, 54500);
+  assert.equal(dec16.pricelabs.occupancy_pct, 35.2);
+  assert.equal(dec16.pricelabs.delta_vs_p50_cents, 2100);
+  assert.match(dec16.why, /PriceLabs 3BR comps/);
+  assert.equal(JSON.stringify(weekPlan).includes(secret), false);
+
+  const readiness = await (await client.get("/api/readiness", { PRICELABS_API_KEY: secret })).json();
+  assert.equal(readiness.pricelabs_key, true);
+  assert.equal(readiness.pricelabs_synced_nights, 7);
+  assert.equal(readiness.checklist.find((item) => item.id === "pricelabs").ready, true);
+
+  const dashboardHtml = await (await client.get("/", { PRICELABS_API_KEY: secret })).text();
+  assert.equal(dashboardHtml.includes(secret), false);
+  assert.match(dashboardHtml, /One-pager brief/);
+  assert.match(dashboardHtml, /183 nearby 3BR listings/);
+  assert.match(dashboardHtml, /\$379/);
+  assert.match(dashboardHtml, /\$548/);
+  assert.match(dashboardHtml, /35%/);
+});
+
+test("self-learning loop tracks hospitable sync transitions and calibrates pricing against pricelabs", async () => {
+  const hospKey = "hosp-learn-secret-111";
+  const plKey = "pl-learn-secret-222";
+  const env = { HOSPITABLE_API_KEY: hospKey, PRICELABS_API_KEY: plKey };
+  const client = await app();
+  const { neighborhood, listingPrices } = samplePriceLabsPayloads();
+
+  let hospPass = 0;
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    if (target.includes("/v1/neighborhood_data")) {
+      return new Response(JSON.stringify(neighborhood), { status: 200 });
+    }
+    if (target.includes("/v1/listing_prices")) {
+      return new Response(JSON.stringify(listingPrices), { status: 200 });
+    }
+    if (target.includes("public.api.hospitable.com")) {
+      hospPass += 1;
+      if (hospPass === 1) {
+        // Pull 1: Dec 16, 17, 19, 20 open; Dec 14, 15, 18 booked
+        return new Response(JSON.stringify({
+          data: {
+            days: [
+              { date: "2026-12-14", status: { available: false, reason: "BOOKED" } },
+              { date: "2026-12-15", status: { available: false, reason: "BOOKED" } },
+              { date: "2026-12-16", status: { available: true, reason: null } },
+              { date: "2026-12-17", status: { available: true, reason: null } },
+              { date: "2026-12-18", status: { available: false, reason: "BOOKED" } },
+              { date: "2026-12-19", status: { available: true, reason: null } },
+              { date: "2026-12-20", status: { available: true, reason: null } },
+            ],
+          },
+        }), { status: 200 });
+      }
+      // Pull 2: Dec 19 converts open -> booked (at $525 vs $634 P50 = -$109), Dec 17 converts open -> booked, Dec 16 & 20 stall open
+      return new Response(JSON.stringify({
+        data: {
+          days: [
+            { date: "2026-12-14", status: { available: false, reason: "BOOKED" } },
+            { date: "2026-12-15", status: { available: false, reason: "BOOKED" } },
+            { date: "2026-12-16", status: { available: true, reason: null } },
+            { date: "2026-12-17", status: { available: false, reason: "BOOKED" } },
+            { date: "2026-12-18", status: { available: false, reason: "BOOKED" } },
+            { date: "2026-12-19", status: { available: false, reason: "BOOKED" } },
+            { date: "2026-12-20", status: { available: true, reason: null } },
+          ],
+        },
+      }), { status: 200 });
+    }
+    throw new Error(`Unexpected URL: ${target}`);
+  };
+
+  // Sync PriceLabs first so Hospitable transitions capture P50 benchmarks
+  await client.post("/connectors/pricelabs/sync?format=json", {}, env, fetchImpl);
+  // First Hospitable sync establishes live calendar baseline
+  const sync1 = await (await client.post("/connectors/hospitable/sync?format=json", {}, env, fetchImpl)).json();
+  assert.equal(sync1.ok, true);
+  assert.equal(sync1.open, 4);
+  assert.equal(sync1.booked, 3);
+
+  // Second Hospitable sync captures 2 open->booked conversions (Dec 17 sold_out, Dec 19 undercutting) and 2 stalled opens (Dec 16, Dec 20)
+  const sync2 = await (await client.post("/connectors/hospitable/sync?format=json", {}, env, fetchImpl)).json();
+  assert.equal(sync2.ok, true);
+  assert.equal(sync2.learning.converted, 2);
+  assert.equal(sync2.learning.stalled, 2);
+
+  const learning = await (await client.get("/api/learning", env)).json();
+  assert.equal(learning.maturity, "active");
+  assert.equal(learning.counts.hospitable_syncs, 2);
+  assert.equal(learning.counts.conversions, 2);
+  assert.equal(learning.counts.stalled_open, 2);
+  assert.equal(learning.conversion_rate_pct, 50);
+  assert.equal(learning.by_signal.sold_out.booked, 1);
+  assert.equal(learning.by_signal.sold_out.hit_rate_pct, 100);
+  assert.equal(learning.by_signal.undercutting.booked, 1);
+  assert.equal(learning.by_signal.undercutting.still_open, 1);
+  assert.equal(learning.by_signal.undercutting.hit_rate_pct, 50);
+  assert.ok(learning.pricing_calibration.avg_booked_vs_p50_cents != null);
+  assert.ok(learning.comp_accuracy.length > 0);
+  assert.ok(learning.curation_insights.length > 0);
+
+  // Verify learned signal notes flow back into the weekly plan & one-pager summary
+  const summary = await (await client.get("/api/summary", env)).json();
+  assert.equal(summary.calendar_live, true);
+  assert.equal(summary.pricelabs.connected, true);
+  assert.equal(summary.learning.maturity, "active");
+  assert.equal(summary.top_moves.length, 2);
+  const dec16Move = summary.top_moves.find((item) => item.date === "2026-12-16");
+  assert.match(dec16Move.learned_note, /Learned \(undercutting\): 1\/2 converted \(50%\)/);
+
+  const onePagerHtml = await (await client.get("/", env)).text();
+  assert.equal(onePagerHtml.includes(hospKey), false);
+  assert.equal(onePagerHtml.includes(plKey), false);
+  assert.match(onePagerHtml, /50% conv/);
+  assert.match(onePagerHtml, /Self-learning brief/);
+  assert.match(onePagerHtml, /PriceLabs live comps/);
+  assert.match(onePagerHtml, /open → booked/);
+  assert.match(onePagerHtml, /Readiness/);
 });

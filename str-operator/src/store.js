@@ -1,7 +1,14 @@
 import { HOSPITABLE_SECRET, syncOwnerCalendar } from "./connectors/hospitable.js";
+import {
+  PRICELABS_SECRET,
+  buildPriceLabsSummary,
+  loadPriceLabsSnapshots,
+  syncPriceLabsComps,
+} from "./connectors/pricelabs.js";
+import { loadLearningState } from "./engine/learning.js";
 import { presentCompetitors } from "./engine/similarity.js";
 import { buildWeeklyPlan } from "./engine/plan.js";
-import { weekDates } from "./engine/dates.js";
+import { formatCents, weekDates } from "./engine/dates.js";
 import { secretPresent } from "./secrets.js";
 
 function flag(value) {
@@ -53,9 +60,69 @@ export async function loadWorkspace(store) {
   return { market, property: subjectFrom(property), nights, competitors: presented, fields, events };
 }
 
+export async function latestSyncExtras(store) {
+  const week = weekDates();
+  const hosp = await store.get(
+    "SELECT * FROM sync_events WHERE property_id = ? AND vendor = 'hospitable' ORDER BY created_at DESC LIMIT 1",
+    ["breckhaus-aframe"],
+  );
+  const pl = await store.get(
+    "SELECT * FROM sync_events WHERE property_id = ? AND vendor = 'pricelabs' ORDER BY created_at DESC LIMIT 1",
+    ["breckhaus-aframe"],
+  );
+  const plSnapshots = await loadPriceLabsSnapshots(store, {
+    propertyId: "breckhaus-aframe",
+    start: week[0],
+    end: week[week.length - 1],
+  });
+  return {
+    hospitable: hosp
+      ? {
+          ok: Boolean(hosp.ok),
+          live: Boolean(hosp.ok),
+          code: hosp.ok ? "ok" : "error",
+          start: hosp.week_start,
+          end: hosp.week_end,
+          written: hosp.written,
+          open: hosp.open_count,
+          booked: hosp.booked_count,
+          error: hosp.ok ? null : hosp.summary,
+          synced_at: hosp.created_at,
+        }
+      : null,
+    pricelabs: plSnapshots.length
+      ? {
+          ok: true,
+          live: true,
+          connected: true,
+          code: "ok",
+          start: pl?.week_start ?? plSnapshots[0].night,
+          end: pl?.week_end ?? plSnapshots[plSnapshots.length - 1].night,
+          written: plSnapshots.length,
+          listings_used: plSnapshots[0].listings_used,
+          synced_at: plSnapshots[0].synced_at,
+          error: null,
+        }
+      : (pl
+          ? {
+              ok: Boolean(pl.ok),
+              live: Boolean(pl.ok),
+              connected: Boolean(pl.ok),
+              code: pl.ok ? "ok" : "error",
+              start: pl.week_start,
+              end: pl.week_end,
+              written: pl.written,
+              synced_at: pl.created_at,
+              error: pl.ok ? null : pl.summary,
+            }
+          : null),
+  };
+}
+
 export async function weeklyPlan(store, env, options = {}) {
   const week = weekDates();
   let hospitable = null;
+  let pricelabsSync = null;
   if (options.allowLive === true) {
     hospitable = await syncOwnerCalendar({
       store,
@@ -63,18 +130,38 @@ export async function weeklyPlan(store, env, options = {}) {
       week,
       fetchImpl: options.fetchImpl,
     });
+    if (secretPresent(env, PRICELABS_SECRET)) {
+      const property = await store.get("SELECT bedrooms FROM properties WHERE id = ?", ["breckhaus-aframe"]);
+      pricelabsSync = await syncPriceLabsComps({
+        store,
+        env,
+        week,
+        bedrooms: property?.bedrooms ?? 3,
+        fetchImpl: options.fetchImpl,
+      });
+    }
   }
   const workspace = await loadWorkspace(store);
   const nights = workspace.nights.filter((night) => night.night >= week[0] && night.night <= week[6]);
+  const plSnapshots = await loadPriceLabsSnapshots(store, {
+    propertyId: workspace.property.id,
+    start: week[0],
+    end: week[6],
+  });
+  const priceLabs = buildPriceLabsSummary(plSnapshots, nights);
+  const learning = await loadLearningState(store, { workspace, priceLabs });
   const plan = await buildWeeklyPlan({
     week,
     nights,
     competitors: workspace.competitors,
     events: workspace.events,
+    priceLabs,
+    learning,
     env,
     fetchImpl: options.fetchImpl,
     allowLive: options.allowLive === true,
   });
+  plan.learning = learning;
   plan.hospitable = hospitable
     ? {
         ok: Boolean(hospitable.ok),
@@ -87,9 +174,12 @@ export async function weeklyPlan(store, env, options = {}) {
         booked: hospitable.booked ?? null,
         error: hospitable.ok ? null : (hospitable.error ?? null),
         source: hospitable.ok ? "hospitable-calendar" : null,
+        transitions: hospitable.learning?.transitions ?? [],
       }
     : { ok: false, live: false, code: "not_requested", error: null, written: 0 };
-  if (hospitable?.ok) {
+  const hasLiveCalendar = Boolean(hospitable?.ok)
+    || (nights.length > 0 && nights.every((night) => night.source === "hospitable-calendar"));
+  if (hasLiveCalendar) {
     plan.pace.label = `${plan.pace.booked} booked and ${plan.pace.open} open from the Hospitable calendar pull.`;
   }
   const id = `${workspace.property.id}:${plan.week_start}`;
@@ -103,7 +193,7 @@ export async function weeklyPlan(store, env, options = {}) {
        plan_json = excluded.plan_json`,
     [id, workspace.property.id, plan.week_start, new Date().toISOString(), plan.provider, plan.mode, JSON.stringify(plan)],
   );
-  return { ...workspace, plan, hospitable };
+  return { ...workspace, plan, hospitable, pricelabs: pricelabsSync ?? priceLabs, learning };
 }
 
 export async function saveCompetitorOverride(store, id, override) {
@@ -508,15 +598,26 @@ export async function propertyProfileGaps(store, propertyId = "breckhaus-aframe"
 }
 
 export async function buildReadiness(store, env = {}) {
+  const week = weekDates();
   const curation = await curationSummary(store);
   const review = await setupReviewSummary(store);
   const profile = await propertyProfileGaps(store);
   const hospitableKey = secretPresent(env, HOSPITABLE_SECRET);
+  const priceLabsKey = secretPresent(env, PRICELABS_SECRET);
   const nights = await store.all(
     "SELECT night, status, asking_cents, source FROM nights WHERE property_id = ? ORDER BY night",
     ["breckhaus-aframe"],
   );
+  const plSnapshots = await loadPriceLabsSnapshots(store, {
+    propertyId: "breckhaus-aframe",
+    start: week[0],
+    end: week[6],
+  });
+  const priceLabs = buildPriceLabsSummary(plSnapshots, nights);
+  const learning = await loadLearningState(store, { priceLabs });
   const openMissingAsk = nights.filter((night) => night.status === "open" && night.asking_cents == null);
+  const plSynced = plSnapshots.length > 0;
+  const learningActive = learning.counts.hospitable_syncs > 0 || learning.counts.total_events > 0;
   const checklist = [
     {
       id: "competitors",
@@ -555,6 +656,24 @@ export async function buildReadiness(store, env = {}) {
         : "Calendar stays on sample nights until the key is stored",
     },
     {
+      id: "pricelabs",
+      label: "PriceLabs read-only comps synced",
+      ready: priceLabsKey && plSynced,
+      detail: plSynced
+        ? `${plSnapshots.length} nights synced (${priceLabs.listings_used ?? "?"} nearby 3BR comps)`
+        : (priceLabsKey
+            ? "PRICELABS_API_KEY is stored — click Sync PriceLabs to pull live percentiles"
+            : "Store PRICELABS_API_KEY to pull nearby 3BR percentiles and occupancy"),
+    },
+    {
+      id: "learning",
+      label: "Self-learning loop capturing outcomes",
+      ready: learningActive,
+      detail: learningActive
+        ? `${learning.counts.conversions} booked, ${learning.counts.stalled_open} still open, ${learning.counts.owner_actions} owner action${learning.counts.owner_actions === 1 ? "" : "s"} across ${learning.counts.hospitable_syncs} sync${learning.counts.hospitable_syncs === 1 ? "" : "s"}`
+        : "Sync Hospitable or log an owner move to start tracking booking conversions",
+    },
+    {
       id: "asking_rates",
       label: "Open nights have an asking rate",
       ready: openMissingAsk.length === 0,
@@ -565,12 +684,58 @@ export async function buildReadiness(store, env = {}) {
   ];
   return {
     ready: checklist.every((item) => item.ready),
+    ready_count: checklist.filter((item) => item.ready).length,
+    total_count: checklist.length,
     checklist,
     curation,
     review,
     profile,
     hospitable_key: hospitableKey,
+    pricelabs_key: priceLabsKey,
+    pricelabs_synced_nights: plSnapshots.length,
+    learning_maturity: learning.maturity,
     open_nights_missing_ask: openMissingAsk.map((night) => night.night),
+  };
+}
+
+export function buildOnePagerMetrics({ workspace, plan, readiness }) {
+  const openNights = workspace.nights.filter((night) => night.status === "open");
+  const openAsks = openNights.map((night) => night.asking_cents).filter((value) => value != null);
+  const avgOpenAskCents = openAsks.length
+    ? Math.round(openAsks.reduce((sum, value) => sum + value, 0) / openAsks.length)
+    : null;
+  const pl = plan.price_labs;
+  const learning = plan.learning;
+  return {
+    week_start: plan.week_start,
+    week_end: plan.week_end,
+    calendar_live: workspace.nights.length > 0 && workspace.nights.every((night) => night.source === "hospitable-calendar"),
+    pace: {
+      booked: plan.pace.booked,
+      open: plan.pace.open,
+      nights: plan.pace.nights,
+      open_dates: openNights.map((night) => night.night),
+      label: plan.pace.label,
+    },
+    avg_open_ask_cents: avgOpenAskCents,
+    avg_open_ask_label: avgOpenAskCents == null ? null : formatCents(avgOpenAskCents),
+    pricelabs: pl,
+    learning,
+    top_moves: plan.items.map((item) => ({
+      rank: item.rank,
+      date: item.date,
+      date_label: item.date_label,
+      signal: item.signal,
+      asking_cents: item.asking_cents,
+      asking_label: item.asking_label,
+      what: item.what,
+      why: item.why,
+      move: item.move,
+      learned_note: item.learned_note,
+      pricelabs: item.pricelabs,
+      comps: item.comps,
+    })),
+    readiness,
   };
 }
 

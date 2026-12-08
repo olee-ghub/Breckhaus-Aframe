@@ -41,6 +41,15 @@ export function formatCents(cents) {
   return `$${dollars}.${String(remainder).padStart(2, "0")}`;
 }
 
+export function formatDollarsCompact(cents) {
+  if (cents == null) return null;
+  const sign = cents < 0 ? "-" : "";
+  const abs = Math.abs(cents);
+  const dollars = Math.trunc(abs / 100);
+  const remainder = abs % 100;
+  return remainder === 0 ? `${sign}$${dollars}` : `${sign}$${dollars}.${String(remainder).padStart(2, "0")}`;
+}
+
 export function dollarsToCents(input) {
   if (input == null || String(input).trim() === "") return { cents: null };
   const text = String(input).trim().replace(/^\$/, "");

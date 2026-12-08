@@ -5,6 +5,10 @@ HOSPITABLE_API_KEY=
 # Optional override. Defaults to the Breckhaus property UUID already used on the site.
 # HOSPITABLE_PROPERTY_UUID=
 PRICELABS_API_KEY=
+# Optional PriceLabs overrides. Defaults to Breckhaus listing 1419246 / smartbnb / 3BR category.
+# PRICELABS_LISTING_ID=1419246
+# PRICELABS_PMS=smartbnb
+# PRICELABS_BEDROOM_CATEGORY=3
 # Optional / not on the secure form (jobs stub without these):
 # TOUCHSTAY_API_KEY=      # empty connector; guidebook not pulled
 # GROKBOT_API_KEY=        # xAI API for live normalize only; Cursor Grokbot ≠ this

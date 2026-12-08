@@ -1,5 +1,7 @@
 import { readSecret } from "../secrets.js";
 import { SAMPLE_WEEK_START, addDays, weekDates } from "../engine/dates.js";
+import { recordHospitableSyncOutcomes } from "../engine/learning.js";
+import { presentCompetitors } from "../engine/similarity.js";
 
 // Same Breckhaus property UUID the site worker uses for /api/availability.
 export const HOSPITABLE_PROPERTY_UUID = "01932fb5-2252-45bd-af66-6bf5baa6fb1c";
@@ -207,14 +209,56 @@ export async function syncOwnerCalendar({
     };
   }
 
+  const previousNights = await store.all(
+    "SELECT property_id, night, status, asking_cents, source FROM nights WHERE property_id = ? AND night >= ? AND night <= ? ORDER BY night",
+    ["breckhaus-aframe", start, end],
+  );
+  const plRows = await store.all(
+    "SELECT night, p50_cents, rec_price_cents FROM pricelabs_snapshots WHERE property_id = ? AND night >= ? AND night <= ?",
+    ["breckhaus-aframe", start, end],
+  );
+  const priceLabsByNight = Object.fromEntries(plRows.map((row) => [row.night, row]));
+  const propertyRow = await store.get("SELECT * FROM properties WHERE id = ?", ["breckhaus-aframe"]);
+  let presentedCompetitors = [];
+  if (propertyRow) {
+    const compRows = await store.all(
+      "SELECT * FROM competitors WHERE property_id = ? ORDER BY name",
+      [propertyRow.id],
+    );
+    const competitors = [];
+    for (const row of compRows) {
+      const signals = await store.all(
+        "SELECT * FROM comp_nights WHERE competitor_id = ? ORDER BY night",
+        [row.id],
+      );
+      competitors.push({
+        ...row,
+        amenities: JSON.parse(row.amenities_json),
+        nights: signals,
+      });
+    }
+    const subject = { ...propertyRow, amenities: JSON.parse(propertyRow.amenities_json) };
+    presentedCompetitors = presentCompetitors(subject, competitors);
+  }
+
   const written = await applyOwnerNights(store, pulled.nights);
+  const learning = await recordHospitableSyncOutcomes({
+    store,
+    propertyId: "breckhaus-aframe",
+    week,
+    previousNights,
+    nextNights: pulled.nights,
+    competitors: presentedCompetitors,
+    priceLabsByNight,
+  });
+
   await store.run(
     `UPDATE connector_slots
      SET status = ?, instructions = ?
      WHERE vendor = 'hospitable'`,
     [
       "connected",
-      "Read-only Hospitable calendar connector. Uses your HOSPITABLE_API_KEY. Pulls open and booked nights only. No guest messages, no rate writes, no calendar writes.",
+      "Read-only Hospitable calendar connector. Uses your HOSPITABLE_API_KEY. Pulls open and booked nights only and feeds the self-learning loop. No guest messages, no rate writes, no calendar writes.",
     ],
   );
 
@@ -225,5 +269,6 @@ export async function syncOwnerCalendar({
     status: "connected",
     open: pulled.nights.filter((night) => night.status === "open").length,
     booked: pulled.nights.filter((night) => night.status === "booked").length,
+    learning,
   };
 }

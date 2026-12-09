@@ -937,3 +937,53 @@ test("self-learning loop tracks hospitable sync transitions and calibrates prici
   assert.match(onePagerHtml, /open → booked/);
   assert.match(onePagerHtml, /Readiness/);
 });
+
+test("compliant guest vetting template has zero pushback flags and linter flags risky drafts without storing PII", async () => {
+  const client = await app();
+  const guide = await (await client.get("/api/vetting")).json();
+  assert.equal(guide.send_allowed, false);
+  assert.equal(guide.stores_guest_pii, false);
+  assert.equal(guide.standard_questions.length, 4);
+  assert.equal(guide.template_check.compliant, true);
+  assert.deepEqual(guide.template_check.flags, []);
+  assert.match(guide.template, /purpose of your trip/i);
+  assert.match(guide.template, /headcount/i);
+  assert.match(guide.template, /house rules/i);
+
+  // Flag LinkedIn, ID, off-platform direct booking, deposit, rental agreement, and profiling
+  const riskyRes = await client.post("/api/vetting/check", {
+    text: "Since you have zero reviews, send me your LinkedIn and government ID, sign a rental agreement, pay a security deposit, or book direct at breckhausaframe.com.",
+  });
+  assert.equal(riskyRes.status, 200);
+  const risky = await riskyRes.json();
+  assert.equal(risky.compliant, false);
+  assert.equal(risky.risk_level, "high");
+  assert.equal(risky.stores_guest_pii, false);
+  const codes = risky.flags.map((flag) => flag.code);
+  assert.ok(codes.includes("personal_data_solicitation"));
+  assert.ok(codes.includes("off_platform_steering"));
+  assert.ok(codes.includes("off_platform_deposit"));
+  assert.ok(codes.includes("rental_agreement_risk"));
+  assert.ok(codes.includes("protected_characteristic_risk"));
+
+  // Safe booking-tied message passes with 0 flags
+  const cleanRes = await client.post("/api/vetting/check", {
+    text: "Thanks for your inquiry! Could you share the purpose of your trip, total overnight headcount, whether any visitors will stop by, and confirm everyone agrees to our house rules?",
+  });
+  const clean = await cleanRes.json();
+  assert.equal(clean.compliant, true);
+  assert.deepEqual(clean.flags, []);
+
+  // HTML page + stateless check form work and do not write PII to any DB table
+  const pageHtml = await (await client.get("/vetting")).text();
+  assert.match(pageHtml, /Compliant guest vetting/);
+  assert.match(pageHtml, /Never ask on Airbnb/);
+  const checkedPage = await (await client.post("/vetting/check", {
+    text: "Please share your LinkedIn profile and driver's license.",
+  })).text();
+  assert.match(checkedPage, /Personal data or background-check solicitation/);
+  const fbCount = await client.store.get("SELECT COUNT(*) AS n FROM feedback_log");
+  assert.equal(fbCount.n, 0);
+  const learnCount = await client.store.get("SELECT COUNT(*) AS n FROM learning_events");
+  assert.equal(learnCount.n, 0);
+});

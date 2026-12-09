@@ -4,6 +4,7 @@ import { connectorStatus } from "./connectors/slots.js";
 import { weekDates } from "./engine/dates.js";
 import { feedbackStatus, parseFeedbackInput, recordFeedback } from "./engine/feedback.js";
 import { loadLearningState } from "./engine/learning.js";
+import { guestVettingGuide, lintGuestVettingText } from "./engine/vetting.js";
 import {
   parseCompetitor,
   parseCompetitorImport,
@@ -38,7 +39,7 @@ import {
   upsertCompetitorNight,
   weeklyPlan,
 } from "./store.js";
-import { competitorsPage, connectorsPage, dashboardPage, setupPage, weekPage } from "./views/page.js";
+import { competitorsPage, connectorsPage, dashboardPage, setupPage, vettingPage, weekPage } from "./views/page.js";
 
 function todayDenver() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(new Date());
@@ -390,6 +391,22 @@ export async function handle(request, ctx) {
       const extras = await latestSyncExtras(ctx.store);
       const learning = await loadLearningState(ctx.store);
       return html(connectorsPage({ status: statusOf(env, { ...extras, learning }), notice }));
+    }
+    if (request.method === "GET" && url.pathname === "/api/vetting") {
+      return json(guestVettingGuide());
+    }
+    if (request.method === "GET" && url.pathname === "/vetting") {
+      return html(vettingPage({ guide: guestVettingGuide(), check: null, draftText: "", notice }));
+    }
+    if (request.method === "POST" && (url.pathname === "/api/vetting/check" || url.pathname === "/vetting/check")) {
+      const form = await readForm(request);
+      const text = String(form.get("text") ?? "").slice(0, 4000);
+      // Stateless lint: never persists guest text or PII to the database.
+      const check = lintGuestVettingText(text);
+      if (url.pathname === "/api/vetting/check") {
+        return json({ ...check, stores_guest_pii: false, send_allowed: false });
+      }
+      return html(vettingPage({ guide: guestVettingGuide(), check, draftText: text, notice }));
     }
     if (request.method === "GET" && url.pathname === "/api/connectors/hospitable") {
       const extras = await latestSyncExtras(ctx.store);

@@ -5,6 +5,7 @@ const NAV = [
   ["/", "Dashboard"],
   ["/week", "Weekly plan"],
   ["/competitors", "Competitors"],
+  ["/vetting", "Guest vetting"],
   ["/setup", "Market setup"],
   ["/connectors", "Connectors"],
 ];
@@ -393,6 +394,8 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
         <strong>Closest matches:</strong>
         <span class="pills">${closestPills || '<span class="muted">None flagged.</span>'}</span>
         <a href="/competitors">Curate →</a>
+        <span class="muted">·</span>
+        <a href="/vetting">Compliant guest vetting &amp; risk checker →</a>
       </div>
     </section>`;
   return layout({ title: "Dashboard · STR Operator", path: "/", notice, body, banner: bannerText });
@@ -663,6 +666,70 @@ export function setupPage({ workspace, review, notice }) {
   </section>`;
   const body = `<h1>Market setup</h1><p class="lede">Summit County is the hardcoded market. Every field keeps its source, the date it was checked, and a confidence label. Spot-check rules, taxes, and events before treating the market as live.</p><p>${escapeHtml(reviewLine)}</p>${bulk}${profile}${fields}<section class="panel"><h2>Events</h2>${events || "<p>No events parsed.</p>"}</section>`;
   return layout({ title: "Market setup · STR Operator", path: "/setup", notice, body });
+}
+
+export function vettingPage({ guide, check, draftText = "", notice }) {
+  const declineRows = guide.allowed_decline_reasons.map((item) => (
+    `<li><strong>${escapeHtml(item.label)}</strong> — ${escapeHtml(item.detail)}</li>`
+  )).join("");
+  const neverList = guide.never_ask_on_airbnb.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+  const lawyerList = guide.lawyer_confirm_items.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+  let checkHtml = "";
+  if (check) {
+    const badgeClass = check.compliant ? "tag-ready" : "tag-todo";
+    const badgeText = check.compliant ? "No pushback flags" : `${check.risk_level.toUpperCase()} risk (${check.flags.length} flag${check.flags.length === 1 ? "" : "s"})`;
+    const flagItems = check.flags.map((flag) => (
+      `<li><span class="tag ${flag.severity === "high" ? "tag-todo" : "tag-neutral"}">${escapeHtml(flag.severity.toUpperCase())}</span> <strong>${escapeHtml(flag.title)}</strong> (matched <code>${escapeHtml(flag.matched)}</code>) — ${escapeHtml(flag.detail)}</li>`
+    )).join("");
+    checkHtml = `<div class="cal-line">
+      <p><span class="tag ${badgeClass}">${escapeHtml(badgeText)}</span> ${escapeHtml(check.message)}</p>
+      ${flagItems ? `<ul class="tight-list">${flagItems}</ul>` : ""}
+    </div>`;
+  }
+  const body = `
+    <h1>Compliant guest vetting</h1>
+    <p class="lede">${escapeHtml(guide.principle)} Copy-paste only — this tool never sends messages and never stores guest PII.</p>
+    <div class="two-col">
+      <section class="panel">
+        <div class="section-head">
+          <h2>Standard Airbnb screening message</h2>
+          <span class="tag tag-ready">0 policy flags</span>
+        </div>
+        <p class="muted">Ask every guest these exact four booking-tied questions inside the Airbnb thread before accepting.</p>
+        <pre>${escapeHtml(guide.template)}</pre>
+        <p class="draft-note">Draft only. You copy and send in Airbnb. Keep the platform message thread as your record.</p>
+      </section>
+      <section class="panel">
+        <h2>Airbnb pushback checker</h2>
+        <p class="muted">Paste any custom message draft or decline note below to flag Airbnb policy, off-platform, or discrimination-report risks before you use it. Nothing is saved.</p>
+        ${checkHtml}
+        <form method="post" action="/vetting/check">
+          <label>Draft message or decline reason
+            <textarea name="text" rows="5" placeholder="Paste your draft reply or decline rationale here...">${escapeHtml(draftText)}</textarea>
+          </label>
+          <button type="submit">Check for Airbnb pushback</button>
+        </form>
+      </section>
+    </div>
+    <div class="two-col">
+      <section class="panel">
+        <h2>Allowed booking-tied decline reasons</h2>
+        <ul class="tight-list">${declineRows}</ul>
+        <h3>Channel rules</h3>
+        <ul class="tight-list">
+          <li><strong>Airbnb:</strong> ${escapeHtml(guide.channel_notes.airbnb)}</li>
+          <li><strong>Vrbo:</strong> ${escapeHtml(guide.channel_notes.vrbo)}</li>
+          <li><strong>Direct booking:</strong> ${escapeHtml(guide.channel_notes.direct_booking)}</li>
+        </ul>
+      </section>
+      <section class="panel">
+        <h2>Never ask on Airbnb (from Nov 20, 2026)</h2>
+        <ul class="tight-list">${neverList}</ul>
+        <h3>Open items for a lawyer to confirm</h3>
+        <ol class="tight-list">${lawyerList}</ol>
+      </section>
+    </div>`;
+  return layout({ title: "Guest vetting · STR Operator", path: "/vetting", notice, body });
 }
 
 export function connectorsPage({ status, notice }) {

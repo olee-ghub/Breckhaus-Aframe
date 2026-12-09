@@ -17,8 +17,18 @@ export function weekday(iso) {
   return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
 }
 
-export function weekDates(start = SAMPLE_WEEK_START) {
-  return Array.from({ length: 7 }, (_, index) => addDays(start, index));
+export function weekDates(start = SAMPLE_WEEK_START, days = 7) {
+  const count = Math.max(1, Math.min(90, Number.isInteger(days) ? days : 7));
+  return Array.from({ length: count }, (_, index) => addDays(start, index));
+}
+
+export function rollingDates({ start = null, days = 7, fallbackStart = SAMPLE_WEEK_START } = {}) {
+  const validStart = typeof start === "string" && /^\d{4}-\d{2}-\d{2}$/.test(start)
+    ? start
+    : fallbackStart;
+  const parsedDays = Number(days);
+  const count = Number.isInteger(parsedDays) && parsedDays >= 1 && parsedDays <= 90 ? parsedDays : 7;
+  return Array.from({ length: count }, (_, index) => addDays(validStart, index));
 }
 
 export function formatDate(iso) {

@@ -6,10 +6,14 @@ import { fileURLToPath } from "node:url";
 import { handle } from "../src/app.js";
 import { applySchema, openSqlite } from "../src/db.js";
 import { discoverMarket, parseDocument } from "../src/engine/discover.js";
-import { feedbackStatus, recordFeedback } from "../src/engine/feedback.js";
-import { buildWeeklyPlan } from "../src/engine/plan.js";
+import { feedbackStatus } from "../src/engine/feedback.js";
+import { buildDeterministicPlan, buildWeeklyPlan } from "../src/engine/plan.js";
+import { isValidActionDraft } from "../src/engine/actions.js";
+import { calibratedTargetCents, computeLearningPriors, computeLearningSummary } from "../src/engine/learning.js";
+import { rollingDates } from "../src/engine/dates.js";
 import { presentCompetitors, scoreParts } from "../src/engine/similarity.js";
 import { ingestPublicSnapshot } from "../src/engine/snapshots.js";
+import { readdirSync } from "node:fs";
 import { samples as bundledSamples } from "../src/generated/samples.js";
 import { loadSamplesFromDisk } from "../src/load-samples.js";
 import { DISCOVERY_PROMPT, NORMALIZE_PROMPT, REASONING_PROMPT, callProvider } from "../src/models/providers.js";
@@ -986,4 +990,160 @@ test("compliant guest vetting template has zero pushback flags and linter flags 
   assert.equal(fbCount.n, 0);
   const learnCount = await client.store.get("SELECT COUNT(*) AS n FROM learning_events");
   assert.equal(learnCount.n, 0);
+});
+
+test("all modules under src/engine stay strictly pure (no DB, SQL, connectors, or node:* imports)", () => {
+  const engineDir = join(root, "src/engine");
+  const files = readdirSync(engineDir).filter((file) => file.endsWith(".js"));
+  assert.ok(files.length >= 10);
+  for (const file of files) {
+    const source = readFileSync(join(engineDir, file), "utf8");
+    assert.equal(/from\s+["']node:/.test(source), false, `${file} must not import node:*`);
+    assert.equal(/from\s+["']\.\.\/(db|store|repo|connectors)\b/.test(source), false, `${file} must not import db/store/repo/connectors`);
+    assert.equal(/\b(SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b/.test(source), false, `${file} must not embed SQL`);
+    assert.equal(/\bstore\.(run|all|get)\(/.test(source), false, `${file} must not call store methods`);
+  }
+});
+
+test("shared Action Draft contract, /api/actions, decisions, and rolling date windows", async () => {
+  const client = await app();
+  const res = await client.get("/api/actions");
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.property_id, "breckhaus-aframe");
+  assert.ok(body.actions.length >= 3);
+  for (const draft of body.actions) {
+    assert.equal(isValidActionDraft(draft), true);
+    assert.equal(draft.status, "pending");
+    assert.equal(draft.decided_by, null);
+    assert.equal(draft.guardrails.auto_execute, false);
+    assert.equal(draft.guardrails.send_allowed, false);
+    assert.equal(draft.guardrails.price_changes_allowed, false);
+  }
+
+  const target = body.actions[0];
+  const decideRes = await client.post(`/api/actions/${encodeURIComponent(target.id)}/decide`, {
+    status: "approved",
+    decided_by: "kristine",
+    note: "Approved trimming ask in PriceLabs.",
+  });
+  assert.equal(decideRes.status, 200);
+  const decided = await decideRes.json();
+  assert.equal(decided.ok, true);
+  assert.equal(isValidActionDraft(decided.action_draft), true);
+  assert.equal(decided.action_draft.id, target.id);
+  assert.equal(decided.action_draft.status, "approved");
+  assert.equal(decided.action_draft.decided_by, "kristine");
+  assert.equal(decided.learning.counts.decided_drafts, 1);
+  assert.equal(decided.learning.counts.approved_drafts, 1);
+
+  // Subsequent GET /api/actions hydrates the persisted decision onto the draft.
+  const after = await (await client.get("/api/actions")).json();
+  const hydrated = after.actions.find((draft) => draft.id === target.id);
+  assert.equal(hydrated.status, "approved");
+  assert.equal(hydrated.decided_by, "kristine");
+
+  // Rolling date ranges work without relying on the December sample week.
+  const rolled = rollingDates({ start: "2027-01-10", days: 5 });
+  assert.deepEqual(rolled, ["2027-01-10", "2027-01-11", "2027-01-12", "2027-01-13", "2027-01-14"]);
+  const customWeek = await (await client.get("/api/week?start=2027-01-10&days=5")).json();
+  assert.equal(customWeek.week_start, "2027-01-10");
+  assert.equal(customWeek.week_end, "2027-01-14");
+});
+
+test("self-recursive priors adjust ranking, calibrate pricing targets, and link Hospitable outcomes to decided drafts", async () => {
+  // 1) Pure recursion unit test: repeatedly dismissed undercutting vs. approved/stalling sold_out
+  const learning = computeLearningSummary({
+    learningEvents: [
+      { id: "e1", night: "2026-12-10", event_type: "action_decision", status: "dismissed", decided_by: "oliver", signal: "undercutting", asking_cents: 41000, pricelabs_p50_cents: 40000, outcome: "booked" },
+      { id: "e2", night: "2026-12-11", event_type: "action_decision", status: "dismissed", decided_by: "oliver", signal: "undercutting", asking_cents: 42000, pricelabs_p50_cents: 40000, outcome: "booked" },
+      { id: "e3", night: "2026-12-12", event_type: "action_decision", status: "approved", decided_by: "kristine", signal: "sold_out", asking_cents: 45000, pricelabs_p50_cents: 42000, outcome: "still_open" },
+      { id: "e4", night: "2026-12-13", event_type: "action_decision", status: "approved", decided_by: "oliver", signal: "sold_out", asking_cents: 46000, pricelabs_p50_cents: 42000, outcome: "still_open" },
+      { id: "e5", night: "2026-12-14", event_type: "booking_conversion", status: "approved", decided_by: "oliver", signal: "sold_out", asking_cents: 40500, pricelabs_p50_cents: 40000, outcome: "booked" },
+    ],
+  });
+  const priors = computeLearningPriors(learning);
+  assert.ok(priors.signal_priors.undercutting.rank_boost < 0, "Repeatedly dismissed + high-hit undercutting should dampen");
+  assert.ok(priors.signal_priors.sold_out.rank_boost > 0, "Approved stalling sold_out should boost");
+  assert.ok(priors.signal_priors.undercutting.rank_boost >= -0.6 && priors.signal_priors.sold_out.rank_boost <= 1.0);
+
+  const plNight = { p25_cents: 35000, p50_cents: 40000, p75_cents: 50000, p90_cents: 60000 };
+  const target = calibratedTargetCents(plNight, priors);
+  assert.ok(target != null && target >= plNight.p25_cents && target <= plNight.p90_cents);
+
+  const plan = buildDeterministicPlan({
+    propertyId: "breckhaus-aframe",
+    week: ["2027-02-01", "2027-02-02"],
+    nights: [
+      { night: "2027-02-01", status: "open", asking_cents: 45000, source: "owner" },
+      { night: "2027-02-02", status: "open", asking_cents: 45000, source: "owner" },
+    ],
+    competitors: [
+      {
+        id: "comp-1",
+        name: "Closest A-Frame",
+        included: 1,
+        closest: true,
+        similarity: 0.92,
+        nights: [
+          { night: "2027-02-01", availability: "open", rate_cents: 40000, source: "owner" },
+          { night: "2027-02-02", availability: "sold_out", rate_cents: null, source: "owner" },
+        ],
+      },
+    ],
+    events: [],
+    priceLabs: {
+      connected: true,
+      live: true,
+      by_night: {
+        "2027-02-01": { night: "2027-02-01", ...plNight },
+        "2027-02-02": { night: "2027-02-02", ...plNight },
+      },
+      message: "PriceLabs live",
+    },
+    learning,
+  });
+
+  // sold_out (2 + 1.0 = 3.0) outranks dampened undercutting (3 - 0.6 = 2.4)!
+  assert.equal(plan.items[0].date, "2027-02-02");
+  assert.equal(plan.items[0].signal, "sold_out");
+  assert.ok(plan.items[0].effective_score > plan.items[1].effective_score);
+  assert.equal(plan.items[1].calibrated_target_cents, target);
+  assert.match(plan.items[1].move, /learned clearing target/i);
+
+  // 2) End-to-end DB recursion: approving a draft links subsequent Hospitable conversion back to that draft.
+  const client = await app();
+  const env = { HOSPITABLE_API_KEY: "hosp-rec-key-777" };
+  const actionsRes = await (await client.get("/api/actions", env)).json();
+  const dec16Draft = actionsRes.actions.find((draft) => draft.target_date === "2026-12-16");
+  assert.ok(dec16Draft);
+  await client.post(`/api/actions/${encodeURIComponent(dec16Draft.id)}/decide`, {
+    status: "approved",
+    decided_by: "oliver",
+    asking_cents: "39000",
+    note: "Applied P50 trim.",
+  }, env);
+
+  const hospFetch = async () => new Response(JSON.stringify({
+    data: {
+      days: [
+        { date: "2026-12-14", status: { available: false, reason: "BOOKED" } },
+        { date: "2026-12-15", status: { available: false, reason: "BOOKED" } },
+        { date: "2026-12-16", status: { available: false, reason: "BOOKED" } },
+        { date: "2026-12-17", status: { available: true, reason: null } },
+        { date: "2026-12-18", status: { available: false, reason: "BOOKED" } },
+        { date: "2026-12-19", status: { available: true, reason: null } },
+        { date: "2026-12-20", status: { available: true, reason: null } },
+      ],
+    },
+  }), { status: 200 });
+
+  const sync = await (await client.post("/connectors/hospitable/sync?format=json", {}, env, hospFetch)).json();
+  assert.equal(sync.ok, true);
+  assert.equal(sync.learning.converted, 1);
+  assert.equal(sync.learning.transitions[0].linked_action_draft_id, dec16Draft.id);
+
+  const updatedLearning = await (await client.get("/api/learning", env)).json();
+  assert.equal(updatedLearning.by_signal.undercutting.approved_booked, 1);
+  assert.ok(updatedLearning.priors.signal_priors.undercutting.rank_boost > 0);
 });

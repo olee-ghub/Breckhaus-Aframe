@@ -1,9 +1,8 @@
 import { syncOwnerCalendar } from "./connectors/hospitable.js";
-import { buildPriceLabsSummary, loadPriceLabsSnapshots, syncPriceLabsComps } from "./connectors/pricelabs.js";
+import { syncPriceLabsComps } from "./connectors/pricelabs.js";
 import { connectorStatus } from "./connectors/slots.js";
-import { weekDates } from "./engine/dates.js";
-import { feedbackStatus, parseFeedbackInput, recordFeedback } from "./engine/feedback.js";
-import { loadLearningState } from "./engine/learning.js";
+import { feedbackStatus, parseFeedbackInput } from "./engine/feedback.js";
+import { buildPriceLabsSummary } from "./engine/pricelabs.js";
 import { guestVettingGuide, lintGuestVettingText } from "./engine/vetting.js";
 import {
   parseCompetitor,
@@ -15,8 +14,14 @@ import {
   parseSetupConfirm,
 } from "./forms.js";
 import { logError, logInfo } from "./log.js";
+import {
+  loadLearningState,
+  loadPriceLabsSnapshots,
+  recordFeedback,
+} from "./repo.js";
 import { secretStatus } from "./secrets.js";
 import {
+  DEFAULT_PROPERTY_ID,
   buildOnePagerMetrics,
   buildReadiness,
   clearSampleCompetitors,
@@ -31,6 +36,7 @@ import {
   latestSyncExtras,
   loadWorkspace,
   removeCompetitor,
+  resolveWindow,
   saveCompetitorOverride,
   setupReviewSummary,
   updateCompetitor,
@@ -95,31 +101,90 @@ function statusOf(env, extras = {}) {
   };
 }
 
+function windowFromUrl(url) {
+  const start = url.searchParams.get("start") || undefined;
+  const daysRaw = url.searchParams.get("days");
+  const days = daysRaw != null && daysRaw !== "" ? Number(daysRaw) : undefined;
+  const propertyId = url.searchParams.get("property_id") || DEFAULT_PROPERTY_ID;
+  const week = resolveWindow({ start, days });
+  return { propertyId, week, start: week[0], end: week[week.length - 1] };
+}
+
 export async function handle(request, ctx) {
   const url = new URL(request.url);
   const env = ctx.env ?? {};
   const notice = url.searchParams.get("error");
+  const scope = windowFromUrl(url);
   try {
     logInfo(env, "request", { method: request.method, path: url.pathname });
     if (request.method === "GET" && url.pathname === "/health") {
       return json({ ok: true, app: "str-operator" });
     }
     if (request.method === "GET" && url.pathname === "/api/status") {
-      const extras = await latestSyncExtras(ctx.store);
-      const learning = await loadLearningState(ctx.store);
+      const extras = await latestSyncExtras(ctx.store, scope);
+      const learning = await loadLearningState(ctx.store, { propertyId: scope.propertyId });
       return json(statusOf(env, { ...extras, learning }));
     }
     if (request.method === "GET" && url.pathname === "/api/readiness") {
-      return json(await buildReadiness(ctx.store, env));
+      return json(await buildReadiness(ctx.store, env, scope));
     }
     if (request.method === "GET" && url.pathname === "/api/learning") {
-      const week = weekDates();
-      const workspace = await loadWorkspace(ctx.store);
-      const nights = workspace.nights.filter((night) => night.night >= week[0] && night.night <= week[6]);
-      const snapshots = await loadPriceLabsSnapshots(ctx.store, { start: week[0], end: week[6] });
+      const workspace = await loadWorkspace(ctx.store, { propertyId: scope.propertyId });
+      const nights = workspace.nights.filter((night) => night.night >= scope.start && night.night <= scope.end);
+      const snapshots = await loadPriceLabsSnapshots(ctx.store, scope);
       const priceLabs = buildPriceLabsSummary(snapshots, nights);
-      const learning = await loadLearningState(ctx.store, { workspace, priceLabs });
+      const learning = await loadLearningState(ctx.store, {
+        propertyId: scope.propertyId,
+        workspace,
+        priceLabs,
+      });
       return json(learning);
+    }
+    if (request.method === "GET" && url.pathname === "/api/actions") {
+      const workspace = await weeklyPlan(ctx.store, env, {
+        allowLive: false,
+        fetchImpl: ctx.fetchImpl,
+        propertyId: scope.propertyId,
+        week: scope.week,
+      });
+      return json({
+        property_id: workspace.plan.property_id,
+        week_start: workspace.plan.week_start,
+        week_end: workspace.plan.week_end,
+        priors: workspace.plan.priors,
+        actions: workspace.plan.actions,
+      });
+    }
+    const decideMatch = url.pathname.match(/^\/api\/actions\/([^/]+)\/decide$/);
+    if (request.method === "POST" && decideMatch) {
+      let draftId = decideMatch[1];
+      try { draftId = decodeURIComponent(draftId); } catch { /* keep raw */ }
+      const form = await readForm(request);
+      if (!form.get("action_draft_id")) form.set("action_draft_id", draftId);
+      // Infer night from canonical action draft id `act:<property>:<date>:<domain>` if not supplied.
+      if (!form.get("night") && !form.get("target_date")) {
+        const parts = draftId.split(":");
+        if (parts.length >= 4 && /^\d{4}-\d{2}-\d{2}$/.test(parts[2])) {
+          form.set("night", parts[2]);
+        }
+      }
+      const parsed = parseFeedbackInput(form);
+      if (parsed.error) return json({ ok: false, error: parsed.error }, 400);
+      const workspace = await loadWorkspace(ctx.store, { propertyId: scope.propertyId });
+      const snapshots = await loadPriceLabsSnapshots(ctx.store, scope);
+      const priceLabs = buildPriceLabsSummary(snapshots, workspace.nights);
+      const entry = await recordFeedback(ctx.store, parsed, {
+        propertyId: scope.propertyId,
+        nights: workspace.nights,
+        competitors: workspace.competitors,
+        priceLabsByNight: priceLabs.by_night,
+      });
+      const learning = await loadLearningState(ctx.store, {
+        propertyId: scope.propertyId,
+        workspace,
+        priceLabs,
+      });
+      return json({ ok: true, action_draft: entry.action_draft, entry, learning }, 200);
     }
     if (request.method === "POST" && (url.pathname === "/api/feedback" || url.pathname === "/feedback")) {
       const form = await readForm(request);
@@ -130,17 +195,21 @@ export async function handle(request, ctx) {
         if (isApi) return json({ ok: false, error: parsed.error }, 400);
         return redirect(`${back}?error=${encodeURIComponent(parsed.error)}`);
       }
-      const week = weekDates();
-      const workspace = await loadWorkspace(ctx.store);
-      const snapshots = await loadPriceLabsSnapshots(ctx.store, { start: week[0], end: week[6] });
+      const workspace = await loadWorkspace(ctx.store, { propertyId: scope.propertyId });
+      const snapshots = await loadPriceLabsSnapshots(ctx.store, scope);
       const priceLabs = buildPriceLabsSummary(snapshots, workspace.nights);
       const entry = await recordFeedback(ctx.store, parsed, {
+        propertyId: scope.propertyId,
         nights: workspace.nights,
         competitors: workspace.competitors,
         priceLabsByNight: priceLabs.by_night,
       });
-      const learning = await loadLearningState(ctx.store, { workspace, priceLabs });
-      if (isApi) return json({ ok: true, entry, learning }, 201);
+      const learning = await loadLearningState(ctx.store, {
+        propertyId: scope.propertyId,
+        workspace,
+        priceLabs,
+      });
+      if (isApi) return json({ ok: true, entry, action_draft: entry.action_draft, learning }, 201);
       const label = entry.night === "general" ? "general note" : `${entry.night} (${entry.action.replaceAll("_", " ")})`;
       return redirect(`${back}?error=${encodeURIComponent(`Logged feedback for ${label}. Self-learning summary updated.`)}`);
     }
@@ -148,11 +217,16 @@ export async function handle(request, ctx) {
       request.method === "GET"
       && (url.pathname === "/" || url.pathname === "/week" || url.pathname === "/api/week" || url.pathname === "/api/summary")
     ) {
-      const workspace = await weeklyPlan(ctx.store, env, { allowLive: false, fetchImpl: ctx.fetchImpl });
+      const workspace = await weeklyPlan(ctx.store, env, {
+        allowLive: false,
+        fetchImpl: ctx.fetchImpl,
+        propertyId: scope.propertyId,
+        week: scope.week,
+      });
       if (url.pathname === "/api/week") return json(workspace.plan);
       if (url.pathname === "/week") return html(weekPage({ workspace, plan: workspace.plan, notice }));
-      const readiness = await buildReadiness(ctx.store, env);
-      const extras = await latestSyncExtras(ctx.store);
+      const readiness = await buildReadiness(ctx.store, env, scope);
+      const extras = await latestSyncExtras(ctx.store, scope);
       const status = statusOf(env, {
         hospitable: workspace.hospitable?.ok ? workspace.hospitable : extras.hospitable,
         pricelabs: workspace.plan.price_labs?.connected ? workspace.plan.price_labs : extras.pricelabs,
@@ -417,11 +491,10 @@ export async function handle(request, ctx) {
       });
     }
     if (request.method === "GET" && url.pathname === "/api/connectors/pricelabs") {
-      const week = weekDates();
-      const extras = await latestSyncExtras(ctx.store);
-      const workspace = await loadWorkspace(ctx.store);
-      const nights = workspace.nights.filter((night) => night.night >= week[0] && night.night <= week[6]);
-      const snapshots = await loadPriceLabsSnapshots(ctx.store, { start: week[0], end: week[6] });
+      const extras = await latestSyncExtras(ctx.store, scope);
+      const workspace = await loadWorkspace(ctx.store, { propertyId: scope.propertyId });
+      const nights = workspace.nights.filter((night) => night.night >= scope.start && night.night <= scope.end);
+      const snapshots = await loadPriceLabsSnapshots(ctx.store, scope);
       return json({
         vendor: "pricelabs",
         read_only: true,
@@ -435,7 +508,8 @@ export async function handle(request, ctx) {
       const sync = await syncOwnerCalendar({
         store: ctx.store,
         env,
-        week: weekDates(),
+        propertyId: scope.propertyId,
+        week: scope.week,
         fetchImpl: ctx.fetchImpl,
       });
       if (url.searchParams.get("format") === "json" || (request.headers.get("accept") || "").includes("application/json")) {
@@ -453,11 +527,12 @@ export async function handle(request, ctx) {
     if (request.method === "POST" && url.pathname === "/connectors/pricelabs/sync") {
       const form = await readForm(request);
       const back = safeReturnPath(form.get("return_to"), "/connectors");
-      const property = await ctx.store.get("SELECT bedrooms FROM properties WHERE id = ?", ["breckhaus-aframe"]);
+      const property = await ctx.store.get("SELECT bedrooms FROM properties WHERE id = ?", [scope.propertyId]);
       const sync = await syncPriceLabsComps({
         store: ctx.store,
         env,
-        week: weekDates(),
+        propertyId: scope.propertyId,
+        week: scope.week,
         bedrooms: property?.bedrooms ?? 3,
         fetchImpl: ctx.fetchImpl,
       });

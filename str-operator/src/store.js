@@ -1,15 +1,24 @@
 import { HOSPITABLE_SECRET, syncOwnerCalendar } from "./connectors/hospitable.js";
-import {
-  PRICELABS_SECRET,
-  buildPriceLabsSummary,
-  loadPriceLabsSnapshots,
-  syncPriceLabsComps,
-} from "./connectors/pricelabs.js";
-import { loadLearningState } from "./engine/learning.js";
-import { presentCompetitors } from "./engine/similarity.js";
+import { PRICELABS_SECRET, syncPriceLabsComps } from "./connectors/pricelabs.js";
+import { formatCents, rollingDates, weekDates } from "./engine/dates.js";
 import { buildWeeklyPlan } from "./engine/plan.js";
-import { formatCents, weekDates } from "./engine/dates.js";
+import { buildPriceLabsSummary } from "./engine/pricelabs.js";
+import { presentCompetitors } from "./engine/similarity.js";
+import {
+  latestSyncEvent,
+  loadLatestDecisionsByDraftId,
+  loadLearningState,
+  loadPriceLabsSnapshots,
+} from "./repo.js";
 import { secretPresent } from "./secrets.js";
+
+export const DEFAULT_PROPERTY_ID = "breckhaus-aframe";
+
+export function resolveWindow({ start, days, week } = {}) {
+  if (Array.isArray(week) && week.length) return week;
+  if (start || days != null) return rollingDates({ start, days });
+  return weekDates();
+}
 
 function flag(value) {
   if (value == null) return null;
@@ -25,9 +34,9 @@ export function subjectFrom(property) {
   };
 }
 
-export async function loadWorkspace(store) {
-  const market = await store.get("SELECT * FROM markets WHERE id = ?", ["summit-county"]);
-  const property = await store.get("SELECT * FROM properties WHERE id = ?", ["breckhaus-aframe"]);
+export async function loadWorkspace(store, { propertyId = DEFAULT_PROPERTY_ID, marketId = "summit-county" } = {}) {
+  const market = await store.get("SELECT * FROM markets WHERE id = ?", [marketId]);
+  const property = await store.get("SELECT * FROM properties WHERE id = ?", [propertyId]);
   const nights = await store.all(
     "SELECT * FROM nights WHERE property_id = ? ORDER BY night",
     [property.id],
@@ -60,20 +69,14 @@ export async function loadWorkspace(store) {
   return { market, property: subjectFrom(property), nights, competitors: presented, fields, events };
 }
 
-export async function latestSyncExtras(store) {
-  const week = weekDates();
-  const hosp = await store.get(
-    "SELECT * FROM sync_events WHERE property_id = ? AND vendor = 'hospitable' ORDER BY created_at DESC LIMIT 1",
-    ["breckhaus-aframe"],
-  );
-  const pl = await store.get(
-    "SELECT * FROM sync_events WHERE property_id = ? AND vendor = 'pricelabs' ORDER BY created_at DESC LIMIT 1",
-    ["breckhaus-aframe"],
-  );
+export async function latestSyncExtras(store, { propertyId = DEFAULT_PROPERTY_ID, week } = {}) {
+  const windowDates = resolveWindow({ week });
+  const hosp = await latestSyncEvent(store, { propertyId, vendor: "hospitable" });
+  const pl = await latestSyncEvent(store, { propertyId, vendor: "pricelabs" });
   const plSnapshots = await loadPriceLabsSnapshots(store, {
-    propertyId: "breckhaus-aframe",
-    start: week[0],
-    end: week[week.length - 1],
+    propertyId,
+    start: windowDates[0],
+    end: windowDates[windowDates.length - 1],
   });
   return {
     hospitable: hosp
@@ -120,43 +123,57 @@ export async function latestSyncExtras(store) {
 }
 
 export async function weeklyPlan(store, env, options = {}) {
-  const week = weekDates();
+  const propertyId = options.propertyId || DEFAULT_PROPERTY_ID;
+  const week = resolveWindow({ start: options.start, days: options.days, week: options.week });
+  const weekStart = week[0];
+  const weekEnd = week[week.length - 1];
   let hospitable = null;
   let pricelabsSync = null;
   if (options.allowLive === true) {
     hospitable = await syncOwnerCalendar({
       store,
       env,
+      propertyId,
       week,
       fetchImpl: options.fetchImpl,
     });
     if (secretPresent(env, PRICELABS_SECRET)) {
-      const property = await store.get("SELECT bedrooms FROM properties WHERE id = ?", ["breckhaus-aframe"]);
+      const property = await store.get("SELECT bedrooms FROM properties WHERE id = ?", [propertyId]);
       pricelabsSync = await syncPriceLabsComps({
         store,
         env,
+        propertyId,
         week,
         bedrooms: property?.bedrooms ?? 3,
         fetchImpl: options.fetchImpl,
       });
     }
   }
-  const workspace = await loadWorkspace(store);
-  const nights = workspace.nights.filter((night) => night.night >= week[0] && night.night <= week[6]);
+  const workspace = await loadWorkspace(store, { propertyId });
+  const nights = workspace.nights.filter((night) => night.night >= weekStart && night.night <= weekEnd);
   const plSnapshots = await loadPriceLabsSnapshots(store, {
     propertyId: workspace.property.id,
-    start: week[0],
-    end: week[6],
+    start: weekStart,
+    end: weekEnd,
   });
   const priceLabs = buildPriceLabsSummary(plSnapshots, nights);
-  const learning = await loadLearningState(store, { workspace, priceLabs });
+  const learning = await loadLearningState(store, {
+    propertyId: workspace.property.id,
+    workspace,
+    priceLabs,
+  });
+  const decisionsByDraftId = await loadLatestDecisionsByDraftId(store, {
+    propertyId: workspace.property.id,
+  });
   const plan = await buildWeeklyPlan({
+    propertyId: workspace.property.id,
     week,
     nights,
     competitors: workspace.competitors,
     events: workspace.events,
     priceLabs,
     learning,
+    decisionsByDraftId,
     env,
     fetchImpl: options.fetchImpl,
     allowLive: options.allowLive === true,
@@ -597,24 +614,24 @@ export async function propertyProfileGaps(store, propertyId = "breckhaus-aframe"
   };
 }
 
-export async function buildReadiness(store, env = {}) {
-  const week = weekDates();
+export async function buildReadiness(store, env = {}, { propertyId = DEFAULT_PROPERTY_ID, week } = {}) {
+  const windowDates = resolveWindow({ week });
   const curation = await curationSummary(store);
   const review = await setupReviewSummary(store);
-  const profile = await propertyProfileGaps(store);
+  const profile = await propertyProfileGaps(store, propertyId);
   const hospitableKey = secretPresent(env, HOSPITABLE_SECRET);
   const priceLabsKey = secretPresent(env, PRICELABS_SECRET);
   const nights = await store.all(
     "SELECT night, status, asking_cents, source FROM nights WHERE property_id = ? ORDER BY night",
-    ["breckhaus-aframe"],
+    [propertyId],
   );
   const plSnapshots = await loadPriceLabsSnapshots(store, {
-    propertyId: "breckhaus-aframe",
-    start: week[0],
-    end: week[6],
+    propertyId,
+    start: windowDates[0],
+    end: windowDates[windowDates.length - 1],
   });
   const priceLabs = buildPriceLabsSummary(plSnapshots, nights);
-  const learning = await loadLearningState(store, { priceLabs });
+  const learning = await loadLearningState(store, { propertyId, priceLabs });
   const openMissingAsk = nights.filter((night) => night.status === "open" && night.asking_cents == null);
   const plSynced = plSnapshots.length > 0;
   const learningActive = learning.counts.hospitable_syncs > 0 || learning.counts.total_events > 0;
@@ -721,19 +738,26 @@ export function buildOnePagerMetrics({ workspace, plan, readiness }) {
     avg_open_ask_label: avgOpenAskCents == null ? null : formatCents(avgOpenAskCents),
     pricelabs: pl,
     learning,
+    priors: plan.priors,
+    actions: plan.actions ?? [],
     top_moves: plan.items.map((item) => ({
       rank: item.rank,
       date: item.date,
       date_label: item.date_label,
       signal: item.signal,
+      rank_boost: item.rank_boost,
+      effective_score: item.effective_score,
       asking_cents: item.asking_cents,
       asking_label: item.asking_label,
+      calibrated_target_cents: item.calibrated_target_cents,
+      calibrated_target_label: item.calibrated_target_label,
       what: item.what,
       why: item.why,
       move: item.move,
       learned_note: item.learned_note,
       pricelabs: item.pricelabs,
       comps: item.comps,
+      action_draft: item.action_draft,
     })),
     readiness,
   };

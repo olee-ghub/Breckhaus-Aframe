@@ -1,7 +1,11 @@
 import { readSecret } from "../secrets.js";
 import { SAMPLE_WEEK_START, addDays, weekDates } from "../engine/dates.js";
-import { recordHospitableSyncOutcomes } from "../engine/learning.js";
 import { presentCompetitors } from "../engine/similarity.js";
+import {
+  loadPriceLabsSnapshots,
+  recordHospitableSyncOutcomes,
+  updateConnectorSlot,
+} from "../repo.js";
 
 // Same Breckhaus property UUID the site worker uses for /api/availability.
 export const HOSPITABLE_PROPERTY_UUID = "01932fb5-2252-45bd-af66-6bf5baa6fb1c";
@@ -84,6 +88,7 @@ export function daysToOwnerNights(days, { propertyId = "breckhaus-aframe", check
 
 export async function fetchPropertyCalendar({
   env,
+  propertyId = "breckhaus-aframe",
   start = SAMPLE_WEEK_START,
   end = addDays(SAMPLE_WEEK_START, 6),
   fetchImpl = globalThis.fetch,
@@ -104,8 +109,8 @@ export async function fetchPropertyCalendar({
     };
   }
 
-  const propertyId = hospitablePropertyId(env);
-  const url = calendarUrl({ propertyId, start, end });
+  const remotePropertyId = hospitablePropertyId(env);
+  const url = calendarUrl({ propertyId: remotePropertyId, start, end });
   let upstream;
   let text;
   try {
@@ -117,14 +122,14 @@ export async function fetchPropertyCalendar({
       },
     });
     text = await upstream.text();
-  } catch (error) {
+  } catch {
     return {
       ok: false,
       code: "upstream_unreachable",
       error: "Hospitable calendar could not be reached.",
       live: false,
       key_configured: true,
-      property_id: propertyId,
+      property_id: remotePropertyId,
       start,
       end,
     };
@@ -137,7 +142,7 @@ export async function fetchPropertyCalendar({
       error: `Hospitable calendar returned HTTP ${upstream.status}.`,
       live: false,
       key_configured: true,
-      property_id: propertyId,
+      property_id: remotePropertyId,
       start,
       end,
       http_status: upstream.status,
@@ -154,7 +159,7 @@ export async function fetchPropertyCalendar({
       error: "Hospitable calendar response was not JSON.",
       live: false,
       key_configured: true,
-      property_id: propertyId,
+      property_id: remotePropertyId,
       start,
       end,
     };
@@ -167,11 +172,11 @@ export async function fetchPropertyCalendar({
     live: true,
     key_configured: true,
     read_only: true,
-    property_id: propertyId,
+    property_id: remotePropertyId,
     start,
     end,
     days,
-    nights: daysToOwnerNights(days),
+    nights: daysToOwnerNights(days, { propertyId }),
   };
 }
 
@@ -194,12 +199,13 @@ export async function applyOwnerNights(store, nights) {
 export async function syncOwnerCalendar({
   store,
   env,
+  propertyId = "breckhaus-aframe",
   week = weekDates(),
   fetchImpl = globalThis.fetch,
 } = {}) {
   const start = week[0];
   const end = week[week.length - 1];
-  const pulled = await fetchPropertyCalendar({ env, start, end, fetchImpl });
+  const pulled = await fetchPropertyCalendar({ env, propertyId, start, end, fetchImpl });
   if (!pulled.ok) {
     return {
       ...pulled,
@@ -211,14 +217,11 @@ export async function syncOwnerCalendar({
 
   const previousNights = await store.all(
     "SELECT property_id, night, status, asking_cents, source FROM nights WHERE property_id = ? AND night >= ? AND night <= ? ORDER BY night",
-    ["breckhaus-aframe", start, end],
+    [propertyId, start, end],
   );
-  const plRows = await store.all(
-    "SELECT night, p50_cents, rec_price_cents FROM pricelabs_snapshots WHERE property_id = ? AND night >= ? AND night <= ?",
-    ["breckhaus-aframe", start, end],
-  );
+  const plRows = await loadPriceLabsSnapshots(store, { propertyId, start, end });
   const priceLabsByNight = Object.fromEntries(plRows.map((row) => [row.night, row]));
-  const propertyRow = await store.get("SELECT * FROM properties WHERE id = ?", ["breckhaus-aframe"]);
+  const propertyRow = await store.get("SELECT * FROM properties WHERE id = ?", [propertyId]);
   let presentedCompetitors = [];
   if (propertyRow) {
     const compRows = await store.all(
@@ -244,7 +247,7 @@ export async function syncOwnerCalendar({
   const written = await applyOwnerNights(store, pulled.nights);
   const learning = await recordHospitableSyncOutcomes({
     store,
-    propertyId: "breckhaus-aframe",
+    propertyId,
     week,
     previousNights,
     nextNights: pulled.nights,
@@ -252,15 +255,12 @@ export async function syncOwnerCalendar({
     priceLabsByNight,
   });
 
-  await store.run(
-    `UPDATE connector_slots
-     SET status = ?, instructions = ?
-     WHERE vendor = 'hospitable'`,
-    [
-      "connected",
+  await updateConnectorSlot(store, {
+    vendor: "hospitable",
+    status: "connected",
+    instructions:
       "Read-only Hospitable calendar connector. Uses your HOSPITABLE_API_KEY. Pulls open and booked nights only and feeds the self-learning loop. No guest messages, no rate writes, no calendar writes.",
-    ],
-  );
+  });
 
   return {
     ...pulled,

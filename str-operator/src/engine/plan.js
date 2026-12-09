@@ -1,44 +1,23 @@
-import { formatCents, formatDate } from "./dates.js";
+// Pure deterministic weekly plan & Action Draft builder.
+// Plain JavaScript in, plain JSON out. Zero DB, SQL, or Node-only dependencies.
+import {
+  actionDraftId,
+  createActionDraft,
+  domainAndBotForSignal,
+  severityFromSignal,
+} from "./actions.js";
+import { formatCents, formatDate, formatDollarsCompact, weekDates } from "./dates.js";
 import { instagramDraft } from "./instagram.js";
-import { learnedSignalNote } from "./learning.js";
+import {
+  calibratedTargetCents,
+  computeLearningPriors,
+  learnedSignalNote,
+} from "./learning.js";
+import { buildPriceLabsSummary } from "./pricelabs.js";
+import { SEVERITY, compareNight } from "./signals.js";
 import { REASONING_PROMPT, callProvider, extractJson, numbersAreAllowed } from "../models/providers.js";
-import { priceLabsComps } from "../connectors/slots.js";
 
-const SEVERITY = {
-  undercutting: 3,
-  sold_out: 2,
-  shared_slow_date: 1,
-  unknown: 0,
-  withheld: 0,
-};
-
-function readingFor(competitor, night) {
-  return (competitor.nights ?? []).find((row) => row.night === night) ?? null;
-}
-
-export function compareNight({ night, askingCents, closest }) {
-  if (!closest.length) {
-    return { signal: "withheld", known: [], missing: [], openCheaper: [], sold: [], open: [] };
-  }
-  const rows = closest.map((competitor) => ({
-    id: competitor.id,
-    name: competitor.name,
-    reading: readingFor(competitor, night),
-  }));
-  const known = rows.filter((row) => row.reading);
-  const missing = rows.filter((row) => !row.reading);
-  const openCheaper = known.filter((row) => {
-    const rate = row.reading.rate_cents;
-    return row.reading.availability === "open" && rate != null && askingCents != null && rate < askingCents;
-  });
-  const sold = known.filter((row) => row.reading.availability === "sold_out");
-  const open = known.filter((row) => row.reading.availability === "open");
-  let signal = "unknown";
-  if (openCheaper.length) signal = "undercutting";
-  else if (known.length && sold.length === known.length) signal = "sold_out";
-  else if (open.length) signal = "shared_slow_date";
-  return { signal, known, missing, openCheaper, sold, open };
-}
+export { compareNight };
 
 function names(rows) {
   return rows.map((row) => row.name).join(", ");
@@ -64,7 +43,12 @@ function priceLabsNightContext(plNight) {
   return bits.length ? `PriceLabs 3BR comps: ${bits.join(" · ")}.` : null;
 }
 
-export function moveFor(comparison, askingCents, priceLabs, { plNight = null } = {}) {
+export function moveFor(
+  comparison,
+  askingCents,
+  priceLabs,
+  { plNight = null, calibratedTarget = null } = {},
+) {
   const asking = formatCents(askingCents);
   const plDetail = priceLabsNightContext(plNight);
   const slot = plDetail || priceLabs.message;
@@ -80,9 +64,14 @@ export function moveFor(comparison, askingCents, priceLabs, { plNight = null } =
     const cheaper = comparison.openCheaper
       .map((row) => `${row.name} at ${formatCents(row.reading.rate_cents)}`)
       .join("; ");
-    const targetHint = plNight?.p50_cents != null && askingCents != null && askingCents > plNight.p50_cents
-      ? ` Review trimming toward ${formatCents(plNight.p50_cents)} P50 in PriceLabs.`
-      : " Compare this date in PriceLabs before changing anything.";
+    let targetHint;
+    if (calibratedTarget != null && askingCents != null && askingCents > calibratedTarget) {
+      targetHint = ` Review trimming toward learned clearing target ${formatDollarsCompact(calibratedTarget)} (calibrated vs P50 ${formatCents(plNight.p50_cents)}) in PriceLabs.`;
+    } else if (plNight?.p50_cents != null && askingCents != null && askingCents > plNight.p50_cents) {
+      targetHint = ` Review trimming toward ${formatCents(plNight.p50_cents)} P50 in PriceLabs.`;
+    } else {
+      targetHint = " Compare this date in PriceLabs before changing anything.";
+    }
     return {
       what: "Review the gap against a lower public rate.",
       why: `Snapshots show ${cheaper}, below your asking rate of ${asking}.${plDetail ? ` ${plDetail}` : ""}`,
@@ -90,9 +79,14 @@ export function moveFor(comparison, askingCents, priceLabs, { plNight = null } =
     };
   }
   if (comparison.signal === "sold_out") {
-    const holdHint = plNight?.p75_cents != null
-      ? ` Closest comps are sold out; check whether your ${asking} ask fits the ${formatCents(plNight.p50_cents)}–${formatCents(plNight.p75_cents)} P50–P75 band (and check min-stay / listing visibility).`
-      : " Treat the open night as the outlier and review min-stay and rate in PriceLabs.";
+    let holdHint;
+    if (calibratedTarget != null) {
+      holdHint = ` Closest comps are sold out; check min-stay / visibility and compare your ${asking} ask against learned clearing target ${formatDollarsCompact(calibratedTarget)}.`;
+    } else if (plNight?.p75_cents != null) {
+      holdHint = ` Closest comps are sold out; check whether your ${asking} ask fits the ${formatCents(plNight.p50_cents)}–${formatCents(plNight.p75_cents)} P50–P75 band (and check min-stay / listing visibility).`;
+    } else {
+      holdHint = " Treat the open night as the outlier and review min-stay and rate in PriceLabs.";
+    }
     return {
       what: "Your night is open while the closest matches are sold out.",
       why: `Every flagged closest match with a snapshot is sold out (${names(comparison.sold)}).${plDetail ? ` ${plDetail}` : ""}`,
@@ -116,10 +110,21 @@ export function moveFor(comparison, askingCents, priceLabs, { plNight = null } =
   };
 }
 
-export function buildDeterministicPlan({ week, nights, competitors, events, priceLabs = null, learning = null }) {
-  const pl = priceLabsComps(priceLabs);
+export function buildDeterministicPlan({
+  propertyId = "breckhaus-aframe",
+  week = weekDates(),
+  nights = [],
+  competitors = [],
+  events = [],
+  priceLabs = null,
+  learning = null,
+  decisionsByDraftId = {},
+}) {
+  const pl = priceLabs && priceLabs.connected ? priceLabs : buildPriceLabsSummary([]);
+  const priors = learning?.priors ?? computeLearningPriors(learning);
   const closest = competitors.filter((row) => row.included && row.closest);
   const slow = nights.filter((night) => night.status === "open");
+
   const items = slow.map((night) => {
     const comparison = compareNight({
       night: night.night,
@@ -127,46 +132,103 @@ export function buildDeterministicPlan({ week, nights, competitors, events, pric
       closest,
     });
     const plNight = pl.by_night?.[night.night] ?? null;
+    const signalPrior = priors.signal_priors?.[comparison.signal] ?? null;
+    const rankBoost = signalPrior?.rank_boost ?? 0;
+    const baseSeverity = SEVERITY[comparison.signal] ?? 0;
+    const effectiveScore = Math.round((baseSeverity + rankBoost) * 100) / 100;
+    const calibratedTarget = calibratedTargetCents(plNight, priors);
     const learnedNote = learnedSignalNote(learning, comparison.signal);
-    const statement = moveFor(comparison, night.asking_cents, pl, { plNight, learnedNote });
+    const statement = moveFor(comparison, night.asking_cents, pl, {
+      plNight,
+      calibratedTarget,
+    });
+    const ig = instagramDraft({ night: night.night, events });
+    const { domain, owner_bot } = domainAndBotForSignal(comparison.signal);
+    const draftId = actionDraftId({ propertyId, targetDate: night.night, domain });
+    const persisted = decisionsByDraftId[draftId] ?? null;
+
+    const comps = comparison.known.map((row) => ({
+      id: row.id,
+      name: row.name,
+      availability: row.reading.availability,
+      rate_cents: row.reading.rate_cents,
+      rate_label: formatCents(row.reading.rate_cents),
+      source: row.reading.source,
+      comp_weight: priors.comp_weights?.[row.id] ?? 1.0,
+    }));
+
+    const actionDraft = createActionDraft({
+      id: draftId,
+      property_id: propertyId,
+      domain,
+      owner_bot,
+      target_date: night.night,
+      severity: severityFromSignal(comparison.signal, rankBoost),
+      title: `${formatDate(night.night)}: ${statement.what}`,
+      rationale: learnedNote ? `${statement.why} ${learnedNote}` : statement.why,
+      proposed_action: statement.move,
+      status: persisted?.status ?? "pending",
+      decided_by: persisted?.decided_by ?? null,
+      decided_at: persisted?.decided_at ?? null,
+      outcome: persisted?.outcome ?? null,
+      handoff_payload: {
+        signal: comparison.signal,
+        asking_cents: night.asking_cents,
+        calibrated_target_cents: calibratedTarget,
+        pricelabs_p50_cents: plNight?.p50_cents ?? null,
+        pricelabs_rec_cents: plNight?.rec_price_cents ?? null,
+        rank_boost: rankBoost,
+        effective_score: effectiveScore,
+        instagram: domain === "marketing" ? ig : null,
+      },
+    });
+
     return {
       date: night.night,
       date_label: formatDate(night.night),
       signal: comparison.signal,
-      severity: SEVERITY[comparison.signal] ?? 0,
+      severity: baseSeverity,
+      rank_boost: rankBoost,
+      effective_score: effectiveScore,
       asking_cents: night.asking_cents,
       asking_label: night.asking_cents == null ? null : formatCents(night.asking_cents),
       asking_source: night.source,
+      calibrated_target_cents: calibratedTarget,
+      calibrated_target_label: calibratedTarget == null ? null : formatDollarsCompact(calibratedTarget),
       pricelabs: plNight,
       learned_note: learnedNote,
       ...statement,
-      comps: comparison.known.map((row) => ({
-        name: row.name,
-        availability: row.reading.availability,
-        rate_label: formatCents(row.reading.rate_cents),
-        source: row.reading.source,
-      })),
-      instagram: instagramDraft({ night: night.night, events }),
+      comps,
+      instagram: ig,
+      action_draft: actionDraft,
     };
   });
-  items.sort((a, b) => b.severity - a.severity || a.date.localeCompare(b.date));
+
+  // Self-recursive ordering: base severity adjusted by bounded historical rank_boost.
+  items.sort((a, b) => b.effective_score - a.effective_score || a.date.localeCompare(b.date));
   items.forEach((item, index) => {
     item.rank = index + 1;
   });
+
   const booked = nights.filter((night) => night.status === "booked").length;
+  const weekStart = week[0] ?? nights[0]?.night ?? null;
+  const weekEnd = week[week.length - 1] ?? nights[nights.length - 1]?.night ?? null;
+
   return {
-    week_start: week[0],
-    week_end: week[week.length - 1],
+    property_id: propertyId,
+    week_start: weekStart,
+    week_end: weekEnd,
     provider: "cursor",
     mode: "stub",
     publish_allowed: false,
     price_changes_allowed: false,
     price_labs: pl,
+    priors,
     pace: {
       nights: nights.length,
       booked,
       open: slow.length,
-      label: `${booked} booked and ${slow.length} open in the sample week.`,
+      label: `${booked} booked and ${slow.length} open across ${weekStart ?? "this window"} to ${weekEnd ?? "end"}.`,
     },
     closest: closest.map((row) => ({
       id: row.id,
@@ -175,23 +237,64 @@ export function buildDeterministicPlan({ week, nights, competitors, events, pric
       rating: row.rating,
       review_count: row.review_count,
       signal_source: row.signal_source,
+      comp_weight: priors.comp_weights?.[row.id] ?? 1.0,
     })),
     items,
+    actions: items.map((item) => item.action_draft),
+  };
+}
+
+export function applyModelMoves(plan, rawModelText, packet) {
+  const parsed = extractJson(rawModelText);
+  const moves = Array.isArray(parsed?.moves) ? parsed.moves : [];
+  const byDate = new Map(moves.map((move) => [move.date, move]));
+  const acceptable = plan.items.every((item) => {
+    const move = byDate.get(item.date);
+    if (!move || move.signal !== item.signal || !move.move) return false;
+    return numbersAreAllowed(move.move, packet);
+  });
+  if (!acceptable || moves.length !== plan.items.length) {
+    return { ...plan, mode: "live_rejected" };
+  }
+  const items = plan.items.map((item) => {
+    const rewritten = byDate.get(item.date).move;
+    return {
+      ...item,
+      move: rewritten,
+      action_draft: { ...item.action_draft, proposed_action: rewritten },
+    };
+  });
+  return {
+    ...plan,
+    mode: "live",
+    items,
+    actions: items.map((item) => item.action_draft),
   };
 }
 
 export async function buildWeeklyPlan({
+  propertyId = "breckhaus-aframe",
   week,
   nights,
   competitors,
   events,
   priceLabs = null,
   learning = null,
+  decisionsByDraftId = {},
   env,
   fetchImpl,
   allowLive = false,
 }) {
-  const plan = buildDeterministicPlan({ week, nights, competitors, events, priceLabs, learning });
+  const plan = buildDeterministicPlan({
+    propertyId,
+    week,
+    nights,
+    competitors,
+    events,
+    priceLabs,
+    learning,
+    decisionsByDraftId,
+  });
   const packet = JSON.stringify({
     nights: plan.items.map((item) => ({
       date: item.date,
@@ -208,20 +311,5 @@ export async function buildWeeklyPlan({
     allowLive,
   });
   if (call.mode !== "live") return plan;
-  const parsed = extractJson(call.text);
-  const moves = Array.isArray(parsed?.moves) ? parsed.moves : [];
-  const byDate = new Map(moves.map((move) => [move.date, move]));
-  const acceptable = plan.items.every((item) => {
-    const move = byDate.get(item.date);
-    if (!move || move.signal !== item.signal || !move.move) return false;
-    return numbersAreAllowed(move.move, packet);
-  });
-  if (!acceptable || moves.length !== plan.items.length) {
-    return { ...plan, mode: "live_rejected" };
-  }
-  return {
-    ...plan,
-    mode: "live",
-    items: plan.items.map((item) => ({ ...item, move: byDate.get(item.date).move })),
-  };
+  return applyModelMoves(plan, call.text, packet);
 }

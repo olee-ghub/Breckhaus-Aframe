@@ -1,12 +1,18 @@
-import { formatCents, formatDate, formatDollarsCompact } from "./dates.js";
-import { compareNight } from "./plan.js";
+// Pure deterministic self-recursive learning engine.
+// Plain JavaScript in, plain JSON out. Zero DB, HTTP, or Node dependencies.
+import { formatDate, formatDollarsCompact } from "./dates.js";
+import { snapshotContextForNight } from "./signals.js";
 
-const TRACKED_SIGNALS = ["undercutting", "sold_out", "shared_slow_date"];
+export const TRACKED_SIGNALS = ["undercutting", "sold_out", "shared_slow_date"];
 
 function avg(values) {
   const nums = values.filter((value) => value != null && Number.isFinite(value));
   if (!nums.length) return null;
   return nums.reduce((sum, value) => sum + value, 0) / nums.length;
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
 }
 
 function signedDollars(cents) {
@@ -15,40 +21,32 @@ function signedDollars(cents) {
   return `${prefix}${formatDollarsCompact(Math.abs(cents))}`;
 }
 
-export function snapshotContextForNight({ night, askingCents, closest, priceLabsByNight }) {
-  const comparison = compareNight({ night, askingCents, closest });
-  const rates = comparison.known
-    .map((row) => row.reading?.rate_cents)
-    .filter((value) => value != null && Number.isFinite(value));
-  const closestMinCents = rates.length ? Math.min(...rates) : null;
-  const pl = priceLabsByNight?.[night] ?? null;
-  const compMeta = comparison.known.map((row) => ({
-    id: row.id,
-    name: row.name,
-    availability: row.reading?.availability ?? null,
-    rate_cents: row.reading?.rate_cents ?? null,
-  }));
-  return {
-    signal: comparison.signal,
-    closest_min_cents: closestMinCents,
-    pricelabs_p50_cents: pl?.p50_cents ?? null,
-    pricelabs_rec_cents: pl?.rec_price_cents ?? null,
-    closest_comp_ids: compMeta,
-  };
+function parseCompMeta(jsonText) {
+  if (!jsonText) return [];
+  if (Array.isArray(jsonText)) return jsonText;
+  try {
+    const parsed = JSON.parse(jsonText);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
-export async function recordHospitableSyncOutcomes({
-  store,
+// Pure diff of prior vs incoming Hospitable nights into learning_events & sync_event payload.
+export function diffNightsForLearning({
   propertyId = "breckhaus-aframe",
-  week,
+  week = [],
   previousNights = [],
   nextNights = [],
   competitors = [],
   priceLabsByNight = {},
+  priorDecisionsByNight = {},
   syncedAt = new Date().toISOString(),
+  idFactory = () => `learn-${Math.random().toString(36).slice(2, 10)}`,
 }) {
   const prevByNight = new Map(previousNights.map((row) => [row.night, row]));
   const closest = competitors.filter((row) => row.included && row.closest);
+  const events = [];
   const transitions = [];
 
   for (const next of nextNights) {
@@ -81,36 +79,39 @@ export async function recordHospitableSyncOutcomes({
 
     if (!eventType) continue;
 
+    // Link outcome back to any decided Action Draft on this night so the loop learns recursively.
+    const priorDecision = priorDecisionsByNight[next.night] ?? null;
+
     const note = eventType === "booking_conversion"
-      ? `${next.night} converted open → booked${askingCents != null ? ` at ${formatCents(askingCents)}` : ""}.`
+      ? `${next.night} converted open → booked${askingCents != null ? ` at ${formatDollarsCompact(askingCents)}` : ""}.`
       : eventType === "cancellation_reopened"
         ? `${next.night} reopened booked → open.`
         : `${next.night} stayed open across consecutive Hospitable syncs.`;
 
-    await store.run(
-      `INSERT INTO learning_events (
-         id, property_id, night, event_type, from_status, to_status,
-         signal, action, asking_cents, pricelabs_p50_cents, pricelabs_rec_cents,
-         closest_min_cents, closest_comp_ids_json, outcome, note, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        `learn-${crypto.randomUUID()}`,
-        propertyId,
-        next.night,
-        eventType,
-        prev.status,
-        next.status,
-        ctx.signal,
-        askingCents,
-        ctx.pricelabs_p50_cents,
-        ctx.pricelabs_rec_cents,
-        ctx.closest_min_cents,
-        JSON.stringify(ctx.closest_comp_ids),
-        outcome,
-        note,
-        syncedAt,
-      ],
-    );
+    events.push({
+      id: idFactory(),
+      property_id: propertyId,
+      night: next.night,
+      event_type: eventType,
+      action_draft_id: priorDecision?.action_draft_id ?? null,
+      domain: priorDecision?.domain ?? "pricing",
+      owner_bot: priorDecision?.owner_bot ?? "revenue_pulse",
+      status: priorDecision?.status ?? null,
+      decided_by: priorDecision?.decided_by ?? null,
+      from_status: prev.status,
+      to_status: next.status,
+      signal: ctx.signal,
+      action: priorDecision?.action ?? null,
+      asking_cents: askingCents,
+      pricelabs_p50_cents: ctx.pricelabs_p50_cents,
+      pricelabs_rec_cents: ctx.pricelabs_rec_cents,
+      closest_min_cents: ctx.closest_min_cents,
+      closest_comp_ids_json: JSON.stringify(ctx.closest_comp_ids),
+      handoff_json: priorDecision?.handoff_json ?? null,
+      outcome,
+      note,
+      created_at: syncedAt,
+    });
 
     transitions.push({
       night: next.night,
@@ -120,6 +121,7 @@ export async function recordHospitableSyncOutcomes({
       signal: ctx.signal,
       asking_cents: askingCents,
       pricelabs_p50_cents: ctx.pricelabs_p50_cents,
+      linked_action_draft_id: priorDecision?.action_draft_id ?? null,
     });
   }
 
@@ -133,26 +135,24 @@ export async function recordHospitableSyncOutcomes({
   if (reopened) summaryParts.push(`${reopened} reopened`);
   if (stalled) summaryParts.push(`${stalled} still open`);
 
-  await store.run(
-    `INSERT INTO sync_events (
-       id, property_id, vendor, week_start, week_end, ok, written,
-       open_count, booked_count, transitions_json, summary, created_at
-     ) VALUES (?, ?, 'hospitable', ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
-    [
-      `sync-hosp-${crypto.randomUUID()}`,
-      propertyId,
-      week[0],
-      week[week.length - 1],
-      nextNights.length,
-      openCount,
-      bookedCount,
-      JSON.stringify(transitions),
-      `Hospitable sync: ${summaryParts.join(", ")}.`,
-      syncedAt,
-    ],
-  );
+  const syncEvent = {
+    id: idFactory(),
+    property_id: propertyId,
+    vendor: "hospitable",
+    week_start: week[0] ?? nextNights[0]?.night ?? "",
+    week_end: week[week.length - 1] ?? nextNights[nextNights.length - 1]?.night ?? "",
+    ok: 1,
+    written: nextNights.length,
+    open_count: openCount,
+    booked_count: bookedCount,
+    transitions_json: JSON.stringify(transitions),
+    summary: `Hospitable sync: ${summaryParts.join(", ")}.`,
+    created_at: syncedAt,
+  };
 
   return {
+    events,
+    sync_event: syncEvent,
     transitions,
     converted,
     reopened,
@@ -161,14 +161,77 @@ export async function recordHospitableSyncOutcomes({
   };
 }
 
-function parseCompMeta(jsonText) {
-  if (!jsonText) return [];
-  try {
-    const parsed = JSON.parse(jsonText);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+// Compute bounded self-recursive priors from historical outcomes & decided Action Drafts.
+export function computeLearningPriors(learning = null) {
+  const signalPriors = {};
+  for (const signal of TRACKED_SIGNALS) {
+    const stats = learning?.by_signal?.[signal];
+    const total = stats?.total_outcomes ?? 0;
+    const hitRate = stats?.hit_rate_pct ?? null;
+    const decided = (stats?.approved ?? 0) + (stats?.dismissed ?? 0);
+    const approvalRate = decided > 0 ? Math.round(((stats?.approved ?? 0) / decided) * 100) : null;
+
+    let rankBoost = 0;
+    // Boost urgent signals that are stalling and the owner acts on; dampen signals the owner repeatedly dismisses.
+    if (total >= 2 && hitRate != null) {
+      if (hitRate < 50) rankBoost += 0.4;
+      else if (hitRate >= 80) rankBoost -= 0.2;
+    }
+    if (decided >= 2 && approvalRate != null) {
+      if (approvalRate >= 67) rankBoost += 0.35;
+      else if (approvalRate <= 33) rankBoost -= 0.45;
+    }
+    // Extra lift if approved moves converted at a higher rate than unacted/dismissed outcomes.
+    if ((stats?.approved_booked ?? 0) > 0 && (stats?.approved_total ?? 0) > 0) {
+      const approvedConv = stats.approved_booked / stats.approved_total;
+      if (approvedConv >= 0.5) rankBoost += 0.25;
+    }
+
+    signalPriors[signal] = {
+      rank_boost: Math.round(clamp(rankBoost, -0.6, 1.0) * 100) / 100,
+      hit_rate_pct: hitRate,
+      approval_rate_pct: approvalRate,
+      approved_booked: stats?.approved_booked ?? 0,
+      approved_total: stats?.approved_total ?? 0,
+      sample_size: total,
+    };
   }
+
+  const cal = learning?.pricing_calibration ?? {};
+  const calibratedOffsetCents = cal.target_p50_offset_cents ?? null;
+
+  const compWeights = {};
+  for (const comp of learning?.comp_accuracy ?? []) {
+    if (comp.observed < 2 || comp.alignment_pct == null) {
+      compWeights[comp.id] = 1.0;
+    } else if (comp.alignment_pct >= 75) {
+      compWeights[comp.id] = 1.15;
+    } else if (comp.alignment_pct < 50) {
+      compWeights[comp.id] = 0.85;
+    } else {
+      compWeights[comp.id] = 1.0;
+    }
+  }
+
+  return {
+    generation: learning?.counts?.total_events ?? 0,
+    decided_count: learning?.counts?.decided_drafts ?? 0,
+    signal_priors: signalPriors,
+    calibrated_p50_offset_cents: calibratedOffsetCents,
+    calibrated_p50_offset_label: signedDollars(calibratedOffsetCents),
+    comp_weights: compWeights,
+  };
+}
+
+// Compute a safe, bounded learned target price for a night from PriceLabs percentiles + recursive offset.
+export function calibratedTargetCents(plNight, priors) {
+  if (!plNight || plNight.p50_cents == null) return null;
+  const offset = priors?.calibrated_p50_offset_cents;
+  if (offset == null) return null;
+  const raw = plNight.p50_cents + offset;
+  const floor = plNight.p25_cents != null ? plNight.p25_cents : Math.round(plNight.p50_cents * 0.75);
+  const ceiling = plNight.p90_cents != null ? plNight.p90_cents : Math.round(plNight.p50_cents * 1.45);
+  return Math.round(clamp(raw, floor, ceiling));
 }
 
 export function computeLearningSummary({
@@ -190,7 +253,16 @@ export function computeLearningSummary({
   const reopened = learningEvents.filter(
     (row) => row.event_type === "cancellation_reopened" || row.outcome === "reopened",
   );
-  const ownerActions = learningEvents.filter((row) => row.event_type === "owner_feedback");
+  const ownerActions = learningEvents.filter(
+    (row) => row.event_type === "owner_feedback" || row.event_type === "action_decision",
+  );
+  const decidedDrafts = learningEvents.filter(
+    (row) => row.status === "approved" || row.status === "dismissed" || row.status === "handoff_written",
+  );
+  const approvedDrafts = decidedDrafts.filter(
+    (row) => row.status === "approved" || row.status === "handoff_written",
+  );
+  const dismissedDrafts = decidedDrafts.filter((row) => row.status === "dismissed");
 
   const resolvedTotal = conversions.length + stalled.length;
   const conversionRatePct = resolvedTotal > 0
@@ -202,6 +274,14 @@ export function computeLearningSummary({
     const sigBooked = conversions.filter((row) => row.signal === signal);
     const sigStalled = stalled.filter((row) => row.signal === signal);
     const sigReopened = reopened.filter((row) => row.signal === signal);
+    const sigApproved = approvedDrafts.filter((row) => row.signal === signal);
+    const sigDismissed = dismissedDrafts.filter((row) => row.signal === signal);
+    const sigApprovedBooked = sigBooked.filter(
+      (row) => row.status === "approved" || row.status === "handoff_written",
+    );
+    const sigApprovedStalled = sigStalled.filter(
+      (row) => row.status === "approved" || row.status === "handoff_written",
+    );
     const sigTotal = sigBooked.length + sigStalled.length;
     const bookedDeltas = sigBooked
       .filter((row) => row.asking_cents != null && row.pricelabs_p50_cents != null)
@@ -217,6 +297,10 @@ export function computeLearningSummary({
       booked: sigBooked.length,
       still_open: sigStalled.length,
       reopened: sigReopened.length,
+      approved: sigApproved.length,
+      dismissed: sigDismissed.length,
+      approved_booked: sigApprovedBooked.length,
+      approved_total: sigApprovedBooked.length + sigApprovedStalled.length,
       total_outcomes: sigTotal,
       hit_rate_pct: sigTotal > 0 ? Math.round((sigBooked.length / sigTotal) * 100) : null,
       avg_booked_ask_cents: bookedAsks.length ? Math.round(avg(bookedAsks)) : null,
@@ -225,8 +309,17 @@ export function computeLearningSummary({
     };
   }
 
-  // Pricing calibration across all observed booked vs stalled nights
+  // Weight booked outcomes from approved Action Drafts 1.5x so acted-on pricing moves calibrate faster.
   const allBookedAsks = conversions.map((row) => row.asking_cents).filter((value) => value != null);
+  const weightedBookedVsP50 = [];
+  for (const row of conversions) {
+    if (row.asking_cents == null || row.pricelabs_p50_cents == null) continue;
+    const delta = row.asking_cents - row.pricelabs_p50_cents;
+    weightedBookedVsP50.push(delta);
+    if (row.status === "approved" || row.status === "handoff_written") {
+      weightedBookedVsP50.push(delta);
+    }
+  }
   const allBookedVsP50 = conversions
     .filter((row) => row.asking_cents != null && row.pricelabs_p50_cents != null)
     .map((row) => row.asking_cents - row.pricelabs_p50_cents);
@@ -236,13 +329,14 @@ export function computeLearningSummary({
 
   const avgBookedAsk = allBookedAsks.length ? Math.round(avg(allBookedAsks)) : null;
   const avgBookedVsP50 = allBookedVsP50.length ? Math.round(avg(allBookedVsP50)) : null;
+  const weightedBookedOffset = weightedBookedVsP50.length ? Math.round(avg(weightedBookedVsP50)) : null;
   const avgStalledVsP50 = allStalledVsP50.length ? Math.round(avg(allStalledVsP50)) : null;
 
   let targetP50OffsetCents = null;
-  if (avgBookedVsP50 != null && avgStalledVsP50 != null && avgStalledVsP50 > avgBookedVsP50) {
-    targetP50OffsetCents = Math.round((avgBookedVsP50 + avgStalledVsP50) / 2);
-  } else if (avgBookedVsP50 != null) {
-    targetP50OffsetCents = avgBookedVsP50;
+  if (weightedBookedOffset != null && avgStalledVsP50 != null && avgStalledVsP50 > weightedBookedOffset) {
+    targetP50OffsetCents = Math.round((weightedBookedOffset + avgStalledVsP50) / 2);
+  } else if (weightedBookedOffset != null) {
+    targetP50OffsetCents = weightedBookedOffset;
   }
 
   let calibrationSummary;
@@ -259,10 +353,9 @@ export function computeLearningSummary({
   } else if (avgStalledVsP50 != null) {
     calibrationSummary = `${allStalledVsP50.length} stalled open night${allStalledVsP50.length === 1 ? "" : "s"} averaged ${signedDollars(avgStalledVsP50)} vs P50 with 0 conversions yet — test trimming asks closer to P50.`;
   } else {
-    calibrationSummary = "No booked vs. stalled price spread recorded yet. Sync Hospitable across 2 pulls or log a move outcome to calibrate your clearing band vs. PriceLabs P50.";
+    calibrationSummary = "No booked vs. stalled price spread recorded yet. Sync Hospitable across 2 pulls or decide an Action Draft to calibrate your clearing band vs. PriceLabs P50.";
   }
 
-  // Comp curation intelligence: track which closest comps actually predict Breckhaus outcomes + concrete gaps
   const compTracker = new Map();
   for (const event of [...conversions, ...stalled]) {
     const isBooked = event.event_type === "booking_conversion" || event.outcome === "booked";
@@ -275,7 +368,6 @@ export function computeLearningSummary({
         observed: 0,
       };
       entry.observed += 1;
-      // Predictive alignment: comp sold_out when we booked, OR comp open cheaper when we stalled.
       const soldOutMatchedBook = isBooked && comp.availability === "sold_out";
       const undercutMatchedStall = !isBooked
         && comp.availability === "open"
@@ -315,7 +407,7 @@ export function computeLearningSummary({
       curationInsights.push({
         kind: "sample_cleanup",
         title: `${samples.length} sample competitor${samples.length === 1 ? "" : "s"} still in set`,
-        detail: `Replace sample fixtures with 5–10 real Breckenridge comps so signal tracking learns from live listings.`,
+        detail: "Replace sample fixtures with 5–10 real Breckenridge comps so signal tracking learns from live listings.",
       });
     }
     const closest = workspace.competitors.filter((row) => row.included && row.closest);
@@ -348,16 +440,19 @@ export function computeLearningSummary({
       : null;
     return {
       id: row.id,
+      action_draft_id: row.action_draft_id ?? null,
       night: row.night,
       date_label: /^\d{4}-\d{2}-\d{2}$/.test(row.night) ? formatDate(row.night) : row.night,
       event_type: row.event_type,
+      status: row.status ?? null,
+      decided_by: row.decided_by ?? null,
       from_status: row.from_status,
       to_status: row.to_status,
       signal: row.signal,
       action: row.action,
       outcome: row.outcome,
       asking_cents: row.asking_cents,
-      asking_label: row.asking_cents == null ? null : formatCents(row.asking_cents),
+      asking_label: row.asking_cents == null ? null : formatDollarsCompact(row.asking_cents),
       delta_vs_p50_label: signedDollars(deltaP50),
       note: row.note,
       created_at: row.created_at,
@@ -369,7 +464,7 @@ export function computeLearningSummary({
   if (conversions.length >= 2 || totalEvidence >= 5) maturity = "active";
   else if (hospitableSyncs.length >= 1 || totalEvidence >= 1) maturity = "warming";
 
-  return {
+  const summary = {
     built: true,
     maturity,
     counts: {
@@ -380,6 +475,9 @@ export function computeLearningSummary({
       stalled_open: stalled.length,
       reopened: reopened.length,
       owner_actions: ownerActions.length,
+      decided_drafts: decidedDrafts.length,
+      approved_drafts: approvedDrafts.length,
+      dismissed_drafts: dismissedDrafts.length,
       notes: feedbackRows.length,
     },
     conversion_rate_pct: conversionRatePct,
@@ -402,35 +500,29 @@ export function computeLearningSummary({
     curation_insights: curationInsights,
     recent_events: recentEvents,
   };
+
+  summary.priors = computeLearningPriors(summary);
+  return summary;
 }
 
 export function learnedSignalNote(learning, signal) {
   if (!learning) return null;
   const stats = learning.by_signal?.[signal];
+  const prior = learning.priors?.signal_priors?.[signal];
   if (stats && stats.total_outcomes > 0) {
     const spread = stats.avg_booked_vs_p50_cents != null
       ? ` (booked avg ${signedDollars(stats.avg_booked_vs_p50_cents)} vs P50)`
-      : (stats.avg_booked_ask_cents != null ? ` (booked avg ${formatCents(stats.avg_booked_ask_cents)})` : "");
-    return `Learned (${signal.replaceAll("_", " ")}): ${stats.booked}/${stats.total_outcomes} converted (${stats.hit_rate_pct}%)${spread}.`;
+      : (stats.avg_booked_ask_cents != null ? ` (booked avg ${formatDollarsCompact(stats.avg_booked_ask_cents)})` : "");
+    const boostNote = prior && prior.rank_boost !== 0
+      ? ` · rank ${prior.rank_boost > 0 ? "+" : ""}${prior.rank_boost}`
+      : "";
+    return `Learned (${signal.replaceAll("_", " ")}): ${stats.booked}/${stats.total_outcomes} converted (${stats.hit_rate_pct}%)${spread}${boostNote}.`;
+  }
+  if (prior && prior.approval_rate_pct != null) {
+    return `Learned (${signal.replaceAll("_", " ")}): ${prior.approval_rate_pct}% owner approval rate (rank ${prior.rank_boost >= 0 ? "+" : ""}${prior.rank_boost}).`;
   }
   if (learning.pricing_calibration?.target_p50_offset_label) {
     return `Learned clearing band: avg ${learning.pricing_calibration.target_p50_offset_label} vs PriceLabs P50 (n=${learning.pricing_calibration.booked_sample_size}).`;
   }
   return null;
-}
-
-export async function loadLearningState(store, { workspace = null, priceLabs = null } = {}) {
-  const syncEvents = await store.all(
-    "SELECT * FROM sync_events WHERE property_id = ? ORDER BY created_at DESC LIMIT 60",
-    ["breckhaus-aframe"],
-  );
-  const learningEvents = await store.all(
-    "SELECT * FROM learning_events WHERE property_id = ? ORDER BY created_at DESC LIMIT 200",
-    ["breckhaus-aframe"],
-  );
-  const feedbackRows = await store.all(
-    "SELECT * FROM feedback_log WHERE property_id = ? ORDER BY created_at DESC LIMIT 100",
-    ["breckhaus-aframe"],
-  );
-  return computeLearningSummary({ syncEvents, learningEvents, feedbackRows, workspace, priceLabs });
 }

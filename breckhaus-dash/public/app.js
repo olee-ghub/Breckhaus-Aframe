@@ -217,7 +217,7 @@ const P = {
   year() {
     const S = B.stats, dp = B.sources.daily_sync && !B.sources.daily_sync.stale ? B.sources.daily_sync.pace : null, p = B.pl, p3 = B.pace_3yr;
     const col = (title, k, vs) => `<div class="card kcard"><h3>${title}</h3><div class="kpi">${usd(S[k].revenue)}${vs ? `<small>${dlt(S[k].revenue, S[vs].revenue)}</small>` : ''}</div>
-      <div class="kmeta"><span>Occ <b>${pct(S[k].occupancy)}</b></span><span>ADR <b>${usd(S[k].adr)}</b></span><span>RevPAR <b>${usd(S[k].revpar)}</b></span><span>Nights <b>${S[k].nights}</b></span></div></div>`;
+      <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>ADR <b>${usd(S[k].adr)}</b></span><span>RevPAR <b>${usd(S[k].revpar)}</b></span><span>Nights <b>${S[k].nights}</b></span></div></div>`;
     const tile = (w) => {
       const w3 = p3 && p3.windows ? p3.windows.find((x) => x.window === w) : null;
       const [y0, y1, y2] = p3 ? p3.years : [2024, 2025, 2026];
@@ -263,7 +263,7 @@ const P = {
     })() : '';
 
     const wkndHtml = wm ? `<div class="card"><h3>Weekend vs Midweek &amp; ALOS ${L('REAL')}</h3>
-      <table class="mini"><thead><tr><th>Segment</th><th>YTD Occ</th><th>YTD ADR</th><th>Next 60d Occ</th><th>Open / Avg</th></tr></thead>
+      <table class="mini"><thead><tr><th>Segment</th><th>YTD<br>Occupancy</th><th>YTD<br>ADR</th><th>Next 60d<br>Occupancy</th><th>Open / Avg</th></tr></thead>
       <tbody>
         <tr><td><b>Weekend</b> <span class="lab">Fri–Sat</span></td><td><b>${pct(wm.ytd.wknd.occ)}</b></td><td><b>${usd(wm.ytd.wknd.adr)}</b></td><td><b>${pct(wm.next60.wknd.occ)}</b></td><td>${wm.next60.wknd.open}n · ${usd(wm.next60.wknd.list_avg)}</td></tr>
         <tr><td><b>Midweek</b> <span class="lab">Sun–Thu</span></td><td><b>${pct(wm.ytd.mid.occ)}</b></td><td><b>${usd(wm.ytd.mid.adr)}</b></td><td><b>${pct(wm.next60.mid.occ)}</b></td><td>${wm.next60.mid.open}n · ${usd(wm.next60.mid.list_avg)}</td></tr>
@@ -351,18 +351,21 @@ const P = {
       const adrSub = cv.me_adr != null && cv.mkt_adr != null ? `${usd(cv.me_adr)} vs ${usd(cv.mkt_adr)} 3BR mkt` : 'vs Breck 3BR mkt';
       const occ60Txt = cv.me_occ60 != null && cv.mkt_occ60 != null ? ` (${cv.me_occ60}% vs ${cv.mkt_occ60}%)` : '';
       const rankTxt = cv.comp_rank ? `#${cv.comp_rank.rank} of ${cv.comp_rank.total}${cv.comp_rank.me_booked30 != null ? ` (${cv.comp_rank.me_booked30}/30n)` : ''}` : '—';
+      const rgiExplain = cv.rgi != null && cv.mpi30 != null && cv.adr_index != null && cv.me_occ30 != null && cv.mkt_occ30 != null
+        ? `Your revenue per available night is ${Math.round(cv.rgi * 100)}% of the Breck 3BR market average because ${cv.me_occ30}% occupancy (${cv.mpi30.toFixed(2)}× the ${cv.mkt_occ30}% market average) times a ${cv.adr_index.toFixed(2)}× rate index (${usd(cv.me_adr)} vs ${usd(cv.mkt_adr)}) equals ${cv.rgi.toFixed(2)}×.`
+        : '1.00× = Breckenridge 3BR market average.';
       return `<div class="card"><h3>Price vs. Occupancy Position ${L('REAL')}</h3>
         <div class="mgrid3">
           <div class="mcell"><span>30d Occupancy</span>${badge(cv.mpi30)}<em>${occ30Sub}</em></div>
           <div class="mcell"><span>Nightly Price</span>${badge(cv.adr_index)}<em>${adrSub}</em></div>
-          <div class="mcell"><span>Revenue Score</span>${badge(cv.rgi)}<em>Occ × Price (RGI)</em></div>
+          <div class="mcell"><span>Revenue Score</span>${badge(cv.rgi)}<em>Occupancy × Price (RGI)</em></div>
         </div>
         <div class="rlist">
           <div class="rrow"><span>Next 60-Day Occupancy vs. Market${occ60Txt}</span>${badge(cv.mpi60)}</div>
           <div class="rrow"><span>Booked Nights Rank vs. Your 10 Comps (30d)</span><b>${rankTxt}</b></div>
           <div class="rrow"><span class="${diagCls}"><b>${esc(cv.diagnosis)}</b></span></div>
         </div>
-        <div class="note">1.00× = Breckenridge 3BR market average. Comp calendars include owner blocks as unavailable nights.</div></div>`;
+        <div class="note">${esc(rgiExplain)} Comp calendars include owner blocks as unavailable nights.</div></div>`;
     })() : '';
 
     const cancelCard = cn ? (() => {
@@ -468,7 +471,7 @@ const P = {
       <div class="card"><div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property (3BR A-Frame / Cabin / Chalet)</th><th>Area</th><th>${allIn ? '3n Weekend Total' : 'This weekend'}</th><th>${allIn ? '3n (30d avg)' : '30-day avg'}</th><th>${allIn ? '3n (60d avg)' : '60-day avg'}</th><th>7d change</th><th>$ diff vs Breckhaus</th><th>% diff</th><th>Booked next 30</th></tr></thead>
       <tbody>${rows.length ? line(rows[0]) + refRowHtml + rows.slice(1).map(line).join('') : ''}</tbody></table></div>
       <div class="note">${esc(modeNote)}</div>
-      ${rp ? `<div class="sumline"><b>Market (${esc(mkt3)} ${L('SNAPSHOT')} ${esc(md(B.sources.revenue_pulse.as_of))}):</b> 3BR ADR ${usd(rp.adr.mkt3)}, occ ${rp.occ.mkt3}%, booked 60d ${rp.booked60.mkt}% · 4BR ADR ${usd(rp.adr.mkt4)}, occ ${rp.occ.mkt4}% · Breckhaus ADR ${usd(rp.adr.me)}, occ ${rp.occ.me}%, booked 60d ${rp.booked60.me}%. <b>Sauna:</b> ${esc(rp.sauna)} core comps have one${(B.tenant.amenities || []).includes('sauna') ? ', you do' : ''}.</div>` : ''}</div>
+      ${rp ? `<div class="sumline"><b>Market (${esc(mkt3)} ${L('SNAPSHOT')} ${esc(md(B.sources.revenue_pulse.as_of))}):</b> 3BR ADR ${usd(rp.adr.mkt3)}, occupancy ${rp.occ.mkt3}%, booked 60d ${rp.booked60.mkt}% · 4BR ADR ${usd(rp.adr.mkt4)}, occupancy ${rp.occ.mkt4}% · Breckhaus ADR ${usd(rp.adr.me)}, occupancy ${rp.occ.me}%, booked 60d ${rp.booked60.me}%. <b>Sauna:</b> ${esc(rp.sauna)} core comps have one${(B.tenant.amenities || []).includes('sauna') ? ', you do' : ''}.</div>` : ''}</div>
       ${plFeedCard()}</section>`;
   },
 

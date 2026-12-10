@@ -311,7 +311,7 @@ async function bundle(env, s, ctx, url) {
       }
       const dm = dyd('daily_moves'), bi = dyd('borrowed_ideas');
       const ds = T.snap.daily_alerts ? { date: T.snap.daily_alerts.data.date, as_of: T.snap.daily_alerts.as_of, stale: !da, pace: T.snap.daily_alerts.data.pace || null } : null;
-      const peaks = mk ? mk.data.occ_peaks.map((p) => ({ date: p.date, what: `market occ ${p.occupancy}%` })) : [];
+      const peaks = mk ? mk.data.occ_peaks.map((p) => ({ date: p.date, what: `market occupancy ${p.occupancy}%` })) : [];
       const [wx, traffic, trends, demandPublic] = await Promise.all([
         getWeather(env, today),
         getTraffic(env, T.tenant, T.snap),

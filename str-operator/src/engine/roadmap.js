@@ -65,6 +65,8 @@ export const STANDING_RULES = [
   "No outbound message without a yes",
   "Approved items become handoffs; nothing auto-executes",
   "No automated PriceLabs or Hospitable pricing updates — owner Authorize/Approve required",
+  "Lodging tax never auto-remits; Avalara rates are advisory until Approve",
+  "Demand drafts (min-stay / channel-mix / off-market) never auto-write calendars",
   "Hospitable token stays read-only",
   "Permit watches belong to Master Chief only",
 ];
@@ -92,7 +94,8 @@ export function roadmapStatus() {
     next_allowed_without_new_yes: [
       "Curate real comps",
       "Store Hospitable + PriceLabs keys",
-      "Use the approval queue on / for pricing + guest vetting",
+      "Optionally store Avalara MyLodgeTax + demand feed keys",
+      "Use the approval queue on / for pricing, tax, demand, and guest vetting",
     ],
     blocked_until_yes: deferred.map((phase) => `Phase ${phase.id}: ${phase.name}`),
   };

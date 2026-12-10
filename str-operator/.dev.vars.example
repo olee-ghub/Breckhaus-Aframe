@@ -1,5 +1,7 @@
 # Copy to .dev.vars for `wrangler dev` only. Leave values empty to stay on stubs.
 # Do not commit .dev.vars. Do not paste real tokens into source, logs, or this example.
+#
+# === Required for live calendar + comps ===
 # Same kind of read-only Hospitable PAT the site worker uses for calendar pulls.
 HOSPITABLE_API_KEY=
 # Optional override. Defaults to the Breckhaus property UUID already used on the site.
@@ -9,7 +11,20 @@ PRICELABS_API_KEY=
 # PRICELABS_LISTING_ID=1419246
 # PRICELABS_PMS=smartbnb
 # PRICELABS_BEDROOM_CATEGORY=3
-# Optional / not on the secure form (jobs stub without these):
+#
+# === Lodging tax (Avalara MyLodgeTax — US front-runner) ===
+# AVALARA_MYLODGETAX_API_KEY=
+# AVALARA_MYLODGETAX_LOCATION_ID=
+#
+# === Demand layer (events / weather / roads / flights) ===
+# OPEN_METEO_ENABLED=1          # keyless Open-Meteo weather hazards
+# OPENWEATHER_API_KEY=          # optional commercial weather
+# CDOT_COTRIP_API_KEY=          # Colorado road closures
+# AVIATIONSTACK_API_KEY=        # DEN/ASE flight trends
+# FLIGHTAWARE_API_KEY=          # alternate flight trends
+# TICKETMASTER_API_KEY=         # Discovery events beyond GoBreck samples
+#
+# === Optional / not on the secure form (jobs stub without these) ===
 # TOUCHSTAY_API_KEY=      # empty connector; guidebook not pulled
 # GROKBOT_API_KEY=        # xAI API for live normalize only; Cursor Grokbot ≠ this
 # GEMINI_API_KEY=

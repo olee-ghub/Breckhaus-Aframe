@@ -1385,3 +1385,117 @@ test("hard rule: PriceLabs undercuts never auto-apply; ask decreases need owner 
   assert.equal(open16.asking_cents, 10000);
   void night16;
 });
+
+test("lodging tax engine detects US vs Spain regimes and never remits", async () => {
+  const { detectJurisdiction, buildLodgingTaxSnapshot, buildTaxActionDrafts, normalizeAvalaraTaxPayload, SAMPLE_BRECKENRIDGE_STACK } = await import("../src/engine/tax.js");
+  const { resolveLocationProfile, TAX_REGIMES, SPAIN_TOURIST_PROFILE_TEMPLATE } = await import("../src/engine/locationProfile.js");
+
+  const us = detectJurisdiction(resolveLocationProfile({ propertyId: "breckhaus-aframe" }));
+  assert.equal(us.regime, TAX_REGIMES.us_lodging);
+  assert.equal(us.provider_preference, "avalara_mylodgetax");
+  assert.equal(us.jurisdiction_hint, "us-co-summit-breckenridge");
+
+  const spain = detectJurisdiction(resolveLocationProfile({
+    propertyId: "madrid-flat",
+    profile: { ...SPAIN_TOURIST_PROFILE_TEMPLATE, locality: "Madrid" },
+  }));
+  assert.equal(spain.regime, TAX_REGIMES.spain_tourist_iva);
+
+  const sample = buildLodgingTaxSnapshot({ propertyId: "breckhaus-aframe" });
+  assert.equal(sample.remittance_allowed, false);
+  assert.equal(sample.live, false);
+  assert.equal(sample.stack.total_rate_bps, SAMPLE_BRECKENRIDGE_STACK.total_rate_bps);
+  assert.ok(sample.stack.components.length >= 4);
+
+  const avalaraStack = normalizeAvalaraTaxPayload({
+    totalRate: 12.275,
+    taxes: [
+      { name: "State", rate: 2.9, authority: "CO" },
+      { name: "Town", rate: 3.4, authority: "Breck" },
+    ],
+  }, { locationId: "loc-1" });
+  assert.equal(avalaraStack.total_rate_label, "12.275%");
+  assert.equal(avalaraStack.components.length, 2);
+
+  const live = buildLodgingTaxSnapshot({
+    propertyId: "breckhaus-aframe",
+    avalara: { connected: true, location_id: "loc-1", stack: avalaraStack, marketplace: "direct" },
+  });
+  assert.equal(live.live, true);
+  assert.equal(live.provider, "avalara_mylodgetax");
+  assert.equal(live.remittance_allowed, false);
+
+  const drafts = buildTaxActionDrafts({ tax: sample, weekStart: "2026-12-14" });
+  assert.ok(drafts.length >= 1);
+  assert.ok(drafts.every((d) => d.domain === "tax" && d.guardrails.remittance_allowed === false));
+  assert.ok(drafts.every((d) => isValidActionDraft(d)));
+});
+
+test("demand layer stages min-stay and channel drafts behind approval", async () => {
+  const { buildDemandSnapshot, buildDemandActionDrafts } = await import("../src/engine/demand.js");
+  const week = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"];
+  const nights = week.map((night) => ({
+    night,
+    status: ["2026-12-14", "2026-12-15", "2026-12-18"].includes(night) ? "booked" : "open",
+    asking_cents: 45000,
+  }));
+  const events = [{
+    id: "ullr",
+    name: "Breckenridge Ullr Fest",
+    starts_on: "2026-12-17",
+    ends_on: "2026-12-19",
+    detail: "Pray-for-snow festival",
+    source: "https://gobreck.com/event/ullr-fest/",
+    confidence: "needs_review",
+  }];
+  const demand = buildDemandSnapshot({ week, nights, events });
+  assert.ok(demand.signals.some((s) => s.kind === "event"));
+  assert.equal(demand.auto_apply_allowed, false);
+  assert.ok(demand.pressure_score >= 1);
+
+  const drafts = buildDemandActionDrafts({ demand, weekStart: "2026-12-14" });
+  assert.ok(drafts.length >= 1);
+  assert.ok(drafts.every((d) => d.domain === "demand"));
+  assert.ok(drafts.every((d) => d.guardrails.price_changes_allowed === false));
+  assert.ok(drafts.every((d) => d.guardrails.calendar_writes_allowed === false));
+  assert.ok(drafts.every((d) => isValidActionDraft(d)));
+  assert.ok(drafts.some((d) => /min-stay|channel|off-market|demand/i.test(d.proposed_action)));
+});
+
+test("dashboard one-sheet exposes tax, demand, authorize zones; APIs return snapshots", async () => {
+  const client = await app();
+  const dash = await client.get("/");
+  assert.equal(dash.status, 200);
+  const html = await dash.text();
+  assert.match(html, /Owner authorize|Approval queue/i);
+  assert.match(html, /Automated suggestions|Top moves/i);
+  assert.match(html, /Tax engine|Lodging tax/i);
+  assert.match(html, /Demand layer|Pressure/i);
+  assert.match(html, /Credential bridge/i);
+  assert.match(html, /never auto-reprices|Owner Authorize required|Hard rule/i);
+
+  const tax = await (await client.get("/api/tax")).json();
+  assert.equal(tax.detection.regime, "us_lodging");
+  assert.equal(tax.remittance_allowed, false);
+  assert.ok(tax.stack.total_rate_label);
+
+  const demand = await (await client.get("/api/demand")).json();
+  assert.ok(Array.isArray(demand.signals));
+  assert.equal(demand.auto_apply_allowed, false);
+
+  const creds = await (await client.get("/api/credentials")).json();
+  assert.ok(creds.bridge.some((row) => row.name === "HOSPITABLE_API_KEY" && row.required));
+  assert.ok(creds.bridge.some((row) => row.name === "AVALARA_MYLODGETAX_API_KEY"));
+  assert.ok(creds.bridge.some((row) => row.name === "PriceLabs-Cortana MCP"));
+
+  const actions = await (await client.get("/api/actions")).json();
+  assert.ok(actions.approval_queue.some((d) => d.domain === "tax"));
+  assert.ok(actions.approval_queue.some((d) => d.domain === "demand"));
+  assert.ok(actions.actions.every((d) => d.guardrails.price_changes_allowed === false));
+
+  const status = await (await client.get("/api/status")).json();
+  assert.equal(status.secrets.length, 2);
+  assert.ok(status.optional_secrets.some((s) => s.name === "AVALARA_MYLODGETAX_API_KEY"));
+  assert.ok(status.connectors.some((c) => c.vendor === "avalara_mylodgetax"));
+  assert.ok(status.connectors.some((c) => c.vendor === "demand_feeds"));
+});

@@ -1,3 +1,4 @@
+import { avalaraConfigured } from "./avalara.js";
 import { readSecret } from "../secrets.js";
 
 export const CONNECTORS = [
@@ -12,6 +13,18 @@ export const CONNECTORS = [
     secret: "PRICELABS_API_KEY",
     instructions:
       "Read-only PriceLabs comps connector. Store PRICELABS_API_KEY, then sync to pull nearby 3BR percentiles (25th/50th/75th/90th), median booked rates, neighborhood occupancy, and recommended prices. Never pushes rates or overrides.",
+  },
+  {
+    vendor: "avalara_mylodgetax",
+    secret: "AVALARA_MYLODGETAX_API_KEY",
+    instructions:
+      "Avalara MyLodgeTax front-runner for US lodging tax. Store AVALARA_MYLODGETAX_API_KEY and AVALARA_MYLODGETAX_LOCATION_ID for daily owner tax rates. Never auto-files or remits — tax drafts stay in the approval queue.",
+  },
+  {
+    vendor: "demand_feeds",
+    secret: "OPEN_METEO_ENABLED",
+    instructions:
+      "Demand layer: set OPEN_METEO_ENABLED=1 for keyless weather; optional CDOT_COTRIP_API_KEY, AVIATIONSTACK_API_KEY / FLIGHTAWARE_API_KEY, TICKETMASTER_API_KEY. Recommendations (min-stay, channel-mix, off-market) require owner Approve.",
   },
   {
     vendor: "touchstay",
@@ -78,6 +91,52 @@ export function connectorStatus(env, extras = {}) {
               error: sync.ok === false ? (sync.error ?? null) : null,
             }
           : null,
+      };
+    }
+    if (connector.vendor === "avalara_mylodgetax") {
+      const ready = avalaraConfigured(env);
+      const sync = extras.avalara ?? null;
+      const live = Boolean(sync?.connected);
+      let status = "disconnected";
+      if (live) status = "connected";
+      else if (ready) status = "ready";
+      return {
+        vendor: connector.vendor,
+        status,
+        read_only: true,
+        live,
+        instructions: connector.instructions,
+        key_configured: ready,
+        last_sync: sync
+          ? {
+              ok: Boolean(sync.connected),
+              code: sync.code ?? null,
+              error: sync.connected ? null : (sync.message ?? null),
+            }
+          : null,
+      };
+    }
+    if (connector.vendor === "demand_feeds") {
+      const meteo = Boolean(readSecret(env, "OPEN_METEO_ENABLED"));
+      const anyDemandKey = meteo
+        || Boolean(readSecret(env, "OPENWEATHER_API_KEY"))
+        || Boolean(readSecret(env, "CDOT_COTRIP_API_KEY"))
+        || Boolean(readSecret(env, "AVIATIONSTACK_API_KEY"))
+        || Boolean(readSecret(env, "FLIGHTAWARE_API_KEY"))
+        || Boolean(readSecret(env, "TICKETMASTER_API_KEY"));
+      const sync = extras.demand ?? null;
+      const live = Boolean(sync?.live);
+      let status = "disconnected";
+      if (live) status = "connected";
+      else if (anyDemandKey) status = "ready";
+      return {
+        vendor: connector.vendor,
+        status,
+        read_only: true,
+        live,
+        instructions: connector.instructions,
+        key_configured: anyDemandKey,
+        last_sync: null,
       };
     }
     return {

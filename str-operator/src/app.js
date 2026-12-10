@@ -22,7 +22,7 @@ import {
   loadPriceLabsSnapshots,
   recordFeedback,
 } from "./repo.js";
-import { secretStatus } from "./secrets.js";
+import { credentialBridgeStatus, optionalSecretStatus, secretStatus } from "./secrets.js";
 import {
   DEFAULT_PROPERTY_ID,
   buildOnePagerMetrics,
@@ -94,6 +94,8 @@ async function readForm(request) {
 function statusOf(env, extras = {}) {
   return {
     secrets: secretStatus(env),
+    optional_secrets: optionalSecretStatus(env),
+    credential_bridge: credentialBridgeStatus(env),
     connectors: connectorStatus(env, extras),
     feedback: feedbackStatus(extras.learning ?? null),
     providers: {
@@ -161,6 +163,34 @@ export async function handle(request, ctx) {
         actions: workspace.plan.actions,
         approval_queue: workspace.plan.approval_queue ?? [],
         guardrails: workspace.plan.guardrails ?? { by_night: {}, flagged_nights: [] },
+        tax: workspace.plan.tax ?? null,
+        demand: workspace.plan.demand ?? null,
+      });
+    }
+    if (request.method === "GET" && url.pathname === "/api/tax") {
+      const workspace = await weeklyPlan(ctx.store, env, {
+        allowLive: false,
+        fetchImpl: ctx.fetchImpl,
+        propertyId: scope.propertyId,
+        week: scope.week,
+      });
+      return json(workspace.plan.tax ?? { error: "tax_unavailable" });
+    }
+    if (request.method === "GET" && url.pathname === "/api/demand") {
+      const workspace = await weeklyPlan(ctx.store, env, {
+        allowLive: false,
+        fetchImpl: ctx.fetchImpl,
+        propertyId: scope.propertyId,
+        week: scope.week,
+      });
+      return json(workspace.plan.demand ?? { error: "demand_unavailable" });
+    }
+    if (request.method === "GET" && url.pathname === "/api/credentials") {
+      return json({
+        property_id: scope.propertyId,
+        required: secretStatus(env),
+        optional: optionalSecretStatus(env),
+        bridge: credentialBridgeStatus(env),
       });
     }
     if (request.method === "GET" && url.pathname === "/api/handoffs") {

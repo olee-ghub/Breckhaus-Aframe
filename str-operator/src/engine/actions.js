@@ -1,7 +1,7 @@
 // Shared Action Draft contract for Phase 1-6 approval queues (portable into breckhaus-dash).
 // Pure JavaScript: plain JSON in, plain JSON out. Zero DB, HTTP, or Node dependencies.
 
-export const ACTION_DOMAINS = ["pricing", "marketing", "curation", "guest_draft"];
+export const ACTION_DOMAINS = ["pricing", "marketing", "curation", "guest_draft", "tax", "demand"];
 export const ACTION_OWNER_BOTS = ["revenue_pulse", "master_chief", "cortana", "heimdall"];
 export const ACTION_SEVERITIES = ["high", "medium", "low"];
 export const ACTION_STATUSES = ["pending", "approved", "dismissed", "handoff_written"];
@@ -73,7 +73,12 @@ export function createActionDraft({
       send_allowed: false,
       price_changes_allowed: false,
       external_rate_writes_allowed: false,
-      human_authorization_required: safeDomain === "pricing" || safeDomain === "guest_draft",
+      calendar_writes_allowed: false,
+      remittance_allowed: false,
+      human_authorization_required: safeDomain === "pricing"
+        || safeDomain === "guest_draft"
+        || safeDomain === "tax"
+        || safeDomain === "demand",
     },
     status: safeStatus,
     decided_by: safeActor,

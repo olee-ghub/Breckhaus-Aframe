@@ -166,18 +166,26 @@ function approvalQueueForm({ draft, returnTo = "/" }) {
 export function dashboardPage({ workspace, plan, summary, status, notice, readiness }) {
   const pl = plan.price_labs;
   const learning = plan.learning;
+  const tax = plan.tax ?? null;
+  const demand = plan.demand ?? null;
   const calLive = Boolean(summary?.calendar_live);
   const plLive = Boolean(pl?.connected);
   const plAvg = pl?.week_avg ?? null;
   const openDatesShort = (summary?.pace?.open_dates ?? []).map((date) => shortDate(date)).join(", ");
+  const queue = plan.approval_queue ?? [];
+  const ownerQueue = queue.filter((draft) => (
+    draft.domain === "pricing" || draft.domain === "guest_draft" || draft.domain === "tax" || draft.domain === "demand"
+  ));
+  const pricingQueue = ownerQueue.filter((d) => d.domain === "pricing");
+  const taxQueue = ownerQueue.filter((d) => d.domain === "tax");
+  const demandQueue = ownerQueue.filter((d) => d.domain === "demand");
+  const guestQueue = ownerQueue.filter((d) => d.domain === "guest_draft");
 
-  // KPI 1: Pace
   const kpiPaceMain = `${plan.pace.booked}/${plan.pace.nights} booked`;
   const kpiPaceSub = plan.pace.open > 0
     ? `${plan.pace.open} open: ${openDatesShort}`
     : "Fully booked this week";
 
-  // KPI 2: Open Ask vs PriceLabs P50
   const kpiPriceMain = plLive && plAvg?.asking_cents != null
     ? formatDollarsCompact(plAvg.asking_cents)
     : (summary?.avg_open_ask_cents != null ? formatDollarsCompact(summary.avg_open_ask_cents) : "—");
@@ -185,7 +193,6 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
     ? `${plAvg.delta_vs_p50_label ?? "±$0"} vs ${formatDollarsCompact(plAvg.p50_cents)} P50${plAvg.rec_price_cents != null ? ` · PL rec ${formatDollarsCompact(plAvg.rec_price_cents)}` : ""}`
     : (summary?.avg_open_ask_cents != null ? "Avg open ask · sync PriceLabs for P50 gap" : "No open asking rates on file");
 
-  // KPI 3: Market Occupancy (PriceLabs 3BR)
   const kpiOccMain = plLive && plAvg?.occupancy_pct != null
     ? `${Math.round(plAvg.occupancy_pct)}%`
     : "—";
@@ -196,7 +203,6 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
     ? [occDeltaText, pl.listings_used != null ? `${pl.listings_used} 3BR comps` : null].filter(Boolean).join(" · ") || "Live PriceLabs occ"
     : "Sync PriceLabs for 3BR market occ";
 
-  // KPI 4: Self-Learning Signal
   const convCount = learning?.counts?.conversions ?? 0;
   const stalledCount = learning?.counts?.stalled_open ?? 0;
   const syncCount = learning?.counts?.hospitable_syncs ?? 0;
@@ -210,7 +216,40 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
         ? `${syncCount} Hospitable sync${syncCount === 1 ? "" : "s"} · waiting for open→booked delta`
         : "Sync Hospitable 2× or log a move");
 
-  // Top Ranked Moves (concise + concrete)
+  const taxRate = tax?.stack?.total_rate_label || "—";
+  const demandLabel = demand?.pressure_label || "quiet";
+
+  const DOMAIN_LABEL = {
+    pricing: "Pricing",
+    guest_draft: "Guest vetting",
+    tax: "Lodging tax",
+    demand: "Demand ops",
+    marketing: "Marketing",
+    curation: "Curation",
+  };
+
+  function renderQueueItems(drafts) {
+    if (!drafts.length) return `<p class="muted empty-queue">Clear — nothing waiting.</p>`;
+    return `<ol class="brief-moves queue-list">${drafts.map((draft) => {
+      const guard = draft.handoff_payload?.guardrails;
+      const guardBits = guard?.breaches?.length
+        ? guard.breaches.map((row) => `<span class="tag tag-todo">${escapeHtml(row.rule)}</span>`).join(" ")
+        : "";
+      return `<li class="queue-item domain-${escapeHtml(draft.domain)}">
+        <div class="move-head">
+          <span class="tag tag-${escapeHtml(draft.severity)}">${escapeHtml(draft.severity)}</span>
+          <span class="tag tag-domain">${escapeHtml(DOMAIN_LABEL[draft.domain] || draft.domain)}</span>
+          <strong>${escapeHtml(shortDate(draft.target_date))}</strong>
+          <span class="muted">${escapeHtml(draft.owner_bot)}</span>
+          ${guardBits}
+        </div>
+        <p class="move-line"><strong>${escapeHtml(draft.title)}</strong></p>
+        <p class="queue-action-line">${escapeHtml(draft.proposed_action)}</p>
+        ${approvalQueueForm({ draft, returnTo: "/" })}
+      </li>`;
+    }).join("")}</ol>`;
+  }
+
   const movesHtml = plan.items.length
     ? `<ol class="brief-moves">${plan.items.map((item) => {
         const plN = item.pricelabs;
@@ -238,12 +277,24 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
           </div>
           <p class="move-line"><strong>${escapeHtml(item.what)}</strong> ${escapeHtml(item.move)}</p>
           ${learnedLine}
-          ${quickFeedbackForm({ night: item.date, returnTo: "/" })}
+          <div class="move-actions">
+            <a class="button ghost tight" href="/week">Edit ask / authorize</a>
+            ${quickFeedbackForm({ night: item.date, returnTo: "/" })}
+          </div>
         </li>`;
       }).join("")}</ol>`
     : `<p class="muted">No open nights in this week. Every night is booked.</p>`;
 
-  // PriceLabs Live Comps Table (concrete per-night figures)
+  const taxComponents = (tax?.stack?.components ?? []).map((row) => (
+    `<tr><td>${escapeHtml(row.label)}</td><td>${escapeHtml((row.rate_bps / 1000).toFixed(3).replace(/\.?0+$/, ""))}%</td><td class="muted">${escapeHtml(row.collector)}</td></tr>`
+  )).join("");
+
+  const demandSignalsHtml = (demand?.signals ?? []).length
+    ? `<ul class="tight-list">${demand.signals.slice(0, 6).map((signal) => (
+        `<li><span class="tag tag-${escapeHtml(signal.severity)}">${escapeHtml(signal.kind)}</span> <strong>${escapeHtml(signal.title)}</strong> — ${escapeHtml(signal.detail)}${signal.live ? " · live" : " · sample"}</li>`
+      )).join("")}</ul>`
+    : `<p class="muted">No demand flags beyond a quiet week.</p>`;
+
   const plRows = plLive
     ? (pl.comps.filter((row) => row.status === "open").length ? pl.comps.filter((row) => row.status === "open") : pl.comps)
     : [];
@@ -275,16 +326,14 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
         </table>
       </div>
       <p class="foot-note">${escapeHtml(pl.listings_used ?? "?")} nearby 3BR listings (${escapeHtml(pl.neighborhood_source || "PriceLabs")}) · Listing ${escapeHtml(pl.listing_id)} · Read-only</p>`
-    : `<p>No live PriceLabs snapshot yet for this week. Store <code>PRICELABS_API_KEY</code> and sync to benchmark every open night against nearby 3BR 25th/50th/75th percentiles, median booked rate, and market occupancy.</p>
+    : `<p class="muted">Store <code>PRICELABS_API_KEY</code> and sync for live 3BR comps.</p>
       <div class="inline-actions">
         <form method="post" action="/connectors/pricelabs/sync">
           <input type="hidden" name="return_to" value="/">
-          <button type="submit">Sync PriceLabs comps</button>
+          <button type="submit">Sync PriceLabs</button>
         </form>
-        <a class="button ghost" href="/connectors">Connector settings</a>
       </div>`;
 
-  // Self-Learning Brief Card (signal hit rates + calibration + curation tweaks + recent outcomes)
   const signalRows = ["undercutting", "sold_out", "shared_slow_date"].map((sig) => {
     const row = learning?.by_signal?.[sig];
     const total = row?.total_outcomes ?? 0;
@@ -299,34 +348,6 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
     </tr>`;
   }).join("");
 
-  const curationList = (learning?.curation_insights ?? []).slice(0, 3).map((item) => (
-    `<li><strong>${escapeHtml(item.title)}</strong> — ${escapeHtml(item.detail)}</li>`
-  )).join("");
-
-  const recentList = (learning?.recent_events ?? []).slice(0, 4).map((ev) => {
-    const label = ev.event_type === "booking_conversion"
-      ? "open → booked"
-      : ev.event_type === "cancellation_reopened"
-        ? "booked → open"
-        : ev.event_type === "stalled_open"
-          ? "stalled open"
-          : (ev.action ? ev.action.replaceAll("_", " ") : "note");
-    const rate = ev.asking_cents != null ? ` · ${formatDollarsCompact(ev.asking_cents)}` : "";
-    const delta = ev.delta_vs_p50_label ? ` (${ev.delta_vs_p50_label} vs P50)` : "";
-    return `<li><strong>${escapeHtml(shortDate(ev.night))}</strong> · ${escapeHtml(label)}${escapeHtml(rate)}${escapeHtml(delta)}</li>`;
-  }).join("");
-
-  const learningCard = `
-    <p class="cal-line"><strong>Calibration:</strong> ${escapeHtml(learning?.pricing_calibration?.summary || "No outcomes recorded yet.")}</p>
-    <table class="data-table compact">
-      <thead><tr><th>Signal</th><th>Booked rate</th><th>Clearing level</th></tr></thead>
-      <tbody>${signalRows}</tbody>
-    </table>
-    ${curationList ? `<h3>Curation &amp; readiness signals</h3><ul class="tight-list">${curationList}</ul>` : ""}
-    ${recentList ? `<h3>Recent tracked outcomes</h3><ul class="tight-list">${recentList}</ul>` : ""}
-  `;
-
-  // Readiness Strip
   const checklist = (readiness?.checklist ?? []).map((item) => (
     `<li class="check-row"><span class="tag ${item.ready ? "tag-ready" : "tag-todo"}">${item.ready ? "Ready" : "Todo"}</span> <span><strong>${escapeHtml(item.label)}</strong> — ${escapeHtml(item.detail)}</span></li>`
   )).join("");
@@ -336,93 +357,142 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
     `<span class="pill">${escapeHtml(row.name)} · ${(row.similarity * 100).toFixed(0)}%</span>`
   )).join("");
 
-  const bannerText = calLive || plLive
-    ? `Week of ${formatDate(plan.week_start)}. Live read-only feeds active (${[calLive ? "Hospitable calendar" : null, plLive ? `PriceLabs ${pl.listings_used ?? ""} 3BR comps` : null].filter(Boolean).join(" + ")}). Suggestions only — nothing is auto-posted or repriced.`
+  const bridgeGaps = (status?.credential_bridge ?? [])
+    .filter((row) => row.required && row.configured === false)
+    .map((row) => `<li><code>${escapeHtml(row.name)}</code> — ${escapeHtml(row.unlocks)}</li>`)
+    .join("");
+
+  const bannerText = [
+    calLive ? "Hospitable calendar" : null,
+    plLive ? `PriceLabs ${pl.listings_used ?? ""} comps` : null,
+    tax?.live ? "Avalara tax" : null,
+    demand?.feeds?.weather?.connected ? "live weather" : null,
+  ].filter(Boolean).length
+    ? `Week of ${formatDate(plan.week_start)}. Live read-only: ${[
+        calLive ? "Hospitable" : null,
+        plLive ? "PriceLabs" : null,
+        tax?.live ? "Avalara" : null,
+        demand?.feeds?.weather?.connected ? "weather" : null,
+      ].filter(Boolean).join(" + ")}. Owner Authorize required — nothing auto-reprices, remits, or posts.`
     : undefined;
 
   const body = `
-    <section class="brief-header">
+    <section class="sheet-chrome">
       <div>
-        <h1>One-pager brief · ${escapeHtml(shortDate(plan.week_start))}–${escapeHtml(shortDate(plan.week_end))}</h1>
+        <p class="eyebrow">One-pager brief · Operation sheet</p>
+        <h1>Breckhaus · ${escapeHtml(shortDate(plan.week_start))}–${escapeHtml(shortDate(plan.week_end))}</h1>
         <p class="status-pills">
-          <span class="tag ${calLive ? "tag-ready" : "tag-todo"}">Calendar: ${calLive ? "Live Hospitable" : "Sample"}</span>
-          <span class="tag ${plLive ? "tag-ready" : "tag-todo"}">PriceLabs: ${plLive ? `Live · ${pl.listings_used ?? "?"} comps` : "Not synced"}</span>
-          <span class="tag ${learning?.maturity === "active" ? "tag-ready" : "tag-neutral"}">Learning: ${escapeHtml(learning?.maturity || "cold")} (${learning?.counts?.total_events ?? 0} events)</span>
-          <span class="tag ${readiness?.ready ? "tag-ready" : "tag-todo"}">Readiness: ${readiness?.ready_count ?? 0}/${readiness?.total_count ?? 0}</span>
+          <span class="tag ${calLive ? "tag-ready" : "tag-todo"}">Calendar ${calLive ? "live" : "sample"}</span>
+          <span class="tag ${plLive ? "tag-ready" : "tag-todo"}">PriceLabs ${plLive ? "live" : "off"}</span>
+          <span class="tag ${tax?.live ? "tag-ready" : "tag-neutral"}">Tax ${tax?.live ? "Avalara" : "advisory"}</span>
+          <span class="tag tag-${demandLabel === "elevated" ? "todo" : demandLabel === "moderate" ? "neutral" : "ready"}">Demand ${escapeHtml(demandLabel)}</span>
+          <span class="tag ${ownerQueue.length ? "tag-todo" : "tag-ready"}">${ownerQueue.length} to authorize</span>
         </p>
       </div>
-      <div class="inline-actions">
-        <form method="post" action="/week/refresh">
-          <input type="hidden" name="return_to" value="/">
-          <button type="submit">Refresh live data</button>
-        </form>
-        <a class="button ghost" href="/week">Full weekly plan</a>
+      <div class="sheet-actions">
+        <nav class="jump-nav" aria-label="On this sheet">
+          <a href="#authorize">Authorize</a>
+          <a href="#suggestions">Suggestions</a>
+          <a href="#tax-demand">Tax &amp; demand</a>
+          <a href="#comps-learn">Comps</a>
+          <a href="#readiness">Readiness</a>
+        </nav>
+        <div class="inline-actions">
+          <form method="post" action="/week/refresh">
+            <input type="hidden" name="return_to" value="/">
+            <button type="submit">Refresh live data</button>
+          </form>
+          <a class="button ghost" href="/week">Ask rates</a>
+          <a class="button ghost" href="/vetting">Vetting</a>
+        </div>
       </div>
     </section>
 
-    <section class="kpi-grid" aria-label="Key metrics">
-      <article class="kpi-card">
-        <p class="kpi-label">Your pace</p>
-        <p class="kpi-value">${escapeHtml(kpiPaceMain)}</p>
-        <p class="kpi-sub">${escapeHtml(kpiPaceSub)}</p>
-      </article>
-      <article class="kpi-card">
-        <p class="kpi-label">Open ask vs. P50</p>
-        <p class="kpi-value">${escapeHtml(kpiPriceMain)}</p>
-        <p class="kpi-sub">${escapeHtml(kpiPriceSub)}</p>
-      </article>
-      <article class="kpi-card">
-        <p class="kpi-label">3BR market occ</p>
-        <p class="kpi-value">${escapeHtml(kpiOccMain)}</p>
-        <p class="kpi-sub">${escapeHtml(kpiOccSub)}</p>
-      </article>
-      <article class="kpi-card">
-        <p class="kpi-label">Self-learning</p>
-        <p class="kpi-value">${escapeHtml(kpiLearnMain)}</p>
-        <p class="kpi-sub">${escapeHtml(kpiLearnSub)}</p>
-      </article>
+    <section class="kpi-grid kpi-six" aria-label="Key metrics">
+      <article class="kpi-card"><p class="kpi-label">Pace</p><p class="kpi-value">${escapeHtml(kpiPaceMain)}</p><p class="kpi-sub">${escapeHtml(kpiPaceSub)}</p></article>
+      <article class="kpi-card"><p class="kpi-label">Ask vs P50</p><p class="kpi-value">${escapeHtml(kpiPriceMain)}</p><p class="kpi-sub">${escapeHtml(kpiPriceSub)}</p></article>
+      <article class="kpi-card"><p class="kpi-label">3BR occ</p><p class="kpi-value">${escapeHtml(kpiOccMain)}</p><p class="kpi-sub">${escapeHtml(kpiOccSub)}</p></article>
+      <article class="kpi-card"><p class="kpi-label">Lodging tax</p><p class="kpi-value">${escapeHtml(taxRate)}</p><p class="kpi-sub">${escapeHtml(tax?.provider === "avalara_mylodgetax" && tax?.live ? "Avalara live" : (tax?.stack?.label || "Advisory stack"))}</p></article>
+      <article class="kpi-card"><p class="kpi-label">Demand</p><p class="kpi-value">${escapeHtml(demandLabel)}</p><p class="kpi-sub">${escapeHtml(String(demand?.signals?.length ?? 0))} signals · score ${escapeHtml(String(demand?.pressure_score ?? 0))}</p></article>
+      <article class="kpi-card"><p class="kpi-label">Learning</p><p class="kpi-value">${escapeHtml(kpiLearnMain)}</p><p class="kpi-sub">${escapeHtml(kpiLearnSub)}</p></article>
     </section>
 
-    <section class="panel" id="approval-queue">
+    <section class="panel panel-owner" id="authorize">
       <div class="section-head">
-        <h2>Approval queue (${(plan.approval_queue ?? []).length})</h2>
+        <div>
+          <p class="zone-label">Owner authorize</p>
+          <h2>Approval queue (${ownerQueue.length})</h2>
+        </div>
         <a href="/api/actions">JSON →</a>
       </div>
-      <p class="muted">Approve writes a handoff for the owning bot. Pricing drafts never auto-update rates — PriceLabs/Hospitable suggestions under your current ask require this Approve (or an authorized manual ask edit). Guest-vetting drafts are copy-paste only; nothing is sent.</p>
-      ${(plan.approval_queue ?? []).length
-        ? `<ol class="brief-moves queue-list">${(plan.approval_queue ?? []).map((draft) => {
-            const guard = draft.handoff_payload?.guardrails;
-            const guardBits = guard?.breaches?.length
-              ? guard.breaches.map((row) => `<span class="tag tag-todo">${escapeHtml(row.rule)}</span>`).join(" ")
-              : '<span class="muted">No guardrail flags</span>';
-            return `<li>
-              <div class="move-head">
-                <span class="tag tag-${escapeHtml(draft.severity)}">${escapeHtml(draft.severity)}</span>
-                <strong>${escapeHtml(shortDate(draft.target_date))}</strong>
-                <span class="muted">${escapeHtml(draft.owner_bot)} · ${escapeHtml(draft.domain)}</span>
-                ${guardBits}
-              </div>
-              <p class="move-line"><strong>${escapeHtml(draft.title)}</strong> ${escapeHtml(draft.proposed_action)}</p>
-              <p class="move-learned">${escapeHtml(draft.rationale)}</p>
-              ${approvalQueueForm({ draft, returnTo: "/" })}
-            </li>`;
-          }).join("")}</ol>`
-        : `<p class="muted">No pending Action Drafts in this window. Refresh the week or open nights to refill the queue.</p>`}
+      <p class="zone-rule">Hard rule: pricing, tax remittance, min-stay, and channel moves never auto-apply. Approve → handoff · Dismiss → no handoff. Guest drafts stay copy-paste only.</p>
+      <div class="queue-buckets">
+        <details class="queue-bucket" open>
+          <summary>Pricing (${pricingQueue.length})</summary>
+          ${renderQueueItems(pricingQueue)}
+        </details>
+        <details class="queue-bucket" ${demandQueue.length ? "open" : ""}>
+          <summary>Demand ops (${demandQueue.length})</summary>
+          ${renderQueueItems(demandQueue)}
+        </details>
+        <details class="queue-bucket" ${taxQueue.length ? "open" : ""}>
+          <summary>Lodging tax (${taxQueue.length})</summary>
+          ${renderQueueItems(taxQueue)}
+        </details>
+        <details class="queue-bucket" ${guestQueue.length ? "open" : ""}>
+          <summary>Guest vetting (${guestQueue.length})</summary>
+          ${renderQueueItems(guestQueue)}
+        </details>
+      </div>
     </section>
 
-    <section class="panel">
+    <section class="panel panel-auto" id="suggestions">
       <div class="section-head">
-        <h2>Top moves (${plan.items.length} open night${plan.items.length === 1 ? "" : "s"})</h2>
-        <a href="/week">Edit asking rates &amp; IG drafts →</a>
+        <div>
+          <p class="zone-label">Automated suggestions</p>
+          <h2>Top moves (${plan.items.length} open)</h2>
+        </div>
+        <a href="/week">Authorize ask edits →</a>
       </div>
+      <p class="muted">Ranked reads only. To change an ask, use Weekly plan with Oliver/Kristine authorization — PriceLabs undercuts never silent-apply.</p>
       ${movesHtml}
     </section>
 
-    <div class="two-col">
+    <div class="two-col" id="tax-demand">
+      <section class="panel">
+        <div class="section-head">
+          <div>
+            <p class="zone-label">Tax engine</p>
+            <h2>${escapeHtml(tax?.stack?.label || "Lodging tax")}</h2>
+          </div>
+          <a href="/api/tax">JSON →</a>
+        </div>
+        <p class="cal-line">${escapeHtml(tax?.message || "Tax snapshot unavailable.")}</p>
+        <p class="muted">Regime <code>${escapeHtml(tax?.detection?.regime || "—")}</code> · Prefer <code>${escapeHtml(tax?.provider_preference || "—")}</code> · ${tax?.live ? "Live Avalara" : "Sample/public advisory"}</p>
+        ${taxComponents
+          ? `<div class="table-wrap"><table class="data-table compact"><thead><tr><th>Component</th><th>Rate</th><th>Collector</th></tr></thead><tbody>${taxComponents}</tbody></table></div>`
+          : ""}
+        <p class="foot-note">Never remits. Spot-check sources or connect Avalara MyLodgeTax.</p>
+      </section>
+      <section class="panel">
+        <div class="section-head">
+          <div>
+            <p class="zone-label">Demand layer</p>
+            <h2>Pressure ${escapeHtml(demandLabel)}</h2>
+          </div>
+          <a href="/api/demand">JSON →</a>
+        </div>
+        <p class="cal-line">${escapeHtml(demand?.message || "Demand snapshot unavailable.")}</p>
+        ${demandSignalsHtml}
+        <p class="foot-note">Feeds: events ${escapeHtml(demand?.feeds?.events?.provider || "—")} · weather ${escapeHtml(demand?.feeds?.weather?.provider || "—")} · roads ${escapeHtml(demand?.feeds?.roads?.provider || "—")} · flights ${escapeHtml(demand?.feeds?.flights?.provider || "—")}</p>
+      </section>
+    </div>
+
+    <div class="two-col" id="comps-learn">
       <section class="panel">
         <div class="section-head">
           <h2>PriceLabs live comps</h2>
-          <a href="/connectors">Sync / keys →</a>
+          <a href="/connectors">Keys →</a>
         </div>
         ${priceLabsCard}
       </section>
@@ -431,22 +501,41 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
           <h2>Self-learning brief</h2>
           <a href="/api/learning">JSON →</a>
         </div>
-        ${learningCard}
+        <p class="cal-line"><strong>Calibration:</strong> ${escapeHtml(learning?.pricing_calibration?.summary || "No outcomes yet.")}</p>
+        <table class="data-table compact">
+          <thead><tr><th>Signal</th><th>Booked rate</th><th>Clearing</th></tr></thead>
+          <tbody>${signalRows}</tbody>
+        </table>
+        ${(learning?.recent_events ?? []).length
+          ? `<h3>Recent tracked outcomes</h3><ul class="tight-list">${(learning.recent_events ?? []).slice(0, 4).map((ev) => {
+              const label = ev.event_type === "booking_conversion"
+                ? "open → booked"
+                : ev.event_type === "cancellation_reopened"
+                  ? "booked → open"
+                  : ev.event_type === "stalled_open"
+                    ? "stalled open"
+                    : (ev.action ? ev.action.replaceAll("_", " ") : "note");
+              const rate = ev.asking_cents != null ? ` · ${formatDollarsCompact(ev.asking_cents)}` : "";
+              const delta = ev.delta_vs_p50_label ? ` (${ev.delta_vs_p50_label} vs P50)` : "";
+              return `<li><strong>${escapeHtml(shortDate(ev.night))}</strong> · ${escapeHtml(label)}${escapeHtml(rate)}${escapeHtml(delta)}</li>`;
+            }).join("")}</ul>`
+          : ""}
       </section>
     </div>
 
-    <section class="panel">
+    <section class="panel" id="readiness">
       <div class="section-head">
         <h2>Readiness (${readiness?.ready_count ?? 0}/${readiness?.total_count ?? 0})</h2>
-        <span class="muted">${escapeHtml(status.feedback.message)}</span>
+        <a href="/api/credentials">Credential bridge →</a>
       </div>
+      ${bridgeGaps ? `<div class="gap-callout"><p><strong>Required keys still missing</strong></p><ul class="tight-list">${bridgeGaps}</ul></div>` : ""}
       <ul class="check-list">${checklist || "<li>Checklist unavailable.</li>"}</ul>
       <div class="closest-strip">
-        <strong>Closest matches:</strong>
+        <strong>Closest:</strong>
         <span class="pills">${closestPills || '<span class="muted">None flagged.</span>'}</span>
         <a href="/competitors">Curate →</a>
-        <span class="muted">·</span>
-        <a href="/vetting">Compliant guest vetting &amp; risk checker →</a>
+        <a href="/setup">Market setup →</a>
+        <a href="/connectors">Connectors →</a>
       </div>
     </section>`;
   return layout({ title: "Dashboard · STR Operator", path: "/", notice, body, banner: bannerText });
@@ -815,7 +904,34 @@ export function connectorsPage({ status, notice }) {
     return `<article class="card"><h2>${escapeHtml(slot.vendor)}</h2><p>Status: ${escapeHtml(slot.status)}. Read-only. ${escapeHtml(live)} Key stored: ${slot.key_configured ? "yes" : "no"}.</p><p>${escapeHtml(slot.instructions)}</p>${sync}${action}</article>`;
   }).join("");
   const models = status.secrets.map((secret) => `<li>${escapeHtml(secret.name)}: ${secret.configured ? "stored" : "not stored"}</li>`).join("");
-  const body = `<h1>Connectors</h1><p class="lede">Hospitable pulls your calendar read-only (HOSPITABLE_API_KEY) and feeds the self-learning loop. PriceLabs pulls nearby 3BR percentiles, market occupancy, and recommended rates read-only (PRICELABS_API_KEY). Touchstay stays empty. Airbnb, Vrbo, and Booking.com are not fetched.</p>${slots}<section class="panel"><h2>Stored secrets</h2><ul>${models}</ul><p>Weekly-plan moves are deterministic without a model key. Normalization uses a local stub. Market discovery parses bundled Summit County sample docs locally.</p><h2>Self-learning &amp; feedback</h2><p>${escapeHtml(status.feedback.message)}</p></section>`;
+  const optional = (status.optional_secrets ?? []).map((secret) => (
+    `<li><code>${escapeHtml(secret.name)}</code>: ${secret.configured ? "stored" : "not stored"}</li>`
+  )).join("");
+  const bridge = (status.credential_bridge ?? []).map((row) => (
+    `<tr>
+      <td><code>${escapeHtml(row.name)}</code></td>
+      <td>${row.required ? "Required" : "Optional"}</td>
+      <td>${row.kind === "mcp" ? "MCP / chat" : (row.configured ? "Stored" : "Missing")}</td>
+      <td>${escapeHtml(row.unlocks)}</td>
+    </tr>`
+  )).join("");
+  const body = `<h1>Connectors</h1>
+    <p class="lede">Hospitable pulls your calendar read-only (HOSPITABLE_API_KEY) and feeds the self-learning loop. PriceLabs pulls nearby 3BR percentiles, market occupancy, and recommended rates read-only (PRICELABS_API_KEY). Avalara MyLodgeTax is the US lodging-tax front-runner. Demand feeds (weather/roads/flights/events) pre-stage Approve-only recommendations. Touchstay stays empty. Airbnb, Vrbo, and Booking.com are not fetched.</p>
+    ${slots}
+    <section class="panel">
+      <h2>Required secrets</h2>
+      <ul>${models}</ul>
+      <h2>Optional secrets</h2>
+      <ul>${optional || "<li>None listed.</li>"}</ul>
+      <h2>Credential bridge (what each unlocks)</h2>
+      <div class="table-wrap"><table class="data-table compact">
+        <thead><tr><th>Name</th><th>Need</th><th>Status</th><th>Unlocks</th></tr></thead>
+        <tbody>${bridge}</tbody>
+      </table></div>
+      <p class="foot-note">Also see <code>GET /api/credentials</code>. Never paste secrets into chat — use <code>.dev.vars</code> / Wrangler secrets / Cursor App Secrets.</p>
+      <h2>Self-learning &amp; feedback</h2>
+      <p>${escapeHtml(status.feedback.message)}</p>
+    </section>`;
   return layout({ title: "Connectors · STR Operator", path: "/connectors", notice, body });
 }
 
@@ -858,7 +974,26 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: v
 .tag-high { background: var(--copper-soft); border-color: #e0b9a9; color: var(--copper); }
 .tag-medium { background: #efe4cf; border-color: #e0d3b0; color: #6a5428; }
 .tag-low { background: var(--panel-soft); color: var(--muted); }
+.sheet-chrome { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px; margin: 4px 0 14px; align-items: flex-end; }
+.sheet-actions { display: grid; gap: 10px; justify-items: end; }
+.jump-nav { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.jump-nav a { font-size: 12px; font-weight: 650; text-decoration: none; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--pine); }
+.zone-label { margin: 0 0 2px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; color: var(--copper); }
+.zone-rule { margin: 0 0 12px; font-size: 13px; color: var(--muted); padding: 8px 10px; border-left: 3px solid var(--copper); background: var(--copper-soft); border-radius: 0 10px 10px 0; }
+.panel-owner { border-color: #c9b29a; box-shadow: inset 0 0 0 1px rgba(140, 74, 47, .08); }
+.panel-auto { border-style: dashed; }
+.queue-buckets { display: grid; gap: 8px; }
+.queue-bucket { border: 1px solid var(--line); border-radius: 12px; background: var(--panel-soft); padding: 4px 10px 10px; }
+.queue-bucket summary { cursor: pointer; font-weight: 700; padding: 8px 4px; list-style: none; }
+.queue-bucket summary::-webkit-details-marker { display: none; }
+.queue-action-line { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.empty-queue { margin: 8px 4px; }
+.tag-domain { background: #e8eef5; border-color: #c5d3e3; color: #2c4a66; }
+.gap-callout { margin: 0 0 12px; padding: 10px 12px; border-radius: 12px; background: var(--copper-soft); border: 1px solid #e0b9a9; }
+.button.tight { min-height: 34px; padding: 4px 12px; font-size: 13px; width: auto; }
+.move-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin-top: 8px; }
 .kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.kpi-six { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .kpi-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
 .kpi-label { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
 .kpi-value { margin: 4px 0 2px; font-size: 26px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
@@ -919,12 +1054,16 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 @media (min-width: 768px) {
   .top, main { padding: 20px 28px; }
   .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .kpi-six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .facts { grid-template-columns: 1fr 1fr; }
 }
 @media (min-width: 1024px) {
-  .top, main { max-width: 1120px; margin: 0 auto; }
+  .top, main { max-width: 1180px; margin: 0 auto; }
+  .kpi-six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .kpi-six .kpi-value { font-size: 22px; }
   .two-col { grid-template-columns: 1.25fr 1fr; align-items: start; }
   .move-grid { grid-template-columns: 1.15fr .85fr; align-items: start; }
   .facts { grid-template-columns: 1fr 1fr 1fr; }
+  .queue-buckets { grid-template-columns: 1fr 1fr; }
 }
 `;

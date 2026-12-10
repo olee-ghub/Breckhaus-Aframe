@@ -19,8 +19,10 @@ import {
   isSuggestedUndercut,
   pricingGuardrails,
 } from "./pricingAuth.js";
+import { buildDemandActionDrafts, buildDemandSnapshot } from "./demand.js";
 import { buildPriceLabsSummary } from "./pricelabs.js";
 import { SEVERITY, compareNight } from "./signals.js";
+import { buildLodgingTaxSnapshot, buildTaxActionDrafts } from "./tax.js";
 import { buildGuestVettingActionDraft } from "./vetting.js";
 import { REASONING_PROMPT, callProvider, extractJson, numbersAreAllowed } from "../models/providers.js";
 
@@ -117,6 +119,19 @@ export function moveFor(
   };
 }
 
+function mergeActionLists({ items, guestDraft, taxDrafts = [], demandDrafts = [] }) {
+  const actions = [
+    ...items.map((item) => item.action_draft),
+    ...(guestDraft ? [guestDraft] : []),
+    ...taxDrafts,
+    ...demandDrafts,
+  ];
+  return {
+    actions,
+    approval_queue: actions.filter((draft) => draft.status === "pending"),
+  };
+}
+
 export function buildDeterministicPlan({
   propertyId = "breckhaus-aframe",
   week = weekDates(),
@@ -126,6 +141,10 @@ export function buildDeterministicPlan({
   priceLabs = null,
   learning = null,
   decisionsByDraftId = {},
+  property = null,
+  locationProfile = null,
+  avalara = null,
+  demandFeeds = null,
 }) {
   const pl = priceLabs && priceLabs.connected ? priceLabs : buildPriceLabsSummary([]);
   const priors = learning?.priors ?? computeLearningPriors(learning);
@@ -134,6 +153,35 @@ export function buildDeterministicPlan({
   const guardrails = evaluateWindowGuardrails({
     nights,
     priceLabsByNight: pl.by_night ?? {},
+  });
+  const weekStart = week[0] ?? nights[0]?.night ?? null;
+  const tax = buildLodgingTaxSnapshot({
+    propertyId,
+    property,
+    profile: locationProfile,
+    avalara,
+    weekStart,
+  });
+  const demand = buildDemandSnapshot({
+    propertyId,
+    property,
+    profile: locationProfile,
+    week,
+    nights,
+    events,
+    feeds: demandFeeds,
+  });
+  const taxDrafts = buildTaxActionDrafts({
+    tax,
+    decisionsByDraftId,
+    propertyId,
+    weekStart: weekStart || "general",
+  });
+  const demandDrafts = buildDemandActionDrafts({
+    demand,
+    decisionsByDraftId,
+    propertyId,
+    weekStart: weekStart || "general",
   });
 
   const items = slow.map((night) => {
@@ -248,8 +296,18 @@ export function buildDeterministicPlan({
   });
 
   const booked = nights.filter((night) => night.status === "booked").length;
-  const weekStart = week[0] ?? nights[0]?.night ?? null;
   const weekEnd = week[week.length - 1] ?? nights[nights.length - 1]?.night ?? null;
+  const guestDraftId = actionDraftId({
+    propertyId,
+    targetDate: weekStart || "general",
+    domain: "guest_draft",
+  });
+  const guestDraft = buildGuestVettingActionDraft({
+    propertyId,
+    weekStart: weekStart || "general",
+    persisted: decisionsByDraftId[guestDraftId] ?? null,
+  });
+  const merged = mergeActionLists({ items, guestDraft, taxDrafts, demandDrafts });
 
   return {
     property_id: propertyId,
@@ -260,6 +318,8 @@ export function buildDeterministicPlan({
     publish_allowed: false,
     price_changes_allowed: false,
     price_labs: pl,
+    tax,
+    demand,
     priors,
     pace: {
       nights: nights.length,
@@ -277,39 +337,9 @@ export function buildDeterministicPlan({
       comp_weight: priors.comp_weights?.[row.id] ?? 1.0,
     })),
     items,
-    actions: (() => {
-      const guestDraftId = actionDraftId({
-        propertyId,
-        targetDate: weekStart || "general",
-        domain: "guest_draft",
-      });
-      const guestDraft = buildGuestVettingActionDraft({
-        propertyId,
-        weekStart: weekStart || "general",
-        persisted: decisionsByDraftId[guestDraftId] ?? null,
-      });
-      return [...items.map((item) => item.action_draft), guestDraft];
-    })(),
-    approval_queue: (() => {
-      const guestDraftId = actionDraftId({
-        propertyId,
-        targetDate: weekStart || "general",
-        domain: "guest_draft",
-      });
-      const guestDraft = buildGuestVettingActionDraft({
-        propertyId,
-        weekStart: weekStart || "general",
-        persisted: decisionsByDraftId[guestDraftId] ?? null,
-      });
-      return [...items.map((item) => item.action_draft), guestDraft]
-        .filter((draft) => draft.status === "pending");
-    })(),
+    ...merged,
     pricing_hard_rules: pricingGuardrails(),
-    guest_vetting_draft_id: actionDraftId({
-      propertyId,
-      targetDate: weekStart || "general",
-      domain: "guest_draft",
-    }),
+    guest_vetting_draft_id: guestDraftId,
     guardrails,
   };
 }
@@ -334,11 +364,12 @@ export function applyModelMoves(plan, rawModelText, packet) {
       action_draft: { ...item.action_draft, proposed_action: rewritten },
     };
   });
-  const guestDraft = (plan.actions ?? []).find((draft) => draft.domain === "guest_draft")
-    ?? null;
+  const retained = (plan.actions ?? []).filter((draft) => (
+    draft.domain === "guest_draft" || draft.domain === "tax" || draft.domain === "demand"
+  ));
   const actions = [
     ...items.map((item) => item.action_draft),
-    ...(guestDraft ? [guestDraft] : []),
+    ...retained,
   ];
   return {
     ...plan,
@@ -358,6 +389,10 @@ export async function buildWeeklyPlan({
   priceLabs = null,
   learning = null,
   decisionsByDraftId = {},
+  property = null,
+  locationProfile = null,
+  avalara = null,
+  demandFeeds = null,
   env,
   fetchImpl,
   allowLive = false,
@@ -371,6 +406,10 @@ export async function buildWeeklyPlan({
     priceLabs,
     learning,
     decisionsByDraftId,
+    property,
+    locationProfile,
+    avalara,
+    demandFeeds,
   });
   const packet = JSON.stringify({
     nights: plan.items.map((item) => ({

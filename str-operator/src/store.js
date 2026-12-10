@@ -1,6 +1,9 @@
+import { fetchAvalaraOwnerTax } from "./connectors/avalara.js";
+import { loadDemandFeeds } from "./connectors/demandFeeds.js";
 import { HOSPITABLE_SECRET, syncOwnerCalendar } from "./connectors/hospitable.js";
 import { PRICELABS_SECRET, syncPriceLabsComps } from "./connectors/pricelabs.js";
 import { formatCents, rollingDates, weekDates } from "./engine/dates.js";
+import { resolveLocationProfile } from "./engine/locationProfile.js";
 import { buildWeeklyPlan } from "./engine/plan.js";
 import { authorizeAskingUpdate } from "./engine/pricingAuth.js";
 import { buildPriceLabsSummary } from "./engine/pricelabs.js";
@@ -166,6 +169,40 @@ export async function weeklyPlan(store, env, options = {}) {
   const decisionsByDraftId = await loadLatestDecisionsByDraftId(store, {
     propertyId: workspace.property.id,
   });
+  const locationProfile = resolveLocationProfile({
+    propertyId: workspace.property.id,
+    property: workspace.property,
+  });
+  let avalara;
+  let demandFeeds;
+  if (options.allowLive === true) {
+    avalara = await fetchAvalaraOwnerTax({
+      env,
+      fetchImpl: options.fetchImpl,
+    });
+    demandFeeds = await loadDemandFeeds({
+      env,
+      week,
+      fetchImpl: options.fetchImpl,
+      allowLive: true,
+    });
+  } else {
+    avalara = {
+      connected: false,
+      location_id: null,
+      marketplace: "direct",
+      stack: null,
+      message: secretPresent(env, "AVALARA_MYLODGETAX_API_KEY")
+        ? "Avalara key stored — refresh the week to pull live owner tax rates."
+        : "Avalara MyLodgeTax not configured.",
+      code: secretPresent(env, "AVALARA_MYLODGETAX_API_KEY") ? "not_requested" : "not_configured",
+    };
+    demandFeeds = await loadDemandFeeds({
+      env,
+      week,
+      allowLive: false,
+    });
+  }
   const plan = await buildWeeklyPlan({
     propertyId: workspace.property.id,
     week,
@@ -175,6 +212,10 @@ export async function weeklyPlan(store, env, options = {}) {
     priceLabs,
     learning,
     decisionsByDraftId,
+    property: workspace.property,
+    locationProfile,
+    avalara,
+    demandFeeds,
     env,
     fetchImpl: options.fetchImpl,
     allowLive: options.allowLive === true,
@@ -721,6 +762,26 @@ export async function buildReadiness(store, env = {}, { propertyId = DEFAULT_PRO
       detail: learningActive
         ? `${learning.counts.conversions} booked, ${learning.counts.stalled_open} still open, ${learning.counts.owner_actions} owner action${learning.counts.owner_actions === 1 ? "" : "s"} across ${learning.counts.hospitable_syncs} sync${learning.counts.hospitable_syncs === 1 ? "" : "s"}`
         : "Sync Hospitable or log an owner move to start tracking booking conversions",
+    },
+    {
+      id: "avalara_tax",
+      label: "Avalara MyLodgeTax keyed (US lodging)",
+      ready: secretPresent(env, "AVALARA_MYLODGETAX_API_KEY")
+        && secretPresent(env, "AVALARA_MYLODGETAX_LOCATION_ID"),
+      detail: secretPresent(env, "AVALARA_MYLODGETAX_API_KEY")
+        && secretPresent(env, "AVALARA_MYLODGETAX_LOCATION_ID")
+        ? "MyLodgeTax credentials present — refresh for live owner rates"
+        : "Advisory sample/public stack until AVALARA_MYLODGETAX_API_KEY + LOCATION_ID are stored",
+    },
+    {
+      id: "demand_feeds",
+      label: "Demand feeds enabled (weather/roads/flights/events)",
+      ready: secretPresent(env, "OPEN_METEO_ENABLED")
+        || secretPresent(env, "CDOT_COTRIP_API_KEY")
+        || secretPresent(env, "AVIATIONSTACK_API_KEY")
+        || secretPresent(env, "FLIGHTAWARE_API_KEY")
+        || secretPresent(env, "TICKETMASTER_API_KEY"),
+      detail: "Optional — sample events still drive demand drafts; live feeds unlock richer signals",
     },
     {
       id: "asking_rates",

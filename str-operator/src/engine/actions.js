@@ -2,7 +2,7 @@
 // Pure JavaScript: plain JSON in, plain JSON out. Zero DB, HTTP, or Node dependencies.
 
 export const ACTION_DOMAINS = ["pricing", "marketing", "curation", "guest_draft"];
-export const ACTION_OWNER_BOTS = ["revenue_pulse", "master_chief", "cortana"];
+export const ACTION_OWNER_BOTS = ["revenue_pulse", "master_chief", "cortana", "heimdall"];
 export const ACTION_SEVERITIES = ["high", "medium", "low"];
 export const ACTION_STATUSES = ["pending", "approved", "dismissed", "handoff_written"];
 export const DECISION_ACTORS = ["oliver", "kristine"];
@@ -72,6 +72,8 @@ export function createActionDraft({
       auto_execute: false,
       send_allowed: false,
       price_changes_allowed: false,
+      external_rate_writes_allowed: false,
+      human_authorization_required: safeDomain === "pricing" || safeDomain === "guest_draft",
     },
     status: safeStatus,
     decided_by: safeActor,

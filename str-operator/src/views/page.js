@@ -388,7 +388,7 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
         <h2>Approval queue (${(plan.approval_queue ?? []).length})</h2>
         <a href="/api/actions">JSON →</a>
       </div>
-      <p class="muted">Phase 1 one-tap approvals. Approve writes a handoff for the owning bot; nothing auto-executes, posts, or changes rates.</p>
+      <p class="muted">Approve writes a handoff for the owning bot. Pricing drafts never auto-update rates — PriceLabs/Hospitable suggestions under your current ask require this Approve (or an authorized manual ask edit). Guest-vetting drafts are copy-paste only; nothing is sent.</p>
       ${(plan.approval_queue ?? []).length
         ? `<ol class="brief-moves queue-list">${(plan.approval_queue ?? []).map((draft) => {
             const guard = draft.handoff_payload?.guardrails;
@@ -489,7 +489,16 @@ export function weekPage({ workspace, plan, notice }) {
           ${plStrip}
           <form method="post" action="/week/asking">
             <input type="hidden" name="night" value="${escapeHtml(night.night)}">
+            ${plN?.rec_price_cents != null ? `<input type="hidden" name="suggested_cents" value="${escapeHtml(String(plN.rec_price_cents))}">` : ""}
             <label>Asking rate in dollars <input name="asking" inputmode="decimal" value="${escapeHtml(askingValue)}" placeholder="Blank clears the rate"></label>
+            <label>Authorize decrease (required to lower ask)
+              <select name="authorized_by">
+                <option value="">Not lowering / not applying a PL undercut</option>
+                <option value="oliver">Oliver authorizes</option>
+                <option value="kristine">Kristine authorizes</option>
+              </select>
+            </label>
+            <p class="draft-note">Hard rule: nothing auto-reprices. Decreases and PriceLabs-undercut applies need Oliver/Kristine. Rates are never pushed to PriceLabs or Hospitable.</p>
             <button type="submit">Save asking rate</button>
           </form>
           <h3>Closest matches</h3>
@@ -739,7 +748,7 @@ export function vettingPage({ guide, check, draftText = "", notice }) {
   }
   const body = `
     <h1>Compliant guest vetting</h1>
-    <p class="lede">${escapeHtml(guide.principle)} Copy-paste only — this tool never sends messages and never stores guest PII.</p>
+    <p class="lede">${escapeHtml(guide.principle)} Copy-paste only — this tool never sends messages and never stores guest PII. A Heimdall-owned guest_draft also sits in the <a href="/#approval-queue">Approval queue</a> for Approve → handoff / Dismiss.</p>
     <div class="two-col">
       <section class="panel">
         <div class="section-head">

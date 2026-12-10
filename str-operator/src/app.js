@@ -316,14 +316,33 @@ export async function handle(request, ctx) {
       return redirect(back);
     }
     if (request.method === "POST" && url.pathname === "/week/asking") {
-      const parsed = parseNightAsking(await readForm(request));
+      const form = await readForm(request);
+      const parsed = parseNightAsking(form);
       if (parsed.error) return redirect(`/week?error=${encodeURIComponent(parsed.error)}`);
-      const saved = await updateNightAsking(ctx.store, "breckhaus-aframe", parsed.night, parsed.asking_cents);
+      const authorizedBy = String(form.get("authorized_by") ?? form.get("decided_by") ?? "").trim() || null;
+      const suggestedRaw = form.get("suggested_cents");
+      const suggestedCents = suggestedRaw != null && String(suggestedRaw).trim() !== ""
+        ? Number(suggestedRaw)
+        : null;
+      const saved = await updateNightAsking(
+        ctx.store,
+        "breckhaus-aframe",
+        parsed.night,
+        parsed.asking_cents,
+        {
+          authorizedBy,
+          suggestedCents: Number.isFinite(suggestedCents) ? suggestedCents : null,
+          source: "manual",
+        },
+      );
       if (!saved) return redirect("/week?error=That%20night%20is%20not%20on%20the%20calendar.");
+      if (saved.error) {
+        return redirect(`/week?error=${encodeURIComponent(`${saved.error} Or Approve the pricing draft on the Dashboard queue.`)}`);
+      }
       return redirect(`/week?error=${encodeURIComponent(
         parsed.asking_cents == null
           ? `Cleared the asking rate for ${parsed.night}.`
-          : `Saved asking rate for ${parsed.night}.`,
+          : `Saved asking rate for ${parsed.night}${saved.authorized_by ? ` (authorized by ${saved.authorized_by})` : ""}. Nothing pushed to PriceLabs or Hospitable.`,
       )}`);
     }
     if (request.method === "GET" && url.pathname === "/api/competitors/export") {

@@ -181,6 +181,8 @@ export async function fetchPropertyCalendar({
 }
 
 export async function applyOwnerNights(store, nights) {
+  // HARD RULE: calendar sync updates open/booked status only.
+  // asking_cents is intentionally NOT overwritten on conflict — never auto-reprice from Hospitable.
   let written = 0;
   for (const night of nights) {
     await store.run(

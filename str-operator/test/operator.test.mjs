@@ -12,7 +12,14 @@ import { isValidActionDraft } from "../src/engine/actions.js";
 import { evaluateNightGuardrails, evaluateWindowGuardrails } from "../src/engine/guardrails.js";
 import { isValidHandoff, promoteDecisionToHandoff } from "../src/engine/handoff.js";
 import { calibratedTargetCents, computeLearningPriors, computeLearningSummary } from "../src/engine/learning.js";
+import {
+  authorizeAskingUpdate,
+  buildPriceUndercutDraft,
+  isSuggestedUndercut,
+  pricingGuardrails,
+} from "../src/engine/pricingAuth.js";
 import { roadmapStatus } from "../src/engine/roadmap.js";
+import { buildGuestVettingActionDraft } from "../src/engine/vetting.js";
 import { rollingDates } from "../src/engine/dates.js";
 import { presentCompetitors, scoreParts } from "../src/engine/similarity.js";
 import { ingestPublicSnapshot } from "../src/engine/snapshots.js";
@@ -1244,18 +1251,28 @@ test("Phase 1 roadmap guardrails, handoff promotion, approval queue, and /api/ro
   const client = await app();
   const roadmap = await (await client.get("/api/roadmap")).json();
   assert.equal(roadmap.source.canvas_id, "1a1def28-d82a-4b17-8cf5-eb22bac3d102");
-  assert.equal(roadmap.counts.integrated, 1);
+  assert.equal(roadmap.counts.integrated, 2);
   assert.equal(roadmapStatus().phases[1].status_in_str_operator, "integrated");
+  assert.equal(roadmapStatus().phases[5].status_in_str_operator, "integrated");
+  assert.equal(roadmap.pricing_hard_rules.price_changes_allowed, false);
 
   const dash = await client.get("/");
   assert.equal(dash.status, 200);
   const html = await dash.text();
   assert.match(html, /Approval queue/);
   assert.match(html, /Approve → handoff/);
+  assert.match(html, /guest screening template|guest_draft|Heimdall/i);
 
   const actions = await (await client.get("/api/actions")).json();
   assert.ok(actions.approval_queue.length >= 1);
-  const pending = actions.approval_queue[0];
+  assert.ok(actions.approval_queue.some((draft) => draft.domain === "guest_draft"));
+  assert.ok(actions.actions.every((draft) => {
+    if (draft.domain !== "pricing") return true;
+    return draft.guardrails.price_changes_allowed === false
+      && draft.guardrails.human_authorization_required === true;
+  }));
+  const pending = actions.approval_queue.find((draft) => draft.domain === "pricing")
+    ?? actions.approval_queue[0];
   const htmlDecide = await client.post(`/actions/${encodeURIComponent(pending.id)}/decide`, {
     status: "approved",
     decided_by: "oliver",
@@ -1266,4 +1283,105 @@ test("Phase 1 roadmap guardrails, handoff promotion, approval queue, and /api/ro
   const handoffs = await (await client.get("/api/handoffs")).json();
   assert.ok(handoffs.handoffs.length >= 1);
   assert.equal(handoffs.handoffs[0].valid, true);
+});
+
+test("hard rule: PriceLabs undercuts never auto-apply; ask decreases need owner authorization", async () => {
+  assert.equal(isSuggestedUndercut(50000, 40000), true);
+  assert.equal(isSuggestedUndercut(40000, 50000), false);
+  assert.equal(pricingGuardrails().price_changes_allowed, false);
+
+  const blocked = authorizeAskingUpdate({
+    previousCents: 50000,
+    nextCents: 40000,
+    suggestedCents: 40000,
+    authorizedBy: null,
+    source: "manual",
+  });
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.requires_authorization, true);
+
+  const autoBlocked = authorizeAskingUpdate({
+    previousCents: 50000,
+    nextCents: 40000,
+    source: "pricelabs",
+    authorizedBy: null,
+  });
+  assert.equal(autoBlocked.allowed, false);
+
+  const allowed = authorizeAskingUpdate({
+    previousCents: 50000,
+    nextCents: 40000,
+    suggestedCents: 40000,
+    authorizedBy: "oliver",
+    source: "manual",
+  });
+  assert.equal(allowed.allowed, true);
+  assert.equal(allowed.authorized_by, "oliver");
+
+  const undercutDraft = buildPriceUndercutDraft({
+    night: "2027-03-05",
+    askingCents: 50000,
+    suggestedCents: 42000,
+  });
+  assert.ok(undercutDraft);
+  assert.equal(undercutDraft.guardrails.price_changes_allowed, false);
+  assert.equal(undercutDraft.handoff_payload.apply_externally, false);
+
+  const undercutGuard = evaluateNightGuardrails({
+    night: "2027-03-05",
+    askingCents: 50000,
+    plNight: { p25_cents: 30000, p50_cents: 40000, p90_cents: 70000, rec_price_cents: 42000 },
+  });
+  assert.ok(undercutGuard.breaches.some((row) => row.rule === "pricelabs_undercut"));
+
+  const guestDraft = buildGuestVettingActionDraft({ weekStart: "2026-12-14" });
+  assert.equal(guestDraft.domain, "guest_draft");
+  assert.equal(guestDraft.owner_bot, "heimdall");
+  assert.equal(guestDraft.guardrails.send_allowed, false);
+  assert.equal(isValidActionDraft(guestDraft), true);
+
+  const client = await app();
+  // Decrease without authorization must fail.
+  const denied = await client.post("/week/asking", {
+    night: "2026-12-16",
+    asking: "100",
+  });
+  assert.equal(denied.status, 303);
+  assert.match(denied.headers.get("location") || "", /authorization|Approve|Lowering/i);
+
+  // Same decrease with Oliver authorization succeeds (local ask only).
+  const ok = await client.post("/week/asking", {
+    night: "2026-12-16",
+    asking: "100",
+    authorized_by: "oliver",
+  });
+  assert.equal(ok.status, 303);
+  const okLoc = decodeURIComponent(ok.headers.get("location") || "");
+  assert.match(okLoc, /Saved asking rate|authorized by oliver/i);
+
+  // Hospitable sync must not wipe asking_cents on conflict.
+  const env = { HOSPITABLE_API_KEY: "hosp-price-lock-key" };
+  const before = await (await client.get("/api/week", env)).json();
+  const night16 = before.items?.find?.(() => false);
+  // Re-read via readiness/open nights after sync
+  const hospFetch = async () => new Response(JSON.stringify({
+    data: {
+      days: [
+        { date: "2026-12-14", status: { available: false, reason: "BOOKED" } },
+        { date: "2026-12-15", status: { available: false, reason: "BOOKED" } },
+        { date: "2026-12-16", status: { available: true, reason: null } },
+        { date: "2026-12-17", status: { available: true, reason: null } },
+        { date: "2026-12-18", status: { available: false, reason: "BOOKED" } },
+        { date: "2026-12-19", status: { available: true, reason: null } },
+        { date: "2026-12-20", status: { available: true, reason: null } },
+      ],
+    },
+  }), { status: 200 });
+  const sync = await (await client.post("/connectors/hospitable/sync?format=json", {}, env, hospFetch)).json();
+  assert.equal(sync.ok, true);
+  const weekAfter = await (await client.get("/api/week", env)).json();
+  const open16 = weekAfter.items.find((item) => item.date === "2026-12-16");
+  assert.ok(open16);
+  assert.equal(open16.asking_cents, 10000);
+  void night16;
 });

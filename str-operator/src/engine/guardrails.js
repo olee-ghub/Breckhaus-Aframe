@@ -7,6 +7,7 @@ export const GUARDRAIL_RULES = [
   "ceiling_band",
   "unusual_change",
   "weekend_gap",
+  "pricelabs_undercut",
 ];
 
 const RULE_SET = new Set(GUARDRAIL_RULES);
@@ -54,6 +55,22 @@ export function evaluateNightGuardrails({
       severity: "high",
       detail: `Ask ${formatDollarsCompact(askingCents)} sits above PriceLabs P90 ${formatDollarsCompact(plNight.p90_cents)}.`,
       recommended_cents: plNight.p90_cents,
+    });
+  }
+
+  // Hard rule: PriceLabs recommendations under the owner's current ask never auto-apply.
+  if (
+    askingCents != null
+    && plNight?.rec_price_cents != null
+    && plNight.rec_price_cents < askingCents
+  ) {
+    breaches.push({
+      rule: "pricelabs_undercut",
+      severity: "high",
+      detail: `PriceLabs suggests ${formatDollarsCompact(plNight.rec_price_cents)}, under the owner's current ask ${formatDollarsCompact(askingCents)}. Queue for Approve/Dismiss — do not update pricing automatically.`,
+      recommended_cents: plNight.rec_price_cents,
+      auto_apply: false,
+      human_authorization_required: true,
     });
   }
 

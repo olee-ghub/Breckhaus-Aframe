@@ -14,8 +14,14 @@ import {
   computeLearningPriors,
   learnedSignalNote,
 } from "./learning.js";
+import {
+  enforcePricingDraftGuardrails,
+  isSuggestedUndercut,
+  pricingGuardrails,
+} from "./pricingAuth.js";
 import { buildPriceLabsSummary } from "./pricelabs.js";
 import { SEVERITY, compareNight } from "./signals.js";
+import { buildGuestVettingActionDraft } from "./vetting.js";
 import { REASONING_PROMPT, callProvider, extractJson, numbersAreAllowed } from "../models/providers.js";
 
 export { compareNight };
@@ -175,7 +181,12 @@ export function buildDeterministicPlan({
       comp_weight: priors.comp_weights?.[row.id] ?? 1.0,
     }));
 
-    const actionDraft = createActionDraft({
+    const undercut = isSuggestedUndercut(night.asking_cents, plNight?.rec_price_cents ?? null);
+    const proposed = undercut
+      ? `${statement.move} HARD RULE: PriceLabs rec ${formatDollarsCompact(plNight.rec_price_cents)} is under current ask ${formatDollarsCompact(night.asking_cents)} — Approve/Dismiss only; never auto-update pricing.`
+      : statement.move;
+
+    const actionDraft = enforcePricingDraftGuardrails(createActionDraft({
       id: draftId,
       property_id: propertyId,
       domain,
@@ -184,7 +195,7 @@ export function buildDeterministicPlan({
       severity: draftSeverity,
       title: `${formatDate(night.night)}: ${statement.what}`,
       rationale: rationaleParts.join(" "),
-      proposed_action: statement.move,
+      proposed_action: proposed,
       status: persisted?.status ?? "pending",
       decided_by: persisted?.decided_by ?? null,
       decided_at: persisted?.decided_at ?? null,
@@ -198,9 +209,12 @@ export function buildDeterministicPlan({
         rank_boost: rankBoost,
         effective_score: effectiveScore,
         guardrails: nightGuard,
+        price_undercut: undercut,
+        pricing_hard_rules: pricingGuardrails(),
+        apply_externally: false,
         instagram: domain === "marketing" ? ig : null,
       },
-    });
+    }));
 
     return {
       date: night.night,
@@ -218,7 +232,9 @@ export function buildDeterministicPlan({
       pricelabs: plNight,
       learned_note: learnedNote,
       guardrails: nightGuard,
+      price_undercut: undercut,
       ...statement,
+      move: proposed,
       comps,
       instagram: ig,
       action_draft: actionDraft,
@@ -261,10 +277,39 @@ export function buildDeterministicPlan({
       comp_weight: priors.comp_weights?.[row.id] ?? 1.0,
     })),
     items,
-    actions: items.map((item) => item.action_draft),
-    approval_queue: items
-      .map((item) => item.action_draft)
-      .filter((draft) => draft.status === "pending"),
+    actions: (() => {
+      const guestDraftId = actionDraftId({
+        propertyId,
+        targetDate: weekStart || "general",
+        domain: "guest_draft",
+      });
+      const guestDraft = buildGuestVettingActionDraft({
+        propertyId,
+        weekStart: weekStart || "general",
+        persisted: decisionsByDraftId[guestDraftId] ?? null,
+      });
+      return [...items.map((item) => item.action_draft), guestDraft];
+    })(),
+    approval_queue: (() => {
+      const guestDraftId = actionDraftId({
+        propertyId,
+        targetDate: weekStart || "general",
+        domain: "guest_draft",
+      });
+      const guestDraft = buildGuestVettingActionDraft({
+        propertyId,
+        weekStart: weekStart || "general",
+        persisted: decisionsByDraftId[guestDraftId] ?? null,
+      });
+      return [...items.map((item) => item.action_draft), guestDraft]
+        .filter((draft) => draft.status === "pending");
+    })(),
+    pricing_hard_rules: pricingGuardrails(),
+    guest_vetting_draft_id: actionDraftId({
+      propertyId,
+      targetDate: weekStart || "general",
+      domain: "guest_draft",
+    }),
     guardrails,
   };
 }
@@ -289,14 +334,18 @@ export function applyModelMoves(plan, rawModelText, packet) {
       action_draft: { ...item.action_draft, proposed_action: rewritten },
     };
   });
+  const guestDraft = (plan.actions ?? []).find((draft) => draft.domain === "guest_draft")
+    ?? null;
+  const actions = [
+    ...items.map((item) => item.action_draft),
+    ...(guestDraft ? [guestDraft] : []),
+  ];
   return {
     ...plan,
     mode: "live",
     items,
-    actions: items.map((item) => item.action_draft),
-    approval_queue: items
-      .map((item) => item.action_draft)
-      .filter((draft) => draft.status === "pending"),
+    actions,
+    approval_queue: actions.filter((draft) => draft.status === "pending"),
   };
 }
 

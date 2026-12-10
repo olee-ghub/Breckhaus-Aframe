@@ -1,5 +1,6 @@
 // Platform-compliant guest vetting for Breckhaus Aframe (Summit County, CO).
 // Strictly copy-paste guidance and pre-send risk linting: never sends messages and never stores guest PII.
+import { actionDraftId, createActionDraft } from "./actions.js";
 
 export const STANDARD_SCREENING_QUESTIONS = [
   "What brings you to Breckenridge (purpose of the trip)?",
@@ -158,4 +159,47 @@ export function guestVettingGuide() {
     },
     lawyer_confirm_items: LAWYER_CONFIRM_ITEMS,
   };
+}
+
+/**
+ * Phase 5 (as far as allowed without Hospitable message-read): queue a copy-paste
+ * guest-vetting Action Draft for owner Approve/Dismiss. Never sends.
+ */
+export function buildGuestVettingActionDraft({
+  propertyId = "breckhaus-aframe",
+  weekStart = "general",
+  persisted = null,
+} = {}) {
+  const guide = guestVettingGuide();
+  const draftId = actionDraftId({
+    propertyId,
+    targetDate: weekStart || "general",
+    domain: "guest_draft",
+  });
+  return createActionDraft({
+    id: draftId,
+    property_id: propertyId,
+    domain: "guest_draft",
+    owner_bot: "heimdall",
+    target_date: weekStart || "general",
+    severity: "medium",
+    title: "Use compliant Airbnb guest screening template",
+    rationale: `${guide.principle} Template has ${guide.template_check.flags.length} policy flags. Hospitable message-read is not enabled — copy/paste only.`,
+    proposed_action: "Approve to hand the screening template to Heimdall/ops as a copy-paste brief. This tool never sends Airbnb messages and never stores guest PII. Dismiss if not needed this week.",
+    status: persisted?.status ?? "pending",
+    decided_by: persisted?.decided_by ?? null,
+    decided_at: persisted?.decided_at ?? null,
+    outcome: persisted?.outcome ?? null,
+    handoff_payload: {
+      kind: "guest_vetting_template",
+      send_allowed: false,
+      stores_guest_pii: false,
+      template: guide.template,
+      standard_questions: guide.standard_questions,
+      allowed_decline_reasons: guide.allowed_decline_reasons,
+      never_ask_on_airbnb: guide.never_ask_on_airbnb,
+      template_check: guide.template_check,
+      policy_effective_date: guide.policy_effective_date,
+    },
+  });
 }

@@ -2,6 +2,7 @@ import { HOSPITABLE_SECRET, syncOwnerCalendar } from "./connectors/hospitable.js
 import { PRICELABS_SECRET, syncPriceLabsComps } from "./connectors/pricelabs.js";
 import { formatCents, rollingDates, weekDates } from "./engine/dates.js";
 import { buildWeeklyPlan } from "./engine/plan.js";
+import { authorizeAskingUpdate } from "./engine/pricingAuth.js";
 import { buildPriceLabsSummary } from "./engine/pricelabs.js";
 import { presentCompetitors } from "./engine/similarity.js";
 import {
@@ -574,12 +575,41 @@ export async function updatePropertyProfile(store, propertyId, profile, { checke
   };
 }
 
-export async function updateNightAsking(store, propertyId, night, askingCents) {
+export async function updateNightAsking(
+  store,
+  propertyId,
+  night,
+  askingCents,
+  {
+    authorizedBy = null,
+    suggestedCents = null,
+    source = "manual",
+  } = {},
+) {
   const existing = await store.get(
     "SELECT property_id, night, status, asking_cents, source FROM nights WHERE property_id = ? AND night = ?",
     [propertyId, night],
   );
   if (!existing) return null;
+
+  const auth = authorizeAskingUpdate({
+    previousCents: existing.asking_cents,
+    nextCents: askingCents,
+    suggestedCents,
+    authorizedBy,
+    source,
+  });
+  if (!auth.allowed) {
+    return {
+      error: auth.reason,
+      requires_authorization: true,
+      property_id: propertyId,
+      night,
+      previous_asking_cents: existing.asking_cents,
+      requested_asking_cents: askingCents,
+    };
+  }
+
   await store.run(
     `UPDATE nights
      SET asking_cents = ?
@@ -592,6 +622,8 @@ export async function updateNightAsking(store, propertyId, night, askingCents) {
     status: existing.status,
     asking_cents: askingCents,
     source: existing.source,
+    authorized_by: auth.authorized_by,
+    authorization_note: auth.reason,
   };
 }
 

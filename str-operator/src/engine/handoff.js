@@ -20,6 +20,8 @@ export function buildHandoffDocument(actionDraft, {
     auto_execute: false,
     send_allowed: false,
     price_changes_allowed: false,
+    external_rate_writes_allowed: false,
+    human_authorization_required: true,
     requires_owner_yes: true,
     owning_bot: draft.owner_bot,
     domain: draft.domain,
@@ -88,6 +90,8 @@ export function isValidHandoff(doc) {
     && doc.auto_execute === false
     && doc.send_allowed === false
     && doc.price_changes_allowed === false
+    && doc.external_rate_writes_allowed === false
+    && doc.human_authorization_required === true
     && doc.requires_owner_yes === true
     && isValidActionDraft(doc.action_draft);
 }

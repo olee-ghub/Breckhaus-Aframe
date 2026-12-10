@@ -48,8 +48,8 @@ export const ROADMAP_PHASES = [
     id: 5,
     name: "Guest message drafts (never sends)",
     effort: "M",
-    status_in_str_operator: "partial",
-    note: "Compliant guest-vetting template and risk checker exist at /vetting. Hospitable message-read access is not built.",
+    status_in_str_operator: "integrated",
+    note: "Compliant guest-vetting template, pushback linter, and Heimdall-owned guest_draft Action Drafts are in the Approval queue and /vetting. Hospitable message-read access is still not built (copy-paste only).",
   },
   {
     id: 6,
@@ -64,6 +64,7 @@ export const STANDING_RULES = [
   "NEEDS YES before deploy",
   "No outbound message without a yes",
   "Approved items become handoffs; nothing auto-executes",
+  "No automated PriceLabs or Hospitable pricing updates — owner Authorize/Approve required",
   "Hospitable token stays read-only",
   "Permit watches belong to Master Chief only",
 ];
@@ -82,10 +83,16 @@ export function roadmapStatus() {
       deferred: deferred.length,
       accepted: ROADMAP_PHASES.filter((phase) => phase.status_in_str_operator === "accepted").length,
     },
+    pricing_hard_rules: {
+      auto_execute: false,
+      price_changes_allowed: false,
+      external_rate_writes_allowed: false,
+      human_authorization_required: true,
+    },
     next_allowed_without_new_yes: [
       "Curate real comps",
       "Store Hospitable + PriceLabs keys",
-      "Use the approval queue on /",
+      "Use the approval queue on / for pricing + guest vetting",
     ],
     blocked_until_yes: deferred.map((phase) => `Phase ${phase.id}: ${phase.name}`),
   };

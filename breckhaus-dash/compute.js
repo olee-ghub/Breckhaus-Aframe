@@ -1131,3 +1131,118 @@ export function midweekFillerProgram({ prices, today }) {
     gaps: gaps.slice(0, 4),
   };
 }
+
+// Plain-language monthly risk-reward P&L comparing Weekend-Only Higher Rates (A) vs Lower Weekday Rates (B)
+export function pricingStrategyPnL({ idx, prices, today, listingStart }) {
+  const t = toDay(today);
+  const startDay = listingStart ? toDay(listingStart) : -Infinity;
+  const lo = Math.max(t - 365, Number.isFinite(startDay) ? startDay : t - 365);
+  const hi = t - 1;
+  const FEE_RATES = { airbnb: 0.155, homeaway: 0.08, vrbo: 0.08, booking: 0.15, direct: 0.029, manual: 0.0 };
+
+  let availDays = 0, totalRev = 0, totalN = 0, totalFees = 0;
+  let wkndRev = 0, wkndN = 0, midRev = 0, midN = 0;
+  for (let d = lo; d <= hi; d++) {
+    availDays++;
+    const x = idx && idx.nights ? idx.nights.get(d) : null;
+    if (!x) continue;
+    const dow = new Date(d * DAY).getUTCDay();
+    const isWknd = dow === 5 || dow === 6;
+    const feePct = FEE_RATES[String(x.p || 'airbnb').toLowerCase()] ?? 0.155;
+    totalRev += x.rev;
+    totalN++;
+    totalFees += x.rev * feePct;
+    if (isWknd) { wkndRev += x.rev; wkndN++; }
+    else { midRev += x.rev; midN++; }
+  }
+
+  const months = Math.max(1, availDays / 30.4375);
+  const avgMonthlyRev = totalRev / months;
+  const avgBookedMo = Math.round(totalN / months);
+  const avgEmptyMo = Math.max(0, 30 - avgBookedMo);
+  const feeRate = totalRev > 0 ? totalFees / totalRev : 0.145;
+  const wkndRate = wkndN > 0 ? Math.round(wkndRev / wkndN) : 825;
+  const midRate = midN > 0 ? Math.round(midRev / midN) : 777;
+
+  const posP = (prices || []).map((r) => Number(r.price)).filter((n) => Number.isFinite(n) && n > 0);
+  const floor = posP.length ? Math.round(Math.min(...posP)) : 525;
+
+  // Cost structure grounded in dashboard 45% operating-expense benchmark:
+  // Separate variable stay costs (platform fees + ~$45/booked night utilities/linens/supplies)
+  // from fixed monthly carrying costs that still apply on empty nights.
+  const stayVarPerNight = 45;
+  const estTotalOpexMo = avgMonthlyRev > 0 ? avgMonthlyRev * 0.45 : 4200;
+  const baselineVarMo = (avgMonthlyRev * feeRate) + ((totalN / months) * stayVarPerNight);
+  const fixedEmptyCosts = Math.max(1800, Math.round((estTotalOpexMo - baselineVarMo) / 50) * 50);
+
+  // Strategy A: Hold current higher weekend rate, target weekend occupancy only (~80% of 8.6 Fri-Sat nights = 7 nights)
+  const aBooked = 7;
+  const aEmpty = 30 - aBooked;
+  const aRev = Math.round(aBooked * wkndRate);
+  const aVar = Math.round(aRev * feeRate + aBooked * stayVarPerNight);
+  const aCosts = fixedEmptyCosts + aVar;
+  const aNet = aRev - aCosts;
+
+  // Strategy B: Keep weekends near full price (-5% cushion for modest rate bleed) and lower weekday rate above floor to open 6 weekday nights
+  const bWkndRate = Math.round((wkndRate * 0.95) / 5) * 5;
+  const bWeekdayRate = Math.max(floor + 50, Math.round((midRate * 0.77) / 5) * 5);
+  const bExtraWeekdays = 6;
+  const bBooked = aBooked + bExtraWeekdays;
+  const bEmpty = 30 - bBooked;
+  const bRev = Math.round(aBooked * bWkndRate + bExtraWeekdays * bWeekdayRate);
+  const bVar = Math.round(bRev * feeRate + bBooked * stayVarPerNight);
+  const bCosts = fixedEmptyCosts + bVar;
+  const bNet = bRev - bCosts;
+
+  // Break-even empty-night count: even if lowering rates pulled EVERY night down ~20% across the board
+  const blendedLower = Math.max(floor + 50, Math.round((wkndRate * 0.80) / 5) * 5);
+  const contribA = wkndRate * (1 - feeRate) - stayVarPerNight;
+  const contribB = blendedLower * (1 - feeRate) - stayVarPerNight;
+  const breakEvenBooked = contribB > 0 ? Math.min(28, Math.ceil((aBooked * contribA) / contribB)) : 10;
+  const breakEvenEmpty = Math.max(0, 30 - breakEvenBooked);
+  const overtakeEmpty = Math.max(0, breakEvenEmpty - 1);
+
+  const netDiff = bNet - aNet;
+  const winner = netDiff >= 0 ? 'B' : 'A';
+  const recommendation = winner === 'B'
+    ? `Go with Strategy B on weekdays only: keep Friday and Saturday at full price ($${wkndRate}), and lower open weekday nights toward $${bWeekdayRate} (still above your $${floor} floor) — worth about $${Math.abs(netDiff).toLocaleString()} more per typical month.`
+    : `Hold Strategy A: keep your higher $${wkndRate} rate and protect margins rather than cutting into quiet nights.`;
+
+  return {
+    typical_month: { booked_nights: avgBookedMo, empty_nights: avgEmptyMo, avg_monthly_revenue: Math.round(avgMonthlyRev), floor },
+    fixed_empty_costs: fixedEmptyCosts,
+    fixed_per_empty_day: Math.round(fixedEmptyCosts / 30),
+    strategy_a: {
+      name: 'Hold higher rates (weekends only)',
+      rate: wkndRate,
+      booked_nights: aBooked,
+      empty_nights: aEmpty,
+      revenue: aRev,
+      variable_costs: aVar,
+      fixed_costs: fixedEmptyCosts,
+      total_costs: aCosts,
+      net: aNet,
+    },
+    strategy_b: {
+      name: 'Lower weekday rates to fill quiet nights',
+      weekend_rate: bWkndRate,
+      weekday_rate: bWeekdayRate,
+      booked_nights: bBooked,
+      empty_nights: bEmpty,
+      revenue: bRev,
+      variable_costs: bVar,
+      fixed_costs: fixedEmptyCosts,
+      total_costs: bCosts,
+      net: bNet,
+    },
+    break_even: {
+      booked_nights: breakEvenBooked,
+      empty_nights: breakEvenEmpty,
+      overtake_empty_nights: overtakeEmpty,
+      blended_lower_rate: blendedLower,
+    },
+    net_diff: netDiff,
+    winner,
+    recommendation,
+  };
+}

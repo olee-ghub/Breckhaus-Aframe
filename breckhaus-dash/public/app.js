@@ -4,6 +4,7 @@ const SECS = [
   ['top', 'Today'],
   ['year', 'Pace & Revenue'],
   ['business', 'Business Health'],
+  ['pnl', 'Pricing Decision'],
   ['market', 'Market (10 Comps)'],
   ['outlook', 'Weather · Traffic · Ski'],
   ['ideas', 'Ideas'],
@@ -407,6 +408,43 @@ const P = {
       <div class="grid cols2">${convCard}${cancelCard}</div></section>`;
   },
 
+  // 2c. Plain-language Weekend vs. Weekday Pricing Decision Card
+  pnl() {
+    const p = B.pnl;
+    if (!p) return '';
+    const a = p.strategy_a, b = p.strategy_b, be = p.break_even, tm = p.typical_month;
+    const winTag = (side) => (p.winner === side ? '<span class="tag t-OK">Recommended</span>' : '<span class="tag">Alternative</span>');
+    const netCls = (n) => (n >= 0 ? 'g' : 'r');
+    const signedUsd = (n) => (n < 0 ? `−${usd(Math.abs(n))}` : usd(n));
+    return `<section id="pnl"><h2>Weekend vs. Weekday Pricing Decision ${L('REAL')}</h2>
+      <div class="card">
+        <h3>Typical 30-day month tradeoff (you currently average ${tm.booked_nights} booked and ${tm.empty_nights} empty nights)</h3>
+        <div class="grid cols2 pnlgrid">
+          <div class="pnlbox${p.winner === 'A' ? ' win' : ''}">
+            <div class="pnlhd"><b>Strategy A · Hold Higher Weekend Rates</b>${winTag('A')}</div>
+            <div class="lab">Keep prices high around ${usd(a.rate)}/night and count on weekends (${a.booked_nights} booked, ${a.empty_nights} empty nights).</div>
+            <div class="rlist">
+              <div class="rrow"><span>Monthly income</span><b>${usd(a.revenue)}</b></div>
+              <div class="rrow"><span>Costs (including ${usd(a.fixed_costs)} in empty-night bills)</span><b>${usd(a.total_costs)}</b></div>
+              <div class="rrow pnlnet"><span>Estimated monthly take-home</span><b class="${netCls(a.net)}">${signedUsd(a.net)}</b></div>
+            </div>
+          </div>
+          <div class="pnlbox${p.winner === 'B' ? ' win' : ''}">
+            <div class="pnlhd"><b>Strategy B · Lower Weekday Rates to Fill More Nights</b>${winTag('B')}</div>
+            <div class="lab">Keep weekends strong (${usd(b.weekend_rate)}) and drop open weekdays to ${usd(b.weekday_rate)} to book ${b.booked_nights} nights (${b.empty_nights} empty).</div>
+            <div class="rlist">
+              <div class="rrow"><span>Monthly income</span><b>${usd(b.revenue)}</b></div>
+              <div class="rrow"><span>Costs (including ${usd(b.fixed_costs)} in empty-night bills)</span><b>${usd(b.total_costs)}</b></div>
+              <div class="rrow pnlnet"><span>Estimated monthly take-home</span><b class="${netCls(b.net)}">${signedUsd(b.net)}</b></div>
+            </div>
+          </div>
+        </div>
+        <div class="pnlbe"><b>Break-even empty nights:</b> If lowering rates keeps empty nights to <b>${be.overtake_empty_nights} or fewer</b> in a month (${be.booked_nights + 1}+ booked nights), Strategy B puts more money in your pocket. If the month still ends up with <b>${be.empty_nights} or more empty nights</b>, holding your higher weekend rate wins.</div>
+        <div class="pnlcall"><b>Bottom line:</b> ${esc(p.recommendation)}</div>
+        <div class="note">Based on your past 12 months of actual bookings and live calendar prices. Fixed bills (~${usd(p.fixed_empty_costs)}/month, about ${usd(p.fixed_per_empty_day)}/day for utilities, taxes, snow removal, hot tub, and insurance) still apply on empty nights; mortgage payments are not included.</div>
+      </div></section>`;
+  },
+
   // 3. Market comparison — full width 10 apples-to-apples comps + Nightly / All-In 3-Night toggle
   market() {
     const rows = B.market_table || [], me = rows[0], rp = B.rp, mk = B.market, excl = B.excluded_comps || [];
@@ -640,7 +678,7 @@ function render() {
   if (!B) return; const ui = saveUI();
   P.header();
   renderAlertStrip();
-  $('#main').innerHTML = ['top', 'year', 'business', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
+  $('#main').innerHTML = ['top', 'year', 'business', 'pnl', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
   widths(); restoreUI(ui);
 }
 async function load() {

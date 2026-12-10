@@ -363,6 +363,7 @@ async function bundle(env, s, ctx, url) {
           cancels: C.cancellationStats(T.reservations, T.idx, today),
           conversion: null,
         },
+        pnl: C.pricingStrategyPnL({ idx: T.idx, prices: T.prices, today, listingStart: T.tenant.listing_start }),
       };
       out.revops.snow_pricing = C.snowpackDynamicPricing({ ski: out.demand.ski, outlook: out.outlook, traffic: out.traffic, prices: T.prices, plFeedNights: T.plFeedNights, today });
       out.business.conversion = C.conversionHealth(pl, out.rp, out.market_table);

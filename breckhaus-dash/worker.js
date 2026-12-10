@@ -327,7 +327,7 @@ async function bundle(env, s, ctx, url) {
           apify: T.snap.apify_comps_sync ? { label: 'REAL', as_of: T.snap.apify_comps_sync.as_of, ...T.snap.apify_comps_sync.data } : (env.APIFY_API_TOKEN ? { label: 'REAL', pending: true } : null),
           serpapi: trends ? { label: 'REAL', as_of: trends.as_of } : (env.SERPAPI_API_KEY ? { label: 'REAL', pending: true } : null),
           traffic: traffic ? { label: 'REAL', as_of: traffic.as_of, cotrip_live: traffic.cotrip_live, sources: traffic.sources } : null,
-          revenue_pulse: rp ? { label: 'SNAPSHOT', as_of: rp.as_of } : null,
+          revenue_pulse: rp ? { label: rp.label || 'SNAPSHOT', as_of: rp.as_of } : null,
           weather: { label: wx.label, sources: wx.sources },
           daily_sync: ds,
         },
@@ -525,6 +525,121 @@ async function setupPassword(req, env) {
   return json({ ok: true }, 200, await OK_COOKIE(env, t.id));
 }
 
+function bearerToken(req) {
+  const h = req.headers.get('authorization') || '';
+  const m = h.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : null;
+}
+
+function mergeNumMap(prev, incoming, fallbackKey = 'me') {
+  const base = prev && typeof prev === 'object' && !Array.isArray(prev) ? { ...prev } : {};
+  if (typeof incoming === 'number' && Number.isFinite(incoming)) {
+    base[fallbackKey] = incoming;
+    return base;
+  }
+  if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+    for (const [k, v] of Object.entries(incoming)) {
+      if (typeof v === 'number' && Number.isFinite(v)) base[k] = v;
+      else if (typeof v === 'string' && v.trim() && v.length <= 60) base[k] = v.trim();
+    }
+    return base;
+  }
+  return base;
+}
+
+async function botIngest(req, env) {
+  const tok = bearerToken(req);
+  if (!tok || !env.BOT_INGEST_TOKEN || !safeEq(tok, env.BOT_INGEST_TOKEN)) return err(401, 'unauthorized');
+  const raw = await req.text();
+  if (raw.length > 65536) return err(413, 'payload too large');
+  let b;
+  try { b = JSON.parse(raw || '{}'); } catch { return err(400, 'invalid json'); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return err(400, 'json object required');
+
+  const knownKeys = ['adr', 'occ', 'occupancy', 'revpar', 'booked60', 'booked90', 'pace', 'holidays', 'moves', 'ranked_moves', 'pricing_moves', 'pickup', 'lead_days', 'summary', 'notes', 'sauna', 'game_room', 'core_comps', 'wide_3br', 'wide_4br'];
+  const presentKeys = knownKeys.filter((k) => b[k] !== undefined && b[k] !== null);
+  if (!presentKeys.length) return err(400, 'missing pricing summary fields');
+
+  const tid = tenantOf(b);
+  const tenant = await env.DB.prepare('SELECT id FROM tenants WHERE id=?').bind(tid).first();
+  if (!tenant) return err(404, 'tenant not found');
+
+  const existing = await env.DB.prepare("SELECT json FROM snapshots WHERE tenant_id=? AND source='revenue_pulse'").bind(tid).first();
+  let prev = {};
+  if (existing && existing.json) {
+    try { prev = JSON.parse(existing.json) || {}; } catch { prev = {}; }
+  }
+
+  const next = { ...prev };
+  if (b.adr !== undefined) next.adr = mergeNumMap(prev.adr, b.adr, 'me');
+  const occIn = b.occ !== undefined ? b.occ : b.occupancy;
+  if (occIn !== undefined) next.occ = mergeNumMap(prev.occ, occIn, 'me');
+  if (b.revpar !== undefined) next.revpar = mergeNumMap(prev.revpar, b.revpar, 'me');
+  if (b.booked60 !== undefined) next.booked60 = mergeNumMap(prev.booked60, b.booked60, 'me');
+  if (b.booked90 !== undefined) next.booked90 = mergeNumMap(prev.booked90, b.booked90, 'me');
+  if (b.lead_days !== undefined) next.lead_days = mergeNumMap(prev.lead_days, b.lead_days, 'me');
+
+  if (b.pace !== undefined) {
+    if (b.pace && typeof b.pace === 'object' && !Array.isArray(b.pace)) {
+      next.pace = b.pace;
+      if (b.pace.booked60 !== undefined && b.booked60 === undefined) next.booked60 = mergeNumMap(next.booked60, b.pace.booked60, 'me');
+      if (b.pace.booked90 !== undefined && b.booked90 === undefined) next.booked90 = mergeNumMap(next.booked90, b.pace.booked90, 'me');
+    } else if (typeof b.pace === 'string' || typeof b.pace === 'number') {
+      next.pace = b.pace;
+    }
+  }
+
+  if (Array.isArray(b.holidays)) {
+    next.holidays = b.holidays.slice(0, 30).filter((h) => h && typeof h === 'object').map((h) => {
+      const item = { name: String(h.name || '').slice(0, 100) };
+      if (typeof h.avg === 'number' && Number.isFinite(h.avg)) item.avg = h.avg;
+      if (typeof h.note === 'string' && h.note.trim()) item.note = h.note.trim().slice(0, 240);
+      return item;
+    }).filter((h) => h.name);
+  }
+
+  const movesIn = Array.isArray(b.moves) ? b.moves : Array.isArray(b.ranked_moves) ? b.ranked_moves : Array.isArray(b.pricing_moves) ? b.pricing_moves : null;
+  if (movesIn) {
+    next.moves = movesIn.slice(0, 30).map((m, i) => {
+      if (typeof m === 'string') return { rank: i + 1, action: m.slice(0, 400) };
+      if (!m || typeof m !== 'object') return null;
+      const item = {};
+      if (typeof m.rank === 'number' && Number.isFinite(m.rank)) item.rank = m.rank; else item.rank = i + 1;
+      for (const k of ['signal', 'move', 'action', 'window', 'owner', 'impact', 'difficulty', 'label', 'note']) {
+        if (typeof m[k] === 'string' && m[k].trim()) item[k] = m[k].trim().slice(0, 400);
+      }
+      for (const k of ['current_rate', 'suggested_rate', 'delta_pct']) {
+        if (typeof m[k] === 'number' && Number.isFinite(m[k])) item[k] = m[k];
+      }
+      return item;
+    }).filter(Boolean);
+  }
+
+  for (const k of ['pickup', 'summary', 'notes', 'sauna', 'game_room']) {
+    if (typeof b[k] === 'string' && b[k].trim()) next[k] = b[k].trim().slice(0, 1000);
+  }
+  for (const k of ['core_comps', 'wide_3br', 'wide_4br']) {
+    if (typeof b[k] === 'number' && Number.isFinite(b[k])) next[k] = b[k];
+  }
+  next.bot = typeof b.bot === 'string' && b.bot.trim() ? b.bot.trim().slice(0, 60) : 'revenue_pulse';
+
+  const asOf = (typeof b.as_of === 'string' && b.as_of.trim() && !Number.isNaN(Date.parse(b.as_of))) ? b.as_of.trim() : new Date().toISOString();
+  next.ingested_at = new Date().toISOString();
+
+  await env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)')
+    .bind(tid, 'revenue_pulse', asOf, 'REAL', JSON.stringify(next)).run();
+  cache.del(`t:${tid}`);
+  cache.del(`b:${tid}`);
+  return json({
+    ok: true,
+    tenant: tid,
+    source: 'revenue_pulse',
+    as_of: asOf,
+    stored_fields: presentKeys,
+    moves_count: Array.isArray(next.moves) ? next.moves.length : 0,
+  });
+}
+
 const SEC = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
   'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'" };
 function secure(res) { const r = new Response(res.body, res); for (const [k, v] of Object.entries(SEC)) r.headers.set(k, v); return r; }
@@ -535,6 +650,7 @@ export default {
     try {
       if (req.method === 'POST') { const o = req.headers.get('origin'); if (o && o !== url.origin) return secure(err(403, 'cross-origin request blocked')); }
       if (url.pathname === '/api/health') return secure(json({ ok: true }));
+      if (url.pathname === '/api/bot-ingest') return secure(req.method === 'POST' ? await botIngest(req, env) : err(405, 'method not allowed'));
       if (url.pathname === '/api/login' && req.method === 'POST') return secure(await login(req, env));
       if (url.pathname === '/api/setup-password' && req.method === 'POST') return secure(await setupPassword(req, env));
       if (url.pathname === '/api/auth-state' && req.method === 'GET') return secure(await authState(env));

@@ -11,8 +11,8 @@ const SECS = [
 ];
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const stripNeedsYes = (s) => String(s ?? '').replace(/\s*\(\s*needs\s+yes\s*\)/gi, '').replace(/,\s*needs\s+yes\b/gi, '').replace(/\bneeds\s+yes\b[:\s-]*/gi, '').replace(/\s{2,}/g, ' ').trim();
 const L = (l) => `<span class="tag t-${esc(String(l).split(' ')[0])}">${esc(l)}</span>`;
-const NY = () => '<span class="tag t-NEEDS">NEEDS YES</span>';
 const usd = (n) => (n == null ? '—' : `$${Math.round(n).toLocaleString()}`);
 const pct = (n) => (n == null ? '—' : `${Math.round(n)}%`);
 const sgn = (n) => (n > 0 ? '+' : n < 0 ? '−' : '');
@@ -90,7 +90,7 @@ function plChart(nights, set, title) {
   return `<div class="plchart"><h3>${esc(title)}</h3><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${series.map(line).join('')}${labels}</svg><div class="pllegs">${legend}</div></div>`;
 }
 
-const flagRow = (f) => `<li class="fli ${esc(f.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(f.title)}</b>${f.why ? `<span class="lab"> · ${esc(f.why)}</span>` : ''}</div></li>`;
+const flagRow = (f) => `<li class="fli ${esc(f.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(stripNeedsYes(f.title))}</b>${f.why ? `<span class="lab"> · ${esc(stripNeedsYes(f.why))}</span>` : ''}</div></li>`;
 
 function plFeedCard() {
   const f = B.market_percentiles, nights = f && f.nights;
@@ -204,10 +204,10 @@ const P = {
     const alerts = open.filter((x) => x.kind === 'pace' || x.kind === 'rate_drop'), mv = (B.moves || []).slice(0, 5);
     return `<section id="top"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
       <div class="grid cols3top">
-        <div class="card"><h3>Daily note ${L('BOT')}</h3>${B.suggestion ? `<div class="bignote">${esc(B.suggestion.text)}</div>` : '<div class="lab">No note yet.</div>'}
-          <div class="chips">${alerts.length ? alerts.slice(0, 6).map((a) => `<span class="chip ${esc(a.sev)}">${esc(a.title)}</span>`).join('') : '<span class="chip ok">No alerts</span>'}</div></div>
-        <div class="card"><h3>Today's moves ${NY()}</h3>
-          ${mv.length ? `<ol class="moves">${mv.map((m) => `<li>${esc(m.title)}<div class="why"><span class="num">${esc(m.number)}</span></div></li>`).join('')}</ol>` : '<div class="lab">No moves today: nothing triggered a rule.</div>'}
+        <div class="card"><h3>Daily note ${L('BOT')}</h3>${B.suggestion ? `<div class="bignote">${esc(stripNeedsYes(B.suggestion.text))}</div>` : '<div class="lab">No note yet.</div>'}
+          <div class="chips">${alerts.length ? alerts.slice(0, 6).map((a) => `<span class="chip ${esc(a.sev)}">${esc(stripNeedsYes(a.title))}</span>`).join('') : '<span class="chip ok">No alerts</span>'}</div></div>
+        <div class="card"><h3>Today's moves</h3>
+          ${mv.length ? `<ol class="moves">${mv.map((m) => `<li>${esc(stripNeedsYes(m.title))}<div class="why"><span class="num">${esc(m.number)}</span></div></li>`).join('')}</ol>` : '<div class="lab">No moves today: nothing triggered a rule.</div>'}
           <div class="note">Display only. Nothing changes in prices or listings automatically.</div></div>
         <div class="card"><h3>Alerts &amp; flags · ${open.length}</h3>${open.length ? `<ul class="flist">${open.map(flagRow).join('')}</ul>` : '<div class="lab">No active alerts.</div>'}
           <div class="note">Read-only alerts (PriceLabs + snapshot diffs). Make any rate or min-stay changes directly in PriceLabs.</div></div>
@@ -312,7 +312,7 @@ const P = {
           return `<div class="rrow"><span><b>${esc(md(w.date))}</b> · <span class="${tCls}">${esc(w.tier)}</span>${w.snow_in > 0 ? ` (${w.snow_in}″)` : ''}</span><span>${usd(w.cur_rate)} → <b class="${w.delta > 0 ? 'g' : w.delta < 0 ? 'a' : ''}">${usd(w.suggested_rate)}</b> <span class="lab">${dTxt}</span></span></div>`;
         }).join('')
         : '<div class="lab">No open nights in the next 10-day snow forecast window.</div>';
-      return `<div class="card"><h3>Snowpack &amp; Powder Dynamic Pricing ${NY()}</h3>
+      return `<div class="card"><h3>Snowpack &amp; Powder Dynamic Pricing</h3>
         <div class="mgrid3">
           <div class="mcell"><span>SNOTEL Snowpack</span><b class="${sp.pct_normal != null && sp.pct_normal < 85 ? 'a' : 'g'}">${sp.pct_normal != null ? `${sp.pct_normal}%` : '—'}</b><em>${esc(sp.regime)}${sp.base_in != null ? ` · ${sp.base_in}″ base` : ''}</em></div>
           <div class="mcell"><span>Powder vs Flat Play</span><b>+${sp.powder_bump_pct}% / ${sp.flat_adj_pct}%</b><em>10d snow: ${sp.forecast_snow_10d}″ · ${sp.floor ? `$${sp.floor} floor` : ''}</em></div>
@@ -326,7 +326,7 @@ const P = {
       const gapRows = (mf.gaps || []).length
         ? mf.gaps.map((g) => `<div class="rrow"><span><b>${esc(g.from)}${g.from !== g.to ? `–${esc(g.to)}` : ''}</b> (${g.nights}n) · <span class="lab">${esc(g.promo)}</span></span><span>${usd(g.list_avg)} → <b class="ac">${usd(g.filler_rate)}/n</b> <span class="lab">(${usd(g.est_total)})</span></span></div>`).join('')
         : '<div class="g goodmsg">No open Tue–Thu gaps in the next 60 days.</div>';
-      return `<div class="card"><h3>Midweek Filler Program (Tue–Thu Gaps) ${NY()}</h3>
+      return `<div class="card"><h3>Midweek Filler Program (Tue–Thu Gaps)</h3>
         <div class="mgrid3">
           <div class="mcell"><span>Open Tue–Thu (60d)</span><b class="${mf.open_nights > 12 ? 'a' : 'g'}">${mf.open_nights}/${mf.total_nights}n</b><em>${mf.occupancy_pct}% midweek occupancy</em></div>
           <div class="mcell"><span>Est. Rev / Empty Night</span><b class="ac">${usd(mf.est_per_night)}</b><em>vs ${usd(mf.avg_list)} avg list (${usd(mf.floor)} floor)</em></div>
@@ -348,7 +348,7 @@ const P = {
           ${leadsHtml}
           <div class="note">Days between booking date and check-in across all 2024–2026 paid guest stays.</div>
         </div>
-        <div class="card" id="strategy"><h3>Strategy ${NY()}</h3>
+        <div class="card" id="strategy"><h3>Strategy</h3>
           <ul class="bul">${st.map((b) => `<li><div class="k">${esc(b.k)}<em>${esc(b.num)}</em></div><div class="t">${esc(b.text)}</div></li>`).join('') || '<li><div class="t lab">No data-driven bullets today.</div></li>'}</ul>
           ${bi.length ? `<div class="borrow">${bi.map((x) => `<div><b>Borrowed ·</b> ${esc(x.idea)} <span class="lab">(${esc(x.borrowed_from)})</span>: ${esc(x.how)}</div>`).join('')}</div>` : ''}
         </div>
@@ -580,7 +580,7 @@ const P = {
     const cats = ['marketing', 'paid ads', 'instagram'];
     return `<section id="ideas"><h2>Ideas board <span class="lab">${B.ideas.length} ideas · ranked impact ÷ effort</span></h2>
       <div class="grid cols4">
-        ${cats.map((c) => `<div class="card"><h3>${c}</h3>${B.ideas.filter((i) => i.category === c).map((i) => `<div class="fl"><div class="ft"><b>${esc(i.title)}</b><div class="lab">Impact ${i.impact} · Effort ${i.effort} · ${esc(i.author)}</div></div>
+        ${cats.map((c) => `<div class="card"><h3>${c}</h3>${B.ideas.filter((i) => i.category === c).map((i) => `<div class="fl"><div class="ft"><b>${esc(stripNeedsYes(i.title))}</b><div class="lab">Impact ${i.impact} · Effort ${i.effort} · ${esc(i.author)}</div></div>
           <div class="ib">${['try', 'later', 'no'].map((st) => `<button data-idea="${i.id}" data-s="${st}" class="btn ${i.status === st ? 'sel' : ''}">${st[0].toUpperCase() + st.slice(1)}</button>`).join('')}</div></div>`).join('') || '<div class="lab">No ideas yet</div>'}</div>`).join('')}
         <div class="card" id="addcard"><h3>Add an idea</h3><form id="addidea" class="form"><div class="full"><label>Idea</label><input name="title" maxlength="200" required data-keep="ai-title"></div>
           <div><label>Category</label><select name="category">${cats.map((c) => `<option>${c}</option>`).join('')}</select></div><div><label>Who</label><select name="author"><option>Oliver</option><option>Kristine</option></select></div>

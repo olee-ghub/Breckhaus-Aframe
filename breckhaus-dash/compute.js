@@ -515,7 +515,7 @@ export function openGaps(prices, today) {
   return { open30: open, longest: best.len >= 3 ? { len: best.len, from: dlabel(best.start), to: dlabel(best.start + best.len - 1) } : null, weekends };
 }
 
-// 3-5 short revenue-manager / marketing bullets, every number from today's data. Display only (NEEDS YES).
+// 3-5 short revenue-manager / marketing bullets, every number from today's data. Display only.
 export function strategy({ pace, floorShare, gaps, channels, rp, pl, today }) {
   const out = [];
   const p60 = pace && pace['60'], p30 = pace && pace['30'], p90 = pace && pace['90'];

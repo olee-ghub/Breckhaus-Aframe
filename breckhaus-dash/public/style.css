@@ -43,7 +43,6 @@ nav a{flex:0 0 auto;font-size:13px;color:var(--mut);text-decoration:none;padding
 }
 section>.card,section>.grid{margin-bottom:var(--gap)}section>:last-child{margin-bottom:0}
 .tag{font-size:10.5px;font-weight:800;letter-spacing:.55px;padding:2px 7px;border-radius:999px;white-space:nowrap;vertical-align:middle;display:inline-block;border:1px solid var(--line);color:var(--mut);background:transparent;text-transform:uppercase}
-.t-NEEDS{background:var(--ac);border-color:var(--ac);color:#06121f}
 .t-EXAMPLE,.t-SYNTHETIC{border-style:dashed}
 .t-REAL{color:var(--tx)}
 .t-OK{border-color:var(--g);color:var(--g)}

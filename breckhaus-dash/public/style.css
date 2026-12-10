@@ -88,8 +88,8 @@ table.mk{width:100%;border-collapse:collapse;font-size:14px;min-width:920px}
 .mk td{padding:9px 9px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 .mk th:first-child,.mk td:first-child{text-align:left;position:sticky;left:0;background:var(--card);z-index:1;padding-left:0;min-width:250px;white-space:normal}
 .mk th:nth-child(2),.mk td:nth-child(2){text-align:left;white-space:normal;min-width:130px}
-.mk tr.me td{font-weight:750;background:var(--card2);font-size:14.5px}.mk tr.me td:first-child{background:var(--card2);padding-left:10px;border-radius:10px 0 0 10px}.mk tr.me td:last-child{border-radius:0 10px 10px 0}
-.mk tr.refrow td{background:rgba(94,176,255,.07);border-bottom:1px solid rgba(94,176,255,.25)}.mk tr.refrow td:first-child{background:rgba(94,176,255,.07);padding-left:10px}
+.mk tr.me td{font-weight:750;background:#262012;border-top:1px solid rgba(245,197,66,.35);border-bottom:1px solid rgba(245,197,66,.35);font-size:14.5px}.mk tr.me td:first-child{background:#262012;padding-left:10px;border-left:3px solid #f5c542;border-radius:6px 0 0 6px}.mk tr.me td:last-child{border-radius:0 6px 6px 0}
+.mk tr.refrow td{background:#112433;border-bottom:2px solid rgba(56,189,248,.4)}.mk tr.refrow td:first-child{background:#112433;padding-left:10px;border-left:3px solid #38bdf8}
 .mk tr.ph td{color:var(--mut)}
 .mk td .lab{display:block;font-size:11.5px;font-weight:500}
 .mk td a{color:var(--tx);text-decoration:none;border-bottom:1px dotted var(--mut)}

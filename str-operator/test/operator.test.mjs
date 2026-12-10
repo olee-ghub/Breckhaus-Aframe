@@ -9,7 +9,10 @@ import { discoverMarket, parseDocument } from "../src/engine/discover.js";
 import { feedbackStatus } from "../src/engine/feedback.js";
 import { buildDeterministicPlan, buildWeeklyPlan } from "../src/engine/plan.js";
 import { isValidActionDraft } from "../src/engine/actions.js";
+import { evaluateNightGuardrails, evaluateWindowGuardrails } from "../src/engine/guardrails.js";
+import { isValidHandoff, promoteDecisionToHandoff } from "../src/engine/handoff.js";
 import { calibratedTargetCents, computeLearningPriors, computeLearningSummary } from "../src/engine/learning.js";
+import { roadmapStatus } from "../src/engine/roadmap.js";
 import { rollingDates } from "../src/engine/dates.js";
 import { presentCompetitors, scoreParts } from "../src/engine/similarity.js";
 import { ingestPublicSnapshot } from "../src/engine/snapshots.js";
@@ -1032,16 +1035,22 @@ test("shared Action Draft contract, /api/actions, decisions, and rolling date wi
   assert.equal(decided.ok, true);
   assert.equal(isValidActionDraft(decided.action_draft), true);
   assert.equal(decided.action_draft.id, target.id);
-  assert.equal(decided.action_draft.status, "approved");
+  // Phase 1: Approve writes an owning-bot handoff (status becomes handoff_written).
+  assert.equal(decided.action_draft.status, "handoff_written");
   assert.equal(decided.action_draft.decided_by, "kristine");
+  assert.equal(isValidHandoff(decided.handoff), true);
+  assert.equal(decided.handoff.owning_bot, decided.action_draft.owner_bot);
+  assert.equal(decided.handoff.auto_execute, false);
   assert.equal(decided.learning.counts.decided_drafts, 1);
   assert.equal(decided.learning.counts.approved_drafts, 1);
 
   // Subsequent GET /api/actions hydrates the persisted decision onto the draft.
   const after = await (await client.get("/api/actions")).json();
   const hydrated = after.actions.find((draft) => draft.id === target.id);
-  assert.equal(hydrated.status, "approved");
+  assert.equal(hydrated.status, "handoff_written");
   assert.equal(hydrated.decided_by, "kristine");
+  assert.ok(Array.isArray(after.approval_queue));
+  assert.equal(after.approval_queue.some((draft) => draft.id === target.id), false);
 
   // Rolling date ranges work without relying on the December sample week.
   const rolled = rollingDates({ start: "2027-01-10", days: 5 });
@@ -1146,4 +1155,115 @@ test("self-recursive priors adjust ranking, calibrate pricing targets, and link 
   const updatedLearning = await (await client.get("/api/learning", env)).json();
   assert.equal(updatedLearning.by_signal.undercutting.approved_booked, 1);
   assert.ok(updatedLearning.priors.signal_priors.undercutting.rank_boost > 0);
+});
+
+test("Phase 1 roadmap guardrails, handoff promotion, approval queue, and /api/roadmap", async () => {
+  const floor = evaluateNightGuardrails({
+    night: "2027-03-05",
+    askingCents: 20000,
+    plNight: { p25_cents: 30000, p50_cents: 40000, p90_cents: 60000 },
+  });
+  assert.ok(floor.breaches.some((row) => row.rule === "floor_band"));
+  assert.equal(floor.severity, "high");
+
+  const ceiling = evaluateNightGuardrails({
+    night: "2027-03-06",
+    askingCents: 90000,
+    plNight: { p25_cents: 30000, p50_cents: 40000, p90_cents: 60000 },
+  });
+  assert.ok(ceiling.breaches.some((row) => row.rule === "ceiling_band"));
+
+  const unusual = evaluateNightGuardrails({
+    night: "2027-03-07",
+    askingCents: 50000,
+    previousOpenAskCents: 30000,
+    plNight: { p25_cents: 25000, p50_cents: 40000, p90_cents: 70000 },
+  });
+  assert.ok(unusual.breaches.some((row) => row.rule === "unusual_change"));
+
+  const weekend = evaluateWindowGuardrails({
+    nights: [
+      { night: "2027-03-05", status: "booked", asking_cents: 40000 }, // Friday
+      { night: "2027-03-06", status: "open", asking_cents: 35000 }, // Saturday
+      { night: "2027-03-07", status: "booked", asking_cents: 42000 }, // Sunday neighbor weekday? Sun is weekend in our helper - use Thu/Fri
+    ],
+  });
+  // Rebuild with Fri open + Thu booked for a clear weekend_gap.
+  const weekendClear = evaluateNightGuardrails({
+    night: "2027-03-06", // Friday 2027-03-06 is Saturday? Check: 2027-03-05 is Friday.
+    askingCents: 35000,
+    nights: [
+      { night: "2027-03-04", status: "booked", asking_cents: 40000 }, // Thursday
+      { night: "2027-03-05", status: "open", asking_cents: 35000 }, // Friday
+      { night: "2027-03-06", status: "booked", asking_cents: 42000 },
+    ],
+  });
+  const fri = evaluateNightGuardrails({
+    night: "2027-03-05",
+    askingCents: 35000,
+    nights: [
+      { night: "2027-03-04", status: "booked", asking_cents: 40000 },
+      { night: "2027-03-05", status: "open", asking_cents: 35000 },
+      { night: "2027-03-06", status: "booked", asking_cents: 42000 },
+    ],
+  });
+  assert.ok(fri.breaches.some((row) => row.rule === "weekend_gap"), JSON.stringify(fri));
+  assert.ok(weekend.by_night);
+
+  const seedDraft = {
+    id: "act:breckhaus-aframe:2027-03-05:pricing",
+    property_id: "breckhaus-aframe",
+    domain: "pricing",
+    owner_bot: "revenue_pulse",
+    target_date: "2027-03-05",
+    severity: "high",
+    title: "Trim ask",
+    rationale: "Below P25",
+    proposed_action: "Review floor band in PriceLabs",
+    status: "pending",
+    decided_by: null,
+    handoff_payload: { signal: "undercutting" },
+  };
+  const promoted = promoteDecisionToHandoff(seedDraft, {
+    status: "approved",
+    decidedBy: "oliver",
+    note: "Apply floor trim",
+    writtenAt: "2027-03-01T12:00:00.000Z",
+  });
+  assert.equal(promoted.status, "handoff_written");
+  assert.equal(isValidHandoff(promoted.handoff), true);
+  assert.equal(promoted.handoff.requires_owner_yes, true);
+
+  const dismissed = promoteDecisionToHandoff(seedDraft, {
+    status: "dismissed",
+    decidedBy: "kristine",
+  });
+  assert.equal(dismissed.status, "dismissed");
+  assert.equal(dismissed.handoff, null);
+
+  const client = await app();
+  const roadmap = await (await client.get("/api/roadmap")).json();
+  assert.equal(roadmap.source.canvas_id, "1a1def28-d82a-4b17-8cf5-eb22bac3d102");
+  assert.equal(roadmap.counts.integrated, 1);
+  assert.equal(roadmapStatus().phases[1].status_in_str_operator, "integrated");
+
+  const dash = await client.get("/");
+  assert.equal(dash.status, 200);
+  const html = await dash.text();
+  assert.match(html, /Approval queue/);
+  assert.match(html, /Approve → handoff/);
+
+  const actions = await (await client.get("/api/actions")).json();
+  assert.ok(actions.approval_queue.length >= 1);
+  const pending = actions.approval_queue[0];
+  const htmlDecide = await client.post(`/actions/${encodeURIComponent(pending.id)}/decide`, {
+    status: "approved",
+    decided_by: "oliver",
+    return_to: "/",
+  });
+  assert.equal(htmlDecide.status, 303);
+
+  const handoffs = await (await client.get("/api/handoffs")).json();
+  assert.ok(handoffs.handoffs.length >= 1);
+  assert.equal(handoffs.handoffs[0].valid, true);
 });

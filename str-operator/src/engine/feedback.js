@@ -8,6 +8,7 @@ import {
   severityFromSignal,
 } from "./actions.js";
 import { dollarsToCents, formatDollarsCompact } from "./dates.js";
+import { promoteDecisionToHandoff } from "./handoff.js";
 import { snapshotContextForNight } from "./signals.js";
 
 export const FEEDBACK_ACTIONS = [
@@ -177,7 +178,7 @@ export function buildFeedbackRecords(input, {
     note: input.note,
   };
 
-  const actionDraft = createActionDraft({
+  const seedDraft = createActionDraft({
     id: draftId,
     property_id: propertyId,
     domain,
@@ -194,7 +195,19 @@ export function buildFeedbackRecords(input, {
     handoff_payload: handoffPayload,
   });
 
-  const eventType = input.status === "approved" || input.status === "dismissed" || input.status === "handoff_written"
+  // Phase 1: Approve writes an owning-bot handoff document; dismissals do not.
+  const promoted = promoteDecisionToHandoff(seedDraft, {
+    status: input.status,
+    decidedBy: input.decided_by,
+    note: input.note || logLine,
+    writtenAt: createdAt,
+  });
+  const actionDraft = promoted.action_draft;
+  const finalStatus = promoted.status;
+  const handoffDoc = promoted.handoff;
+  const persistedHandoff = handoffDoc ?? handoffPayload;
+
+  const eventType = finalStatus === "approved" || finalStatus === "dismissed" || finalStatus === "handoff_written"
     ? "action_decision"
     : "owner_feedback";
 
@@ -204,8 +217,8 @@ export function buildFeedbackRecords(input, {
       property_id: propertyId,
       night: input.night,
       action: input.action,
-      status: input.status,
-      decided_by: input.decided_by,
+      status: finalStatus,
+      decided_by: actionDraft.decided_by,
       outcome: input.outcome,
       signal: ctx.signal,
       asking_cents: askingCents,
@@ -213,8 +226,10 @@ export function buildFeedbackRecords(input, {
       note: input.note || logLine,
       created_at: createdAt,
       action_draft: actionDraft,
+      handoff: handoffDoc,
     },
     action_draft: actionDraft,
+    handoff: handoffDoc,
     feedback_row: {
       id,
       property_id: propertyId,
@@ -229,8 +244,8 @@ export function buildFeedbackRecords(input, {
       action_draft_id: draftId,
       domain,
       owner_bot,
-      status: input.status,
-      decided_by: input.decided_by,
+      status: finalStatus,
+      decided_by: actionDraft.decided_by,
       from_status: nightRow?.status ?? null,
       to_status: input.outcome === "booked" ? "booked" : (nightRow?.status ?? null),
       signal: ctx.signal,
@@ -240,7 +255,7 @@ export function buildFeedbackRecords(input, {
       pricelabs_rec_cents: ctx.pricelabs_rec_cents,
       closest_min_cents: ctx.closest_min_cents,
       closest_comp_ids_json: JSON.stringify(ctx.closest_comp_ids),
-      handoff_json: JSON.stringify(handoffPayload),
+      handoff_json: JSON.stringify(persistedHandoff),
       outcome: input.outcome,
       note: input.note || logLine,
       created_at: createdAt,

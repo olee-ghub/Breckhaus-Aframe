@@ -139,6 +139,30 @@ function quickFeedbackForm({ night, returnTo = "/" }) {
   </details>`;
 }
 
+function approvalQueueForm({ draft, returnTo = "/" }) {
+  const actionPath = `/actions/${encodeURIComponent(draft.id)}/decide`;
+  return `<div class="queue-actions">
+    <form method="post" action="${actionPath}" class="inline-form">
+      <input type="hidden" name="return_to" value="${escapeHtml(returnTo)}">
+      <input type="hidden" name="status" value="approved">
+      <input type="hidden" name="night" value="${escapeHtml(draft.target_date)}">
+      <label class="sr-only" for="decider-${escapeHtml(draft.id)}-approve">Approver</label>
+      <select id="decider-${escapeHtml(draft.id)}-approve" name="decided_by">
+        <option value="oliver">Oliver</option>
+        <option value="kristine">Kristine</option>
+      </select>
+      <button type="submit">Approve → handoff</button>
+    </form>
+    <form method="post" action="${actionPath}" class="inline-form">
+      <input type="hidden" name="return_to" value="${escapeHtml(returnTo)}">
+      <input type="hidden" name="status" value="dismissed">
+      <input type="hidden" name="night" value="${escapeHtml(draft.target_date)}">
+      <input type="hidden" name="decided_by" value="oliver">
+      <button type="submit" class="ghost">Dismiss</button>
+    </form>
+  </div>`;
+}
+
 export function dashboardPage({ workspace, plan, summary, status, notice, readiness }) {
   const pl = plan.price_labs;
   const learning = plan.learning;
@@ -357,6 +381,33 @@ export function dashboardPage({ workspace, plan, summary, status, notice, readin
         <p class="kpi-value">${escapeHtml(kpiLearnMain)}</p>
         <p class="kpi-sub">${escapeHtml(kpiLearnSub)}</p>
       </article>
+    </section>
+
+    <section class="panel" id="approval-queue">
+      <div class="section-head">
+        <h2>Approval queue (${(plan.approval_queue ?? []).length})</h2>
+        <a href="/api/actions">JSON →</a>
+      </div>
+      <p class="muted">Phase 1 one-tap approvals. Approve writes a handoff for the owning bot; nothing auto-executes, posts, or changes rates.</p>
+      ${(plan.approval_queue ?? []).length
+        ? `<ol class="brief-moves queue-list">${(plan.approval_queue ?? []).map((draft) => {
+            const guard = draft.handoff_payload?.guardrails;
+            const guardBits = guard?.breaches?.length
+              ? guard.breaches.map((row) => `<span class="tag tag-todo">${escapeHtml(row.rule)}</span>`).join(" ")
+              : '<span class="muted">No guardrail flags</span>';
+            return `<li>
+              <div class="move-head">
+                <span class="tag tag-${escapeHtml(draft.severity)}">${escapeHtml(draft.severity)}</span>
+                <strong>${escapeHtml(shortDate(draft.target_date))}</strong>
+                <span class="muted">${escapeHtml(draft.owner_bot)} · ${escapeHtml(draft.domain)}</span>
+                ${guardBits}
+              </div>
+              <p class="move-line"><strong>${escapeHtml(draft.title)}</strong> ${escapeHtml(draft.proposed_action)}</p>
+              <p class="move-learned">${escapeHtml(draft.rationale)}</p>
+              ${approvalQueueForm({ draft, returnTo: "/" })}
+            </li>`;
+          }).join("")}</ol>`
+        : `<p class="muted">No pending Action Drafts in this window. Refresh the week or open nights to refill the queue.</p>`}
     </section>
 
     <section class="panel">
@@ -790,6 +841,14 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: v
 .status-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 0; }
 .inline-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .inline-actions form { margin: 0; }
+.queue-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.queue-actions .inline-form { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: auto; }
+.queue-actions select { width: auto; min-width: 110px; }
+.queue-actions button.ghost { background: var(--panel); color: var(--pine); border: 1px solid var(--line); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
+.tag-high { background: var(--copper-soft); border-color: #e0b9a9; color: var(--copper); }
+.tag-medium { background: #efe4cf; border-color: #e0d3b0; color: #6a5428; }
+.tag-low { background: var(--panel-soft); color: var(--muted); }
 .kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
 .kpi-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
 .kpi-label { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }

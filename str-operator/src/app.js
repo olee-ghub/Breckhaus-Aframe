@@ -2,7 +2,9 @@ import { syncOwnerCalendar } from "./connectors/hospitable.js";
 import { syncPriceLabsComps } from "./connectors/pricelabs.js";
 import { connectorStatus } from "./connectors/slots.js";
 import { feedbackStatus, parseFeedbackInput } from "./engine/feedback.js";
+import { isValidHandoff } from "./engine/handoff.js";
 import { buildPriceLabsSummary } from "./engine/pricelabs.js";
+import { roadmapStatus } from "./engine/roadmap.js";
 import { guestVettingGuide, lintGuestVettingText } from "./engine/vetting.js";
 import {
   parseCompetitor,
@@ -15,6 +17,7 @@ import {
 } from "./forms.js";
 import { logError, logInfo } from "./log.js";
 import {
+  loadLearningEvents,
   loadLearningState,
   loadPriceLabsSnapshots,
   recordFeedback,
@@ -140,6 +143,9 @@ export async function handle(request, ctx) {
       });
       return json(learning);
     }
+    if (request.method === "GET" && url.pathname === "/api/roadmap") {
+      return json(roadmapStatus());
+    }
     if (request.method === "GET" && url.pathname === "/api/actions") {
       const workspace = await weeklyPlan(ctx.store, env, {
         allowLive: false,
@@ -153,13 +159,35 @@ export async function handle(request, ctx) {
         week_end: workspace.plan.week_end,
         priors: workspace.plan.priors,
         actions: workspace.plan.actions,
+        approval_queue: workspace.plan.approval_queue ?? [],
+        guardrails: workspace.plan.guardrails ?? { by_night: {}, flagged_nights: [] },
       });
     }
-    const decideMatch = url.pathname.match(/^\/api\/actions\/([^/]+)\/decide$/);
+    if (request.method === "GET" && url.pathname === "/api/handoffs") {
+      const rows = await loadLearningEvents(ctx.store, { propertyId: scope.propertyId, limit: 200 });
+      const handoffs = rows
+        .filter((row) => row.status === "handoff_written" && row.handoff_json)
+        .map((row) => {
+          let doc = null;
+          try { doc = JSON.parse(row.handoff_json); } catch { doc = null; }
+          return {
+            action_draft_id: row.action_draft_id,
+            night: row.night,
+            owner_bot: row.owner_bot,
+            decided_by: row.decided_by,
+            created_at: row.created_at,
+            handoff: doc,
+            valid: isValidHandoff(doc),
+          };
+        });
+      return json({ property_id: scope.propertyId, handoffs });
+    }
+    const decideMatch = url.pathname.match(/^\/(?:api\/)?actions\/([^/]+)\/decide$/);
     if (request.method === "POST" && decideMatch) {
       let draftId = decideMatch[1];
       try { draftId = decodeURIComponent(draftId); } catch { /* keep raw */ }
       const form = await readForm(request);
+      const wantsHtml = !url.pathname.startsWith("/api/") || String(form.get("format") ?? "") === "html";
       if (!form.get("action_draft_id")) form.set("action_draft_id", draftId);
       // Infer night from canonical action draft id `act:<property>:<date>:<domain>` if not supplied.
       if (!form.get("night") && !form.get("target_date")) {
@@ -169,7 +197,13 @@ export async function handle(request, ctx) {
         }
       }
       const parsed = parseFeedbackInput(form);
-      if (parsed.error) return json({ ok: false, error: parsed.error }, 400);
+      const back = safeReturnPath(form.get("return_to"), "/");
+      if (parsed.error) {
+        if (wantsHtml && !url.pathname.startsWith("/api/")) {
+          return redirect(`${back}?error=${encodeURIComponent(parsed.error)}`);
+        }
+        return json({ ok: false, error: parsed.error }, 400);
+      }
       const workspace = await loadWorkspace(ctx.store, { propertyId: scope.propertyId });
       const snapshots = await loadPriceLabsSnapshots(ctx.store, scope);
       const priceLabs = buildPriceLabsSummary(snapshots, workspace.nights);
@@ -184,7 +218,21 @@ export async function handle(request, ctx) {
         workspace,
         priceLabs,
       });
-      return json({ ok: true, action_draft: entry.action_draft, entry, learning }, 200);
+      if (wantsHtml && !url.pathname.startsWith("/api/")) {
+        const label = entry.status === "handoff_written"
+          ? `Approved ${entry.night} — handoff written for ${entry.action_draft.owner_bot} (no auto-exec).`
+          : entry.status === "dismissed"
+            ? `Dismissed ${entry.night}.`
+            : `Logged decision for ${entry.night}.`;
+        return redirect(`${back}?error=${encodeURIComponent(label)}`);
+      }
+      return json({
+        ok: true,
+        action_draft: entry.action_draft,
+        handoff: entry.handoff ?? null,
+        entry,
+        learning,
+      }, 200);
     }
     if (request.method === "POST" && (url.pathname === "/api/feedback" || url.pathname === "/feedback")) {
       const form = await readForm(request);

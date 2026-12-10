@@ -7,6 +7,7 @@ import {
   severityFromSignal,
 } from "./actions.js";
 import { formatCents, formatDate, formatDollarsCompact, weekDates } from "./dates.js";
+import { bumpSeverity, evaluateWindowGuardrails } from "./guardrails.js";
 import { instagramDraft } from "./instagram.js";
 import {
   calibratedTargetCents,
@@ -124,6 +125,10 @@ export function buildDeterministicPlan({
   const priors = learning?.priors ?? computeLearningPriors(learning);
   const closest = competitors.filter((row) => row.included && row.closest);
   const slow = nights.filter((night) => night.status === "open");
+  const guardrails = evaluateWindowGuardrails({
+    nights,
+    priceLabsByNight: pl.by_night ?? {},
+  });
 
   const items = slow.map((night) => {
     const comparison = compareNight({
@@ -135,7 +140,11 @@ export function buildDeterministicPlan({
     const signalPrior = priors.signal_priors?.[comparison.signal] ?? null;
     const rankBoost = signalPrior?.rank_boost ?? 0;
     const baseSeverity = SEVERITY[comparison.signal] ?? 0;
-    const effectiveScore = Math.round((baseSeverity + rankBoost) * 100) / 100;
+    const nightGuard = guardrails.by_night?.[night.night] ?? { breaches: [], severity: "low", summary: null, breach_count: 0 };
+    const guardBoost = nightGuard.breach_count
+      ? (nightGuard.severity === "high" ? 0.75 : nightGuard.severity === "medium" ? 0.35 : 0.15)
+      : 0;
+    const effectiveScore = Math.round((baseSeverity + rankBoost + guardBoost) * 100) / 100;
     const calibratedTarget = calibratedTargetCents(plNight, priors);
     const learnedNote = learnedSignalNote(learning, comparison.signal);
     const statement = moveFor(comparison, night.asking_cents, pl, {
@@ -146,6 +155,15 @@ export function buildDeterministicPlan({
     const { domain, owner_bot } = domainAndBotForSignal(comparison.signal);
     const draftId = actionDraftId({ propertyId, targetDate: night.night, domain });
     const persisted = decisionsByDraftId[draftId] ?? null;
+    const draftSeverity = bumpSeverity(
+      severityFromSignal(comparison.signal, rankBoost),
+      nightGuard.severity,
+    );
+    const rationaleParts = [
+      statement.why,
+      learnedNote,
+      nightGuard.summary,
+    ].filter(Boolean);
 
     const comps = comparison.known.map((row) => ({
       id: row.id,
@@ -163,9 +181,9 @@ export function buildDeterministicPlan({
       domain,
       owner_bot,
       target_date: night.night,
-      severity: severityFromSignal(comparison.signal, rankBoost),
+      severity: draftSeverity,
       title: `${formatDate(night.night)}: ${statement.what}`,
-      rationale: learnedNote ? `${statement.why} ${learnedNote}` : statement.why,
+      rationale: rationaleParts.join(" "),
       proposed_action: statement.move,
       status: persisted?.status ?? "pending",
       decided_by: persisted?.decided_by ?? null,
@@ -179,6 +197,7 @@ export function buildDeterministicPlan({
         pricelabs_rec_cents: plNight?.rec_price_cents ?? null,
         rank_boost: rankBoost,
         effective_score: effectiveScore,
+        guardrails: nightGuard,
         instagram: domain === "marketing" ? ig : null,
       },
     });
@@ -189,6 +208,7 @@ export function buildDeterministicPlan({
       signal: comparison.signal,
       severity: baseSeverity,
       rank_boost: rankBoost,
+      guardrail_boost: guardBoost,
       effective_score: effectiveScore,
       asking_cents: night.asking_cents,
       asking_label: night.asking_cents == null ? null : formatCents(night.asking_cents),
@@ -197,6 +217,7 @@ export function buildDeterministicPlan({
       calibrated_target_label: calibratedTarget == null ? null : formatDollarsCompact(calibratedTarget),
       pricelabs: plNight,
       learned_note: learnedNote,
+      guardrails: nightGuard,
       ...statement,
       comps,
       instagram: ig,
@@ -241,6 +262,10 @@ export function buildDeterministicPlan({
     })),
     items,
     actions: items.map((item) => item.action_draft),
+    approval_queue: items
+      .map((item) => item.action_draft)
+      .filter((draft) => draft.status === "pending"),
+    guardrails,
   };
 }
 
@@ -269,6 +294,9 @@ export function applyModelMoves(plan, rawModelText, packet) {
     mode: "live",
     items,
     actions: items.map((item) => item.action_draft),
+    approval_queue: items
+      .map((item) => item.action_draft)
+      .filter((draft) => draft.status === "pending"),
   };
 }
 

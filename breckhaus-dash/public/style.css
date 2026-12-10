@@ -90,9 +90,26 @@ table.mk{width:100%;border-collapse:collapse;font-size:14px;min-width:920px}
 .nm{display:flex;align-items:center;gap:10px}.nm span{flex:1}
 svg.spark{width:76px;height:24px;flex:none;overflow:visible}svg.spark polyline{fill:none;stroke:var(--ac);stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round}svg.spark circle{fill:var(--ac)}
 .sumline{margin-top:10px;font-size:13.5px;color:var(--mut);line-height:1.45}.sumline b{color:var(--tx)}
-.ldtbl{min-width:300px;font-size:13px}
-.ldtbl th:first-child,.ldtbl td:first-child{min-width:110px}
-.ldtbl th:nth-child(2),.ldtbl td:nth-child(2){text-align:right;min-width:60px}
+.ldkpis{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-bottom:10px}
+.ldkpi{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.ldkpi.cur{border-color:rgba(94,176,255,.55);background:rgba(94,176,255,.08)}
+.ldkpi span{display:block;font-size:11.5px;font-weight:700;color:var(--mut);letter-spacing:.3px}
+.ldkpi.cur span{color:var(--ac)}
+.ldkpi b{display:block;font-size:21px;font-weight:800;line-height:1.15;margin:1px 0}
+.ldkpi em{display:block;font-style:normal;font-size:11.5px;color:var(--mut)}
+table.ldtbl{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px}
+.ldtbl th{color:var(--mut);font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.45px;padding:5px 4px;border-bottom:1px solid var(--line);text-align:left}
+.ldtbl th.cur{color:var(--ac)}
+.ldtbl td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:middle}
+.ldtbl tbody tr:last-child td{border-bottom:0}
+.ldtbl th:first-child,.ldtbl td:first-child{width:22%;color:var(--mut);font-weight:650;padding-left:0}
+.ldtbl td.cur .ldv b{color:var(--ac)}
+.ldv{display:flex;align-items:baseline;gap:4px;line-height:1.15}
+.ldv b{font-weight:750;font-size:13px;color:var(--tx)}
+.ldv span{font-size:11px;color:var(--mut)}
+.ldbar{height:4px;border-radius:4px;background:#243040;margin-top:4px;overflow:hidden}
+.ldbar i{display:block;height:100%;border-radius:4px;background:#64748b}
+.ldtbl td.cur .ldbar i{background:var(--ac)}
 /* pricelabs percentile charts */
 #plfeed{margin-top:12px}
 .plgrid{display:grid;grid-template-columns:1fr;gap:14px;margin-top:10px}

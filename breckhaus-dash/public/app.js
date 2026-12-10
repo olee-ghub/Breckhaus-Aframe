@@ -217,10 +217,18 @@ const P = {
     const leadsHtml = (() => {
       if (!p3 || !p3.leads) return '';
       const yrs = p3.years;
-      const head = `<tr><th>Lead window</th>${yrs.map((y) => `<th>${y}</th>`).join('')}</tr>`;
-      const statRow = `<tr class="me"><td>Median / Avg lead</td>${yrs.map((y) => { const s = p3.leads[y]; return `<td>${s && s.median_days != null ? `${s.median_days}d / ${s.avg_days}d` : '—'}<span class="lab">${s ? s.stays : 0} stays</span></td>`; }).join('')}</tr>`;
-      const bRows = (p3.lead_buckets || []).map((bk) => `<tr><td>${esc(bk)}</td>${yrs.map((y) => { const d = p3.leads[y] && p3.leads[y].dist[bk]; return `<td>${d ? `${d.pct}%` : '—'} <span class="lab">(${d ? d.count : 0})</span></td>`; }).join('')}</tr>`).join('');
-      return `<div class="tw"><table class="mk ldtbl"><thead>${head}</thead><tbody>${statRow}${bRows}</tbody></table></div>`;
+      const curYr = yrs[yrs.length - 1];
+      const pills = `<div class="ldkpis">${yrs.map((y) => {
+        const s = p3.leads[y] || {};
+        return `<div class="ldkpi${y === curYr ? ' cur' : ''}"><span>${y}</span><b>${s.median_days != null ? `${s.median_days}d` : '—'}</b><em>${s.avg_days != null ? `avg ${s.avg_days}d` : 'no data'} · ${s.stays || 0} stays</em></div>`;
+      }).join('')}</div>`;
+      const head = `<tr><th>Window</th>${yrs.map((y) => `<th${y === curYr ? ' class="cur"' : ''}>${y}</th>`).join('')}</tr>`;
+      const bRows = (p3.lead_buckets || []).map((bk) => `<tr><td>${esc(bk)}</td>${yrs.map((y) => {
+        const d = p3.leads[y] && p3.leads[y].dist[bk];
+        const pv = d ? d.pct : 0;
+        return `<td${y === curYr ? ' class="cur"' : ''}><div class="ldv"><b>${d ? `${pv}%` : '—'}</b><span>(${d ? d.count : 0})</span></div><div class="ldbar"><i data-w="${pv}"></i></div></td>`;
+      }).join('')}</tr>`).join('');
+      return `${pills}<table class="ldtbl"><thead>${head}</thead><tbody>${bRows}</tbody></table>`;
     })();
     const bi = (B.borrowed || []).slice(0, 2), st = B.strategy || [];
     return `<section id="year"><h2>This year, 3-Year Pace &amp; Strategy ${L(B.sources.hospitable.label)}</h2>

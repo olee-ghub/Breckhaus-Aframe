@@ -1,0 +1,606 @@
+// Pure compute functions. No I/O. All inputs already scoped to one tenant.
+const DAY = 86400000;
+export const toDay = (s) => { const t = Date.parse(s + 'T00:00:00Z'); return Number.isFinite(t) ? Math.floor(t / DAY) : NaN; };
+export const fromDay = (n) => new Date(n * DAY).toISOString().slice(0, 10);
+export const MAX_SPAN_DAYS = 366 * 15;
+
+export function todayDenver(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Denver', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+// Validate/normalize a requested date range. Never throws; returns {from,to,notes}.
+export function normRange(from, to, fallbackFrom, fallbackTo) {
+  const notes = [];
+  let a = toDay(from || ''), b = toDay(to || '');
+  if (!Number.isFinite(a)) { if (from) notes.push('bad from date ignored'); a = toDay(fallbackFrom); }
+  if (!Number.isFinite(b)) { if (to) notes.push('bad to date ignored'); b = toDay(fallbackTo); }
+  if (a > b) { [a, b] = [b, a]; notes.push('range was reversed; swapped'); }
+  if (b - a + 1 > MAX_SPAN_DAYS) { a = b - MAX_SPAN_DAYS + 1; notes.push('range clamped to 15 years'); }
+  const lo = toDay('2000-01-01'), hi = toDay('2100-12-31');
+  if (a < lo) { a = lo; notes.push('clamped to 2000'); } if (b > hi) { b = hi; notes.push('clamped to 2100'); }
+  if (a > b) a = b;
+  return { a, b, from: fromDay(a), to: fromDay(b), notes };
+}
+
+// Build a night index: day -> {rev, booked(day number)}. Paid guest stays only.
+export function buildNightIndex(reservations) {
+  const nights = new Map();
+  let first = Infinity, last = -Infinity, count = 0;
+  for (const r of reservations) {
+    if (r.status !== 'accepted' || r.owner_stay || !(r.revenue_cents > 0)) continue;
+    const s = toDay(r.arrive), e = toDay(r.depart);
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s || e - s > 365) continue;
+    const per = r.revenue_cents / 100 / (e - s);
+    const bk = Number.isFinite(toDay(r.booked)) ? toDay(r.booked) : s;
+    for (let d = s; d < e; d++) nights.set(d, { rev: per, bk, p: r.platform });
+    first = Math.min(first, s); last = Math.max(last, e - 1); count++;
+  }
+  return { nights, first, last, count };
+}
+
+export function kpis(idx, a, b, startDay) {
+  const lo = Math.max(a, Number.isFinite(startDay) ? startDay : a);
+  const avail = Math.max(0, b - lo + 1);
+  let rev = 0, n = 0;
+  if (avail > 0) {
+    if (avail < idx.nights.size) { for (let d = lo; d <= b; d++) { const x = idx.nights.get(d); if (x) { rev += x.rev; n++; } } }
+    else { for (const [d, x] of idx.nights) if (d >= lo && d <= b) { rev += x.rev; n++; } }
+  }
+  const r2 = (v) => Math.round(v * 10) / 10;
+  return { revenue: Math.round(rev), nights: n, available: avail, adr: n ? Math.round(rev / n) : 0,
+    occupancy: avail ? r2(100 * n / avail) : 0, revpar: avail ? Math.round(rev / avail) : 0 };
+}
+
+export function statsBlock(idx, today, startStr, range) {
+  const t = toDay(today), y = Number(today.slice(0, 4)), start = toDay(startStr);
+  const ytdA = toDay(`${y}-01-01`), lyA = toDay(`${y - 1}-01-01`), lyB = t - (toDay(`${y}-01-01`) - toDay(`${y - 1}-01-01`));
+  const out = {
+    ytd: kpis(idx, ytdA, t - 1, start), ly_ytd: kpis(idx, lyA, lyB - 1, start),
+    ly_full: kpis(idx, lyA, ytdA - 1, start), all_time: kpis(idx, start, t - 1, start),
+    on_books_next365: kpis(idx, t, t + 364, start),
+  };
+  const months = [];
+  for (let m = 0; m < 12; m++) {
+    const a = toDay(`${y}-${String(m + 1).padStart(2, '0')}-01`), b2 = m === 11 ? toDay(`${y + 1}-01-01`) - 1 : toDay(`${y}-${String(m + 2).padStart(2, '0')}-01`) - 1;
+    const la = toDay(`${y - 1}-${String(m + 1).padStart(2, '0')}-01`), lb = m === 11 ? toDay(`${y}-01-01`) - 1 : toDay(`${y - 1}-${String(m + 2).padStart(2, '0')}-01`) - 1;
+    months.push({ m: m + 1, rev: kpis(idx, a, b2, start).revenue, ly: kpis(idx, la, lb, start).revenue });
+  }
+  out.months = months;
+  // Best calendar year by revenue since the first stay (current year counted so far; a partial first year uses nights since listing start).
+  let best = null;
+  for (let yy = Number.isFinite(start) ? Number(fromDay(start).slice(0, 4)) : y; yy <= y; yy++) {
+    const hi = yy === y ? t - 1 : toDay(`${yy}-12-31`), k = kpis(idx, toDay(`${yy}-01-01`), hi, start);
+    if (!best || k.revenue > best.revenue) best = { year: yy, partial: yy === y || (Number.isFinite(start) && yy === Number(fromDay(start).slice(0, 4)) && start > toDay(`${yy}-01-01`)), ...k };
+  }
+  out.best_year = best;
+  if (range) out.range = { from: range.from, to: range.to, notes: range.notes, ...kpis(idx, range.a, range.b, start) };
+  return out;
+}
+
+// Booking curves: for each stay month, share of nights booked at 90/60/30/7 days out.
+export function bookingCurves(idx, today, monthsBack = 2, monthsFwd = 4) {
+  const t = toDay(today), leads = [90, 60, 30, 7];
+  const y0 = Number(today.slice(0, 4)), m0 = Number(today.slice(5, 7)) - 1;
+  const rows = [];
+  for (let k = -monthsBack; k < monthsFwd; k++) {
+    const yy = y0 + Math.floor((m0 + k) / 12), mm = ((m0 + k) % 12 + 12) % 12;
+    const a = toDay(`${yy}-${String(mm + 1).padStart(2, '0')}-01`);
+    const b = (mm === 11 ? toDay(`${yy + 1}-01-01`) : toDay(`${yy}-${String(mm + 2).padStart(2, '0')}-01`)) - 1;
+    const shift = a - toDay(`${yy - 1}-${String(mm + 1).padStart(2, '0')}-01`);
+    const row = { month: `${yy}-${String(mm + 1).padStart(2, '0')}`, cur: {}, ly: {} };
+    const days = b - a + 1;
+    for (const L of leads) {
+      if (a - L > t) { row.cur[L] = null; } else {
+        let c = 0; for (let d = a; d <= b; d++) { const x = idx.nights.get(d); if (x && x.bk <= Math.min(d - L, t)) c++; }
+        row.cur[L] = Math.round(100 * c / days);
+      }
+      let c2 = 0; for (let d = a - shift; d <= b - shift; d++) { const x = idx.nights.get(d); if (x && x.bk <= d - L) c2++; }
+      row.ly[L] = Math.round(100 * c2 / days);
+    }
+    let now = 0, lyNow = 0;
+    for (let d = a; d <= b; d++) { const x = idx.nights.get(d); if (x && x.bk <= t) now++; }
+    for (let d = a - shift; d <= b - shift; d++) { const x = idx.nights.get(d); if (x && x.bk <= t - shift) lyNow++; }
+    row.otb_now = Math.round(100 * now / days); row.ly_same_time = Math.round(100 * lyNow / days);
+    rows.push(row);
+  }
+  return rows;
+}
+
+// Flags only. Never acted on automatically.
+export function buildFlags({ today, pl, prices, prevPrices, rp }) {
+  const flags = [];
+  if (pl) {
+    const L = pl.listing, M = pl.market.occupancy;
+    for (const w of ['30', '60', '90']) {
+      const me = L.occupancy[w], mk = M[w], ly = L.stly_occupancy[w];
+      if (me != null && mk != null && mk - me >= 10)
+        flags.push({ id: `pace-${w}`, kind: 'pace', sev: mk - me >= 20 ? 'high' : 'med', label: 'REAL',
+          title: `Next ${w} days ${Math.round(me)}% booked vs market ${Math.round(mk)}%`,
+          why: `Last year at this point: ${Math.round(ly)}%. Source: PriceLabs (read-only).`,
+          suggest: 'Review prices / min-stay for open nights in PriceLabs yourself if you approve.' });
+    }
+  }
+  // Rate drops: same stay date priced >=10% lower than in an earlier snapshot.
+  if (prices && prevPrices) {
+    const prev = new Map(prevPrices.map((p) => [p.stay_date, p.price]));
+    for (const p of prices) { const o = prev.get(p.stay_date); if (o && p.price && p.price <= o * 0.9)
+      flags.push({ id: `drop-${p.stay_date}`, kind: 'rate_drop', sev: 'med', label: 'REAL', title: `${p.stay_date}: $${o} → $${p.price}`,
+        why: `Price fell ${Math.round(100 - 100 * p.price / o)}% since last snapshot.`, suggest: 'Confirm this drop was intended.' }); }
+  }
+  if (rp && rp.holidays) {
+    const tg = rp.holidays.find((h) => /Thanksgiving/.test(h.name));
+    if (tg && tg.note) flags.push({ id: 'drop-thanksgiving-snap', kind: 'rate_drop', sev: 'med', label: 'SNAPSHOT',
+      title: `Thanksgiving avg $${tg.avg} (${tg.note})`, why: 'From Revenue Pulse snapshot, Nov 18 ~7:20 AM MT.', suggest: 'Decide whether to hold or restore the earlier rate.' });
+  }
+  // Orphan gaps: open runs shorter than min stay between booked nights.
+  if (prices && prices.length) {
+    const s = [...prices].sort((x, y) => (x.stay_date < y.stay_date ? -1 : 1));
+    let i = 0;
+    while (i < s.length) {
+      if (s[i].booked) { i++; continue; }
+      let j = i; while (j < s.length && !s[j].booked) j++;
+      const len = j - i, bounded = i > 0 && j < s.length;
+      if (bounded && len < (s[i].min_stay || 2) + 1 && len <= 3)
+        flags.push({ id: `gap-${s[i].stay_date}`, kind: 'gap', sev: 'low', label: 'REAL', title: `${len}-night gap from ${s[i].stay_date}`,
+          why: `Min stay is ${s[i].min_stay} — this gap may never book.`, suggest: 'Consider allowing a shorter stay for just these nights.' });
+      i = j;
+    }
+  }
+  return flags.slice(0, 50);
+}
+
+// Comp engine. comps: rows {beds,baths,sqft,sleeps,sauna,hot_tub,game_room,adr,occ}
+export const AMENITY_UPLIFT = { sauna: 0.06, hot_tub: 0.05, game_room: 0.04 }; // ASSUMPTION
+export const BANDS = { 2: { adr: 300, occ: 58, label: 'ASSUMPTION' }, 3: { adr: 404, occ: 56, label: 'SNAPSHOT' },
+  4: { adr: 638, occ: 47, label: 'SNAPSHOT' }, 5: { adr: 820, occ: 42, label: 'ASSUMPTION' } };
+
+// Summarize an already-ranked top-k list (ranking done in SQL so memory/CPU stay flat with large comp sets).
+export function summarizeComps(top, n) {
+  if (!top.length) return { n, top: [], stats: null };
+  const adrs = top.map((c) => c.adr).filter((x) => x > 0).sort((a, b) => a - b);
+  const occs = top.map((c) => c.occ).filter((x) => x > 0).sort((a, b) => a - b);
+  const pct = (arr, p) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(p * arr.length))] : 0);
+  const amen = {}; for (const a of ['sauna', 'hot_tub', 'game_room']) amen[a] = `${top.filter((c) => c[a]).length} of ${top.length}`;
+  return { n, top: top.slice(0, 10).map((c) => ({ ...c, score: Math.round(c.score * 10) / 10 })), stats: { adr_p25: pct(adrs, .25), adr_p50: pct(adrs, .5), adr_p75: pct(adrs, .75),
+    occ_p25: pct(occs, .25), occ_p50: pct(occs, .5), occ_p75: pct(occs, .75), amenities: amen, k: top.length } };
+}
+export const COMP_SCORE_SQL = 'ABS(beds-?1)*3.0 + ABS(baths-?2)*1.5 + ABS(sqft-?3)/400.0 + ABS(sleeps-?4)*0.5 + (sauna<>?5)*0.7 + (hot_tub<>?6)*0.7 + (game_room<>?7)*0.7';
+export function normSubject(input) {
+  const n = (v, d, lo, hi) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
+  return { beds: n(input.beds, 3, 1, 12), baths: n(input.baths, 2, 1, 12), sqft: n(input.sqft, 2000, 300, 20000),
+    sleeps: n(input.sleeps, 8, 1, 40), price: n(input.price, 1500000, 0, 1e9), sauna: !!input.sauna, hot_tub: !!input.hot_tub, game_room: !!input.game_room };
+}
+export function matchComps(comps, subj, k = 25) {
+  if (!comps.length) return { n: 0, top: [], stats: null };
+  const scored = new Array(comps.length);
+  for (let i = 0; i < comps.length; i++) {
+    const c = comps[i];
+    let s = Math.abs((c.beds || 0) - subj.beds) * 3 + Math.abs((c.baths || 0) - subj.baths) * 1.5
+      + Math.abs((c.sqft || 0) - subj.sqft) / 400 + Math.abs((c.sleeps || 0) - (subj.sleeps || 0)) * 0.5;
+    for (const a of ['sauna', 'hot_tub', 'game_room']) if (!!c[a] !== !!subj[a]) s += 0.7;
+    scored[i] = [s, c];
+  }
+  scored.sort((x, y) => x[0] - y[0]);
+  const top = scored.slice(0, Math.min(k, scored.length)).map((x) => ({ ...x[1], score: Math.round(x[0] * 10) / 10 }));
+  const adrs = top.map((c) => c.adr).filter((x) => x > 0).sort((a, b) => a - b);
+  const occs = top.map((c) => c.occ).filter((x) => x > 0).sort((a, b) => a - b);
+  const pct = (arr, p) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(p * arr.length))] : 0);
+  const amen = {}; for (const a of ['sauna', 'hot_tub', 'game_room']) amen[a] = `${top.filter((c) => c[a]).length} of ${top.length}`;
+  return { n: comps.length, top: top.slice(0, 10), stats: { adr_p25: pct(adrs, .25), adr_p50: pct(adrs, .5), adr_p75: pct(adrs, .75),
+    occ_p25: pct(occs, .25), occ_p50: pct(occs, .5), occ_p75: pct(occs, .75), amenities: amen, k: top.length } };
+}
+
+export function underwrite(input, compsOrMatch, expensePct = 45) {
+  const subj = normSubject(input);
+  const m = Array.isArray(compsOrMatch) ? matchComps(compsOrMatch, subj) : compsOrMatch;
+  let adr, occ, basis, label;
+  if (m.stats && m.stats.k >= 10) { adr = m.stats.adr_p50; occ = m.stats.occ_p50; basis = `median of ${m.stats.k} closest comps`; label = 'ESTIMATE'; }
+  else { const b = BANDS[Math.min(5, Math.max(2, Math.round(subj.beds)))]; adr = b.adr; occ = b.occ;
+    basis = `${Math.round(subj.beds)}BR market band (${b.label})`; label = 'ESTIMATE'; }
+  let up = 1; for (const a of Object.keys(AMENITY_UPLIFT)) if (subj[a]) up += AMENITY_UPLIFT[a];
+  if (!(m.stats && m.stats.k >= 10)) adr *= up;
+  const mid = { adr: Math.round(adr), occ: Math.round(occ) };
+  const rev = (a, o) => Math.round(a * o / 100 * 365);
+  const lo = { adr: Math.round(adr * 0.85), occ: Math.max(0, Math.round(occ - 8)) }, hi = { adr: Math.round(adr * 1.15), occ: Math.min(95, Math.round(occ + 8)) };
+  const out = { input: subj, basis, label, low: { ...lo, revenue: rev(lo.adr, lo.occ) }, mid: { ...mid, revenue: rev(mid.adr, mid.occ) },
+    high: { ...hi, revenue: rev(hi.adr, hi.occ) }, comps_used: m.stats ? m.stats.k : 0, comps_pool: m.n };
+  const noi = out.mid.revenue * (1 - expensePct / 100);
+  out.noi_mid = Math.round(noi); out.cap_rate_mid = subj.price ? Math.round(1000 * noi / subj.price) / 10 : null;
+  out.amenity_uplift_pct = Math.round((up - 1) * 100);
+  return out;
+}
+
+export function valuation(t12Revenue, expensePct, multiple) {
+  const e = Math.min(95, Math.max(0, Number(expensePct)));
+  const mu = Math.min(20, Math.max(0, Number(multiple)));
+  const net = Math.round(t12Revenue * (1 - e / 100));
+  return { t12_revenue: t12Revenue, expense_pct: e, net_income: net, multiple: mu, value: Math.round(net * mu),
+    range: [Math.round(net * Math.max(0, mu - 1)), Math.round(net * (mu + 1))] };
+}
+
+export function proof(idx, today, startStr) {
+  const t = toDay(today), start = toDay(startStr);
+  const t12 = kpis(idx, t - 365, t - 1, start);
+  const byMonth = [];
+  for (let k = 11; k >= 0; k--) {
+    const d = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1 - k, 1));
+    const a = Math.floor(d.getTime() / DAY), b = Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / DAY) - 1;
+    byMonth.push({ month: fromDay(a).slice(0, 7), ...kpis(idx, a, Math.min(b, t - 1), start) });
+  }
+  return { t12, byMonth };
+}
+
+// Weekly scorecard: three numbers, one action.
+export function scorecard(pl, stats, flags) {
+  const L = pl && pl.listing, M = pl && pl.market;
+  const n1 = L ? { k: 'Next 30 days booked', v: `${Math.round(L.occupancy['30'])}%`, vs: `mkt ${Math.round(M.occupancy['30'])}%`, good: L.occupancy['30'] >= M.occupancy['30'] } : null;
+  const n2 = L ? { k: '60-day pace vs last yr', v: `${Math.round(L.occupancy['60'] - L.stly_occupancy['60'])} pts`, vs: `${Math.round(L.stly_occupancy['60'])}% LY`, good: L.occupancy['60'] >= L.stly_occupancy['60'] } : null;
+  const n3 = { k: 'YTD revenue vs LY', v: stats.ly_ytd.revenue ? `${Math.round(100 * stats.ytd.revenue / stats.ly_ytd.revenue - 100)}%` : '—', vs: `$${Math.round(stats.ly_ytd.revenue / 1000)}k LY`, good: stats.ytd.revenue >= stats.ly_ytd.revenue };
+  const top = (flags || []).find((f) => f.sev === 'high') || (flags || [])[0];
+  return { numbers: [n1, n2, n3].filter(Boolean), action: top ? `Decide on: ${top.title}` : 'No open flags — keep pricing as is.' };
+}
+
+const WMO_SKY = {
+  0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast',
+  45: 'Fog', 48: 'Freezing fog',
+  51: 'Light drizzle', 53: 'Drizzle', 55: 'Heavy drizzle', 56: 'Freezing drizzle', 57: 'Freezing drizzle',
+  61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 66: 'Freezing rain', 67: 'Heavy freezing rain',
+  71: 'Light snow', 73: 'Snow', 75: 'Heavy snow', 77: 'Snow grains',
+  80: 'Rain showers', 81: 'Rain showers', 82: 'Heavy showers',
+  85: 'Snow showers', 86: 'Heavy snow showers',
+  95: 'Thunderstorm', 96: 'Thunderstorm & hail', 99: 'Severe storm',
+};
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+function degToCompass(deg) {
+  if (!Number.isFinite(deg)) return null;
+  return COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+}
+function parseWindMph(str) {
+  const nums = [...String(str || '').matchAll(/\d+/g)].map((m) => Number(m[0]));
+  return nums.length ? Math.max(...nums) : null;
+}
+
+// Outlook: combine NWS + Open-Meteo across all conditions (temp, sky, rain/snow/precip, wind) for all 10 days.
+export function outlook(om, nws, demandPeaks, today) {
+  const days = [];
+  const t = toDay(today);
+  const nwsBy = new Map();
+  for (const p of (nws || [])) {
+    const d = p.startTime.slice(0, 10);
+    const o = nwsBy.get(d) || {};
+    if (p.isDaytime) {
+      o.hi = p.temperature;
+      o.txt = p.shortForecast || o.txt;
+      o.windDir = p.windDirection || o.windDir;
+    } else {
+      o.lo = p.temperature;
+      if (!o.txt) o.txt = p.shortForecast;
+      if (!o.windDir) o.windDir = p.windDirection;
+    }
+    const wm = parseWindMph(p.windSpeed);
+    if (wm != null) o.wind = o.wind == null ? wm : Math.max(o.wind, wm);
+    const pp = p.probabilityOfPrecipitation && Number.isFinite(p.probabilityOfPrecipitation.value)
+      ? p.probabilityOfPrecipitation.value
+      : null;
+    if (pp != null) o.precipPct = o.precipPct == null ? pp : Math.max(o.precipPct, pp);
+    const det = p.detailedForecast || '';
+    const sm = /snow accumulation of (?:around |up to |less than )?(\d+(?:\.\d+)?)(?: to (\d+(?:\.\d+)?))? inch/i.exec(det);
+    if (sm) o.snow = (o.snow || 0) + (sm[2] ? (Number(sm[1]) + Number(sm[2])) / 2 : Number(sm[1]));
+    const rm = /rainfall amounts? (?:of |between )?(?:around |up to |less than )?(\d+(?:\.\d+)?)(?: (?:to|and) (\d+(?:\.\d+)?))? inch/i.exec(det);
+    if (rm) o.rain = (o.rain || 0) + (rm[2] ? (Number(rm[1]) + Number(rm[2])) / 2 : Number(rm[1]));
+    nwsBy.set(d, o);
+  }
+  const D = (om && om.daily) || { time: [] };
+  const omBy = new Map(D.time.map((d, i) => [d, {
+    hi: D.temperature_2m_max?.[i],
+    lo: D.temperature_2m_min?.[i],
+    snow: D.snowfall_sum?.[i],
+    rain: D.rain_sum?.[i],
+    precip: D.precipitation_sum?.[i],
+    precipPct: D.precipitation_probability_max?.[i],
+    wind: D.wind_speed_10m_max?.[i],
+    gust: D.wind_gusts_10m_max?.[i],
+    windDir: degToCompass(D.wind_direction_10m_dominant?.[i]),
+    sky: WMO_SKY[D.weather_code?.[i]] || null,
+  }]));
+  for (let i = 0; i < 10; i++) {
+    const d = fromDay(t + i), n = nwsBy.get(d) || {}, o = omBy.get(d) || {};
+    const his = [o.hi, n.hi].filter((x) => Number.isFinite(x)), los = [o.lo, n.lo].filter((x) => Number.isFinite(x));
+    const sn = [o.snow, n.snow].filter((x) => Number.isFinite(x));
+    const rn = [o.rain, n.rain].filter((x) => Number.isFinite(x));
+    const ws = [o.wind, n.wind].filter((x) => Number.isFinite(x));
+    const pps = [o.precipPct, n.precipPct].filter((x) => Number.isFinite(x));
+    const hi = his.length ? Math.round(his.reduce((a, b) => a + b, 0) / his.length) : null;
+    const lo = los.length ? Math.round(los.reduce((a, b) => a + b, 0) / los.length) : null;
+    const snow = sn.length ? Math.round(10 * sn.reduce((a, b) => a + b, 0) / sn.length) / 10 : 0;
+    const rain = rn.length ? Math.round(100 * rn.reduce((a, b) => a + b, 0) / rn.length) / 100 : 0;
+    const precip = Number.isFinite(o.precip) ? Math.round(100 * o.precip) / 100 : Math.round(100 * (rain + snow * 0.1)) / 100;
+    const precipPct = pps.length ? Math.round(Math.max(...pps)) : null;
+    const windMph = ws.length ? Math.round(ws.reduce((a, b) => a + b, 0) / ws.length) : null;
+    const windGustMph = Number.isFinite(o.gust) ? Math.round(o.gust) : null;
+    const windDir = n.windDir || o.windDir || null;
+    const sky = n.txt || o.sky || null;
+    const hasSnow = snow >= 0.1 || /snow|flurr|blizzard/i.test(sky || '');
+    const hasRain = rain >= 0.01 || /rain|drizzle|shower|storm/i.test(sky || '') && !/snow showers?/i.test(sky || '');
+    const precipType = hasSnow && hasRain ? 'mix' : hasSnow ? 'snow' : hasRain ? 'rain' : precip >= 0.01 ? 'precip' : 'none';
+    const peak = (demandPeaks || []).find((p) => p.date === d);
+    let why;
+    if (hi == null) why = 'No forecast available yet.';
+    else if (snow >= 4) why = `Heavy snow (${snow}″) — powder demand & I-70 travel watch; hold rate.`;
+    else if (snow >= 1) why = `Fresh snow (${snow}″) — boosts last-minute ski bookings.`;
+    else if (hasRain && rain >= 0.1) why = `Rain (${rain}″${precipPct != null ? `, ${precipPct}%` : ''}) — wet roads/slopes; watch last-minute pace.`;
+    else if ((windGustMph != null && windGustMph >= 40) || (windMph != null && windMph >= 25)) why = `Windy (${windMph ?? windGustMph} mph${windGustMph >= 35 ? `, gusts ${windGustMph}` : ''}) — possible lift wind holds.`;
+    else if (precipType === 'mix') why = `Wintry mix${precipPct != null ? ` (${precipPct}%)` : ''} — watch road conditions.`;
+    else if (hi > 45) why = `Mild & ${sky ? sky.toLowerCase() : 'dry'} (${hi}°/${lo}°) — softer snowpack; watch open nights.`;
+    else why = `${sky || 'Seasonal mountain weather'} (${hi}°/${lo}°${windMph != null ? `, ${windMph} mph ${windDir || ''}`.trimEnd() : ''}).`;
+    if (d.slice(5) === '11-26' || peak) why = peak ? `Market demand peak (${peak.what}) — don't discount.` : 'Thanksgiving — market prices surge; hold rate.';
+    days.push({
+      date: d, hi, lo, sky, text: sky,
+      precip_type: precipType, precip_in: precip, rain_in: rain, snow_in: snow, precip_pct: precipPct,
+      wind_mph: windMph, wind_gust_mph: windGustMph, wind_dir: windDir,
+      sources: Math.max(his.length, los.length), why,
+    });
+  }
+  return days;
+}
+
+// ====================== Rebuild (Nov 19 2026): market table, channel mix, open gaps, strategy bullets ======================
+const r0 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v));
+const MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dlabel = (d) => { const s = fromDay(d); return `${MONS[Number(s.slice(5, 7)) - 1]} ${Number(s.slice(8))}`; };
+
+// Mean PriceLabs list price over the next n nights that have a price row on/after `from` (booked and blocked nights included).
+function avgPrice(rows, from, n) {
+  const w = rows.filter((x) => x.day >= from).sort((a, b) => a.day - b.day).slice(0, n);
+  return w.length ? w.reduce((a, x) => a + x.price, 0) / w.length : null;
+}
+const priceRows = (prices) => (prices || []).filter((p) => p.price > 0).map((p) => ({ day: toDay(p.stay_date), price: p.price, booked: p.booked })).filter((p) => Number.isFinite(p.day));
+
+// Next Fri+Sat nights (this weekend; on a Sat only Sat is left; on a Sun it is next weekend).
+export function weekendNights(today) { const t = toDay(today), dow = (t + 4) % 7, sat = t + ((6 - dow + 7) % 7); return [sat - 1, sat].filter((d) => d >= t); }
+
+// One Breckhaus row (from PriceLabs price_history) plus up to 8 comp rows (latest D1 snapshot per comp).
+export function marketTable({ today, prices, pricesAsOf, oldPrices, oldAsOf, idx, comps, snaps }) {
+  const t = toDay(today), pr = priceRows(prices);
+  const wk = weekendNights(today), wrows = pr.filter((x) => wk.includes(x.day));
+  const me = {
+    kind: 'me', id: 'me', name: 'Breckhaus', area: 'Breckenridge', as_of: pricesAsOf || null,
+    weekend: wrows.length ? r0(wrows.reduce((a, x) => a + x.price, 0) / wrows.length) : null,
+    weekend_label: wk.length ? (wk.length > 1 ? `${dlabel(wk[0])}–${fromDay(wk[1]).slice(8)}` : dlabel(wk[0])) : '',
+    weekend_booked: wrows.length > 0 && wrows.every((x) => x.booked === 1),
+    avg30: r0(avgPrice(pr, t, 30)), avg60: r0(avgPrice(pr, t, 60)),
+    booked30: (() => { let n = 0; for (let d = t; d < t + 30; d++) if (idx.nights.has(d)) n++; return n; })(),
+    spark: pr.filter((x) => x.day >= t).sort((a, b) => a.day - b.day).slice(0, 60).map((x) => x.price),
+  };
+  if (oldPrices && oldAsOf) { const o = r0(avgPrice(priceRows(oldPrices), toDay(oldAsOf), 30)); if (o != null && me.avg30 != null) { me.change = me.avg30 - o; me.change_pct = o ? Math.round(1000 * (me.avg30 - o) / o) / 10 : null; } }
+  const by = new Map();
+  for (const s of snaps || []) { if (!by.has(s.comp_id)) by.set(s.comp_id, []); by.get(s.comp_id).push(s); }
+  const rows = [me];
+  for (const c of comps || []) {
+    const list = (by.get(c.comp_id) || []).slice().sort((a, b) => (a.as_of < b.as_of ? 1 : -1)); // newest first
+    const cur = list[0];
+    const row = { kind: c.status === 'placeholder' ? 'placeholder' : 'comp', id: c.comp_id, name: c.name, area: c.area || '', url: c.airbnb_url || null, beds: c.beds, baths: c.baths, sleeps: c.sleeps, pending: !cur };
+    if (cur) {
+      const latestWk = list.find((x) => x.weekend_rate != null) || null;
+      const latestA30 = list.find((x) => x.avg30 != null) || null;
+      const latestA60 = list.find((x) => x.avg60 != null) || null;
+      const wkRate = cur.weekend_rate != null ? r0(cur.weekend_rate) : (latestWk ? r0(latestWk.weekend_rate) : null);
+      const wkAsOf = cur.weekend_rate != null ? cur.as_of : (latestWk ? latestWk.as_of : null);
+      const wkBooked = cur.weekend_rate == null && latestWk != null;
+      const occ30 = cur.booked_next30 != null ? Math.round(100 * cur.booked_next30 / 30) : null;
+      Object.assign(row, {
+        as_of: cur.as_of,
+        weekend: wkRate,
+        weekend_as_of: wkAsOf,
+        weekend_booked: wkBooked,
+        avg30: latestA30 ? r0(latestA30.avg30) : null,
+        avg60: latestA60 ? r0(latestA60.avg60) : null,
+        booked30: cur.booked_next30,
+        occ30_pct: occ30,
+      });
+      // Week-over-week change: 30-day average, then weekend rate, then 30-day booked nights pace.
+      const prior = list.find((x) => toDay(x.as_of) <= toDay(cur.as_of) - 7);
+      const m = prior && prior.avg30 != null && cur.avg30 != null ? 'avg30' : 'weekend_rate';
+      if (prior && prior[m] != null && cur[m] != null) {
+        row.change = r0(cur[m] - prior[m]);
+        row.change_pct = prior[m] ? Math.round(1000 * (cur[m] - prior[m]) / prior[m]) / 10 : null;
+      }
+      if (prior && prior.booked_next30 != null && cur.booked_next30 != null) {
+        row.booked30_change = cur.booked_next30 - prior.booked_next30;
+      }
+      // $ / % diff vs Breckhaus: weekend rate (current or last observed); falls back to 30-day average.
+      const mine = me.weekend != null ? me.weekend : me.avg30, theirs = me.weekend != null ? row.weekend : row.avg30;
+      if (theirs != null && mine) {
+        row.diff = theirs - mine;
+        row.diff_pct = Math.round(1000 * (theirs - mine) / mine) / 10;
+        row.diff_basis = me.weekend != null ? 'weekend' : 'avg30';
+        row.diff_as_of = wkBooked ? wkAsOf : null;
+      }
+      row.stale = toDay(cur.as_of) < t - 3;
+      if (list.length > 1) {
+        const rev = list.slice().reverse();
+        const s30 = rev.map((x) => x.avg30).filter((x) => x != null);
+        const swk = rev.map((x) => x.weekend_rate).filter((x) => x != null);
+        const sbk = rev.map((x) => x.booked_next30).filter((x) => x != null);
+        if (s30.length >= 2) { row.spark = s30; row.spark_kind = 'avg30'; }
+        else if (swk.length >= 2) { row.spark = swk; row.spark_kind = 'weekend'; }
+        else if (sbk.length >= 2) { row.spark = sbk; row.spark_kind = 'booked30'; }
+      }
+    }
+    rows.push(row);
+  }
+  // Real comps first, highest weekend rate first; placeholders last.
+  const rk = (r) => (r.kind === 'comp' ? 0 : 1);
+  return [me, ...rows.slice(1).sort((a, b) => rk(a) - rk(b) || (b.weekend ?? 0) - (a.weekend ?? 0))];
+}
+
+// Weekly PriceLabs per-night percentile feed (Revenue Pulse). Distinct from snapshots.source='pricelabs_market'.
+// Rebuilds the feed object from D1 rows. Nulls stay null; missing bedroom sets are omitted, never filled.
+export function marketPercentiles(feed, nightRows) {
+  if (!feed || !feed.as_of) return null;
+  const byDate = new Map();
+  for (const r of nightRows || []) {
+    if (!r || !r.stay_date || !r.bedroom_set) continue;
+    let n = byDate.get(r.stay_date);
+    if (!n) {
+      n = { date: r.stay_date, breckhaus_open: r.breckhaus_open === 1 || r.breckhaus_open === true, breckhaus_list: r.breckhaus_list == null ? null : r.breckhaus_list, market: {} };
+      byDate.set(r.stay_date, n);
+    } else if (n.breckhaus_list == null && r.breckhaus_list != null) n.breckhaus_list = r.breckhaus_list;
+    n.market[r.bedroom_set] = { median: r.median == null ? null : r.median, p75: r.p75 == null ? null : r.p75, p90: r.p90 == null ? null : r.p90, n: r.n == null ? null : r.n };
+  }
+  return { as_of: feed.as_of, source: feed.source, listing_id: feed.listing_id, notes: feed.notes || null, nights: [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)) };
+}
+
+// Paid-stay nights and revenue by channel: Airbnb / Direct (direct + manual) / Other (VRBO etc.). From reservations only.
+export function channelMix(idx, today) {
+  const t = toDay(today), y = Number(today.slice(0, 4));
+  const a = toDay(`${y}-01-01`), la = toDay(`${y - 1}-01-01`), lb = t - (a - la);
+  const grp = (p) => (p === 'airbnb' ? 'airbnb' : p === 'direct' || p === 'manual' ? 'direct' : 'other');
+  const calc = (lo, hi) => { const o = { airbnb: { nights: 0, rev: 0 }, direct: { nights: 0, rev: 0 }, other: { nights: 0, rev: 0 } }; for (const [d, x] of idx.nights) if (d >= lo && d <= hi) { const g = o[grp(x.p)]; g.nights++; g.rev += x.rev; } for (const g of Object.values(o)) g.rev = Math.round(g.rev); return o; };
+  const share = (o, k) => { const n = o.airbnb.nights + o.direct.nights + o.other.nights, v = o.airbnb.rev + o.direct.rev + o.other.rev; return { nights_pct: n ? Math.round(1000 * o[k].nights / n) / 10 : 0, rev_pct: v ? Math.round(1000 * o[k].rev / v) / 10 : 0 }; };
+  const ytd = calc(a, t - 1), ly = calc(la, lb - 1), next90 = calc(t, t + 89);
+  return { ytd, ly, next90, share: { ytd: { airbnb: share(ytd, 'airbnb'), direct: share(ytd, 'direct') }, ly: { airbnb: share(ly, 'airbnb'), direct: share(ly, 'direct') }, next90: { airbnb: share(next90, 'airbnb'), direct: share(next90, 'direct') } } };
+}
+
+// Open nights in the next 30: count, longest open run, and open Fri+Sat pairs (PriceLabs calendar: booked 0 = open).
+export function openGaps(prices, today) {
+  const t = toDay(today), by = new Map((prices || []).map((p) => [toDay(p.stay_date), p]));
+  let open = 0, run = 0, best = { len: 0, start: null }, start = null; const weekends = [];
+  for (let d = t; d < t + 30; d++) {
+    const p = by.get(d), isOpen = !!p && p.booked === 0;
+    if (isOpen) { open++; if (!run) start = d; run++; if (run > best.len) best = { len: run, start }; } else run = 0;
+    const dow = (d + 4) % 7;
+    if (dow === 6) { const f = by.get(d - 1); if (isOpen && f && f.booked === 0) weekends.push(`${dlabel(d - 1)}–${fromDay(d).slice(8)}`); }
+  }
+  return { open30: open, longest: best.len >= 3 ? { len: best.len, from: dlabel(best.start), to: dlabel(best.start + best.len - 1) } : null, weekends };
+}
+
+// 3-5 short revenue-manager / marketing bullets, every number from today's data. Display only (NEEDS YES).
+export function strategy({ pace, floorShare, gaps, channels, rp, pl, today }) {
+  const out = [];
+  const p60 = pace && pace['60'], p30 = pace && pace['30'], p90 = pace && pace['90'];
+  if (p60) {
+    const gap = p60.gap_pts;
+    out.push({ k: 'Pace', num: `${Math.round(p60.cur_pct)}% vs ${Math.round(p60.ly_pct)}%`, text: gap < -2
+      ? `Next 60 nights are ${Math.round(p60.cur_pct)}% booked vs ${Math.round(p60.ly_pct)}% at this point last year (${Math.round(gap)} pts)${p30 && p90 ? `; 30d ${Math.round(p30.gap_pts)}, 90d ${Math.round(p90.gap_pts)}` : ''}. Push a targeted offer and the direct site on the open nights.`
+      : `Next 60 nights are ${Math.round(p60.cur_pct)}% booked vs ${Math.round(p60.ly_pct)}% last year: on pace, so hold rate.` });
+  }
+  if (floorShare != null) out.push({ k: 'Floor price', num: `${floorShare}%`, text: `${floorShare}% of the next 60 nights sit at your PriceLabs minimum. ${floorShare >= 30 ? 'Demand is below what the floor allows: review the floor with Revenue Pulse, or add a reason to book (bundle, direct perk) instead of cutting.' : 'Below the 30% alert line.'}` });
+  if (gaps && (gaps.longest || gaps.weekends.length)) {
+    const bits = []; if (gaps.longest) bits.push(`${gaps.longest.len} open nights in a row, ${gaps.longest.from} to ${gaps.longest.to}`); if (gaps.weekends.length) bits.push(`open weekend${gaps.weekends.length > 1 ? 's' : ''} ${gaps.weekends.slice(0, 2).join(' and ')}`);
+    out.push({ k: 'Open gaps', num: `${gaps.open30} of 30`, text: `${gaps.open30} of the next 30 nights are open, including ${bits.join(' and ')}. Offer past guests a last-minute rate and a midweek bundle.` });
+  }
+  if (channels) {
+    const s = channels.share, a = s.ytd.airbnb, d = s.ytd.direct, ld = s.ly.direct;
+    out.push({ k: 'Channels', num: `Direct ${d.rev_pct}%`, text: `Airbnb is ${a.rev_pct}% of this year's revenue; direct (incl. manual) ${d.rev_pct}% (${ld.rev_pct}% last year). To grow direct: add a "book direct" card and a returning-guest rate.` });
+  }
+  if (rp) {
+    const x = rp.adr.me / rp.adr.mkt3;
+    out.push({ k: 'Positioning', num: `${x.toFixed(1)}× ADR`, text: `You price at ${x.toFixed(1)}× the 3BR market ADR ($${rp.adr.me} vs $${rp.adr.mkt3}) with ${rp.occ.me}% vs ${rp.occ.mkt3}% occupancy. ${rp.sauna} core comps list a sauna: lead the title and first photo with it to justify the premium.` });
+  }
+  return out.slice(0, 5);
+}
+
+// Current Breckenridge conditions + snow depth + active NWS alerts.
+export function currentWeather(wx) {
+  const cur = wx && wx.om && wx.om.current;
+  const units = (wx && wx.om && wx.om.current_units) || {};
+  let snowDepthIn = null;
+  if (cur && Number.isFinite(cur.snow_depth)) {
+    snowDepthIn = units.snow_depth === 'ft'
+      ? Math.round(cur.snow_depth * 120) / 10
+      : (units.snow_depth === 'm' ? Math.round(cur.snow_depth * 393.7) / 10 : Math.round(cur.snow_depth * 10) / 10);
+  }
+  return {
+    temp_f: cur && Number.isFinite(cur.temperature_2m) ? Math.round(cur.temperature_2m) : null,
+    wind_mph: cur && Number.isFinite(cur.wind_speed_10m) ? Math.round(cur.wind_speed_10m) : null,
+    sky: cur && cur.weather_code != null ? (WMO_SKY[cur.weather_code] || null) : null,
+    snow_depth_in: snowDepthIn,
+    alerts: (wx && wx.alerts) || [],
+  };
+}
+
+// 3-Year Booking Pace & Lead-Time Curve (2024 vs 2025 vs 2026) from D1 reservations.
+export function bookingPace3Yr(reservations, idx, today, listingStart) {
+  const t = toDay(today);
+  const curY = Number(today.slice(0, 4));
+  const years = [curY - 2, curY - 1, curY]; // e.g., [2024, 2025, 2026]
+  const startDay = toDay(listingStart || '2024-05-24');
+  const doy = t - toDay(`${curY}-01-01`); // 0-indexed day of year
+
+  const sameDoy = (yr) => toDay(`${yr}-01-01`) + doy;
+
+  // 1) Next 30 / 60 / 90 day OTB occupancy % at same day-of-year across all 3 years
+  const windows = [30, 60, 90].map((w) => {
+    const byYear = {};
+    for (const yr of years) {
+      const ref = sameDoy(yr);
+      let booked = 0, avail = 0;
+      for (let d = ref; d < ref + w; d++) {
+        if (Number.isFinite(startDay) && d < startDay) continue;
+        avail++;
+        const x = idx.nights.get(d);
+        if (x && x.bk <= ref) booked++;
+      }
+      byYear[yr] = avail ? Math.round(1000 * booked / avail) / 10 : null;
+    }
+    return { window: w, by_year: byYear };
+  });
+
+  // 2) Monthly occupancy % & revenue booked by same day-of-year for Jan–Dec across all 3 years
+  const months = [];
+  for (let m = 0; m < 12; m++) {
+    const row = { m: m + 1, label: MONS[m], occ: {}, rev: {} };
+    for (const yr of years) {
+      const a = toDay(`${yr}-${String(m + 1).padStart(2, '0')}-01`);
+      const b = (m === 11 ? toDay(`${yr + 1}-01-01`) : toDay(`${yr}-${String(m + 2).padStart(2, '0')}-01`)) - 1;
+      const ref = sameDoy(yr);
+      let booked = 0, avail = 0, rev = 0;
+      for (let d = a; d <= b; d++) {
+        if (Number.isFinite(startDay) && d < startDay) continue;
+        avail++;
+        const x = idx.nights.get(d);
+        if (x && x.bk <= ref) { booked++; rev += x.rev; }
+      }
+      row.occ[yr] = avail >= 10 ? Math.round(100 * booked / avail) : null;
+      row.rev[yr] = avail >= 10 ? Math.round(rev) : null;
+    }
+    months.push(row);
+  }
+
+  // 3) Lead-time distribution (days between booked date and arrival date) by stay year
+  const buckets = [
+    { key: '0-7d', lo: 0, hi: 7 },
+    { key: '8-14d', lo: 8, hi: 14 },
+    { key: '15-30d', lo: 15, hi: 30 },
+    { key: '31-60d', lo: 31, hi: 60 },
+    { key: '61-90d', lo: 61, hi: 90 },
+    { key: '90+d', lo: 91, hi: 9999 },
+  ];
+  const leadsByYear = {};
+  for (const yr of years) leadsByYear[yr] = [];
+  for (const r of reservations || []) {
+    if (r.status !== 'accepted' || r.owner_stay || !(r.revenue_cents > 0)) continue;
+    const arr = toDay(r.arrive), bk = toDay(r.booked);
+    if (!Number.isFinite(arr) || !Number.isFinite(bk)) continue;
+    const yr = Number(String(r.arrive).slice(0, 4));
+    if (!leadsByYear[yr]) continue;
+    const lead = Math.max(0, arr - bk);
+    leadsByYear[yr].push(lead);
+  }
+  const leadStats = {};
+  for (const yr of years) {
+    const arr = leadsByYear[yr].slice().sort((a, b) => a - b);
+    const n = arr.length;
+    const med = n ? arr[Math.floor(n / 2)] : null;
+    const avg = n ? Math.round(arr.reduce((s, v) => s + v, 0) / n) : null;
+    const dist = {};
+    for (const bk of buckets) {
+      const cnt = arr.filter((v) => v >= bk.lo && v <= bk.hi).length;
+      dist[bk.key] = { count: cnt, pct: n ? Math.round(100 * cnt / n) : 0 };
+    }
+    leadStats[yr] = { stays: n, median_days: med, avg_days: avg, dist };
+  }
+
+  return { years, as_of_doy: doy, windows, months, lead_buckets: buckets.map((b) => b.key), leads: leadStats };
+}

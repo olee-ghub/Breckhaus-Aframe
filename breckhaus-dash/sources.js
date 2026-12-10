@@ -1,0 +1,585 @@
+// Upstream readers. READ-ONLY external feeds. Mock mode makes zero external calls.
+const UA = 'BreckhausApp/0.2 (private owner dashboard; contact via owner)';
+const BRECK = { lat: 39.4817, lon: -106.0384 }; // Breckenridge town center (public coordinates, not the property)
+
+async function getJSON(url, headers = {}, timeoutMs = 8000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetch(url, { method: 'GET', headers: { Accept: 'application/json', 'User-Agent': UA, ...headers }, signal: ctl.signal });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function getText(url, headers = {}, timeoutMs = 10000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetch(url, { method: 'GET', headers: { 'User-Agent': UA, ...headers }, signal: ctl.signal });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.text();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function postJSON(url, body, headers = {}, timeoutMs = 15000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': UA, ...headers },
+      body: JSON.stringify(body),
+      signal: ctl.signal,
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+export function mockWeather(today) {
+  const time = [], mx = [], mn = [], sn = [], rn = [], pr = [], pp = [], ws = [], wg = [], wd = [], wc = [];
+  const base = Date.parse(today + 'T00:00:00Z');
+  for (let i = 0; i < 10; i++) {
+    time.push(new Date(base + i * 864e5).toISOString().slice(0, 10));
+    mx.push(30 + (i % 4) * 3);
+    mn.push(10 + (i % 3) * 2);
+    const snow = i % 3 === 0 ? 2.5 : 0;
+    const rain = i % 5 === 2 ? 0.15 : 0;
+    sn.push(snow);
+    rn.push(rain);
+    pr.push(Math.round((rain + snow * 0.1) * 100) / 100);
+    pp.push(snow > 0 ? 70 : rain > 0 ? 45 : 15);
+    ws.push(8 + (i % 4) * 4);
+    wg.push(16 + (i % 4) * 6);
+    wd.push(270);
+    wc.push(snow > 0 ? 73 : rain > 0 ? 61 : i % 2 === 0 ? 1 : 2);
+  }
+  return {
+    om: {
+      current: { temperature_2m: 26, snow_depth: 0.5, wind_speed_10m: 8, weather_code: 1 },
+      daily: {
+        time,
+        temperature_2m_max: mx,
+        temperature_2m_min: mn,
+        snowfall_sum: sn,
+        rain_sum: rn,
+        precipitation_sum: pr,
+        precipitation_probability_max: pp,
+        wind_speed_10m_max: ws,
+        wind_gusts_10m_max: wg,
+        wind_direction_10m_dominant: wd,
+        weather_code: wc,
+      },
+    },
+    nws: [],
+    alerts: [],
+    label: 'EXAMPLE',
+    sources: ['mock'],
+  };
+}
+
+export async function fetchWeather() {
+  const dailyFields = [
+    'temperature_2m_max',
+    'temperature_2m_min',
+    'precipitation_sum',
+    'rain_sum',
+    'snowfall_sum',
+    'precipitation_probability_max',
+    'wind_speed_10m_max',
+    'wind_gusts_10m_max',
+    'wind_direction_10m_dominant',
+    'weather_code',
+  ].join(',');
+  const om = getJSON(
+    `https://api.open-meteo.com/v1/forecast?latitude=${BRECK.lat}&longitude=${BRECK.lon}&current=temperature_2m,snow_depth,wind_speed_10m,weather_code&daily=${dailyFields}&timezone=America%2FDenver&forecast_days=10&temperature_unit=fahrenheit&precipitation_unit=inch&wind_speed_unit=mph`,
+  );
+  const nws = getJSON(`https://api.weather.gov/points/${BRECK.lat},${BRECK.lon}`)
+    .then((p) => getJSON(p.properties.forecast))
+    .then((f) => f.properties.periods);
+  const alerts = getJSON(`https://api.weather.gov/alerts/active?point=${BRECK.lat},${BRECK.lon}`)
+    .then((d) => (d.features || []).slice(0, 5).map((f) => ({
+      event: f.properties?.event || 'Weather alert',
+      severity: f.properties?.severity || '',
+      headline: f.properties?.headline || '',
+      expires: f.properties?.expires || null,
+    })));
+  const [a, b, c] = await Promise.allSettled([om, nws, alerts]);
+  const sources = [];
+  if (a.status === 'fulfilled') sources.push('Open-Meteo');
+  if (b.status === 'fulfilled') sources.push('NWS');
+  if (!sources.length) throw new Error('weather unavailable');
+  return {
+    om: a.status === 'fulfilled' ? a.value : null,
+    nws: b.status === 'fulfilled' ? b.value : [],
+    alerts: c.status === 'fulfilled' ? c.value : [],
+    label: 'REAL',
+    sources,
+  };
+}
+
+// Hospitable: GET /v2/reservations only. Strips guest names, codes, notes, messages.
+export async function fetchHospitableReservations(token, propertyId) {
+  const rows = [];
+  for (let page = 1; page <= 20; page++) {
+    const u = `https://public.api.hospitable.com/v2/reservations?properties%5B%5D=${encodeURIComponent(propertyId)}&start_date=2023-01-01&end_date=2028-12-31&per_page=100&page=${page}&include=financials`;
+    const d = await getJSON(u, { Authorization: `Bearer ${token}` }, 10000);
+    for (const r of d.data || []) {
+      const h = (r.financials && r.financials.host) || {};
+      rows.push({
+        rid: await shortHash(r.id),
+        platform: r.platform,
+        booked: r.booking_date ? r.booking_date.slice(0, 10) : null,
+        arrive: (r.arrival_date || '').slice(0, 10),
+        depart: (r.departure_date || '').slice(0, 10),
+        nights: r.nights,
+        revenue_cents: (h.revenue && h.revenue.amount) || 0,
+        status: r.status,
+        owner_stay: r.owner_stay ? 1 : 0,
+      });
+    }
+    if (!d.meta || page >= d.meta.last_page) break;
+  }
+  return rows;
+}
+
+// PriceLabs Customer API v1 (READ-ONLY: neighborhood percentiles + listing price lookup; never modifies rates).
+function unwrapSeries(series) {
+  if (!Array.isArray(series)) return [];
+  return series.length === 1 && Array.isArray(series[0]) ? series[0] : series;
+}
+function findLabelIdx(labels, re) {
+  return Array.isArray(labels) ? labels.findIndex((x) => re.test(String(x || ''))) : -1;
+}
+
+export async function fetchPriceLabsLive(apiKey, listingId, pms, today) {
+  const start = today;
+  const end = new Date(Date.parse(today + 'T00:00:00Z') + 60 * 864e5).toISOString().slice(0, 10);
+  const nbUrl = `https://api.pricelabs.co/v1/neighborhood_data?listing_id=${encodeURIComponent(listingId)}&pms=${encodeURIComponent(pms)}`;
+  const [nbRes, lpRes] = await Promise.allSettled([
+    getJSON(nbUrl, { 'X-API-Key': apiKey }, 12000),
+    postJSON('https://api.pricelabs.co/v1/listing_prices', {
+      listings: [{ id: String(listingId), pms: String(pms), dateFrom: start, dateTo: end }],
+    }, { 'X-API-Key': apiKey }, 12000),
+  ]);
+  if (nbRes.status !== 'fulfilled') throw nbRes.reason || new Error('PriceLabs neighborhood unavailable');
+  const nbRaw = nbRes.value;
+  const root = nbRaw?.data?.data ?? nbRaw?.data ?? nbRaw;
+  const fpp = root?.['Future Percentile Prices'];
+  const occ = root?.['Future Occ/New/Canc'];
+  const pricesMap = new Map();
+  if (lpRes.status === 'fulfilled') {
+    const arr = Array.isArray(lpRes.value) ? lpRes.value : (lpRes.value?.listings || lpRes.value?.data || []);
+    const first = Array.isArray(arr) ? arr[0] : arr;
+    const rows = first?.data || first?.prices || [];
+    for (const r of rows) {
+      const d = String(r.date || r.stay_date || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+      const price = Number(r.price ?? r.final_price ?? r.recommended_price);
+      const booked = r.booking_status === 'booked' || r.booked === true || r.booked === 1 || r.unbookable === 1 ? 1 : 0;
+      const minStay = Number(r.min_stay ?? r.min_nights) || null;
+      const demand = r.demand_desc || r.demand || null;
+      if (Number.isFinite(price) && price > 0) {
+        pricesMap.set(d, { stay_date: d, price: Math.round(price), booked, min_stay: minStay, demand });
+      }
+    }
+  }
+
+  const nightRows = [];
+  const summaryCats = {};
+  for (const [catKey, label] of [['3', '3BR'], ['4', '4BR']]) {
+    const cat = fpp?.Category?.[catKey];
+    if (!cat || !Array.isArray(cat.X_values) || !Array.isArray(cat.Y_values)) continue;
+    const labels = fpp?.Labels || [];
+    const i50 = findLabelIdx(labels, /50th/i);
+    const i75 = findLabelIdx(labels, /75th/i);
+    const i90 = findLabelIdx(labels, /90th/i);
+    const s50 = i50 >= 0 ? unwrapSeries(cat.Y_values[i50]) : [];
+    const s75 = i75 >= 0 ? unwrapSeries(cat.Y_values[i75]) : [];
+    const s90 = i90 >= 0 ? unwrapSeries(cat.Y_values[i90]) : [];
+    const nListings = Number.isFinite(Number(cat['Listings Used'])) ? Number(cat['Listings Used']) : null;
+    summaryCats[label] = { n: nListings };
+    for (let i = 0; i < cat.X_values.length; i++) {
+      const d = String(cat.X_values[i] || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d < start || d > end) continue;
+      const lp = pricesMap.get(d);
+      const med = Number.isFinite(Number(s50[i])) ? Math.round(Number(s50[i])) : null;
+      const p75 = Number.isFinite(Number(s75[i])) ? Math.round(Number(s75[i])) : null;
+      const p90 = Number.isFinite(Number(s90[i])) ? Math.round(Number(s90[i])) : null;
+      nightRows.push({
+        stay_date: d,
+        bedroom_set: label,
+        median: med,
+        p75,
+        p90,
+        n: nListings,
+        breckhaus_list: lp ? lp.price : null,
+        breckhaus_open: lp ? (lp.booked ? 0 : 1) : 1,
+      });
+    }
+  }
+
+  const occPeaks = [];
+  const occ3 = occ?.Category?.['3'];
+  if (occ3 && Array.isArray(occ3.X_values) && Array.isArray(occ3.Y_values)) {
+    const iOcc = findLabelIdx(occ?.Labels || [], /^occupancy$/i);
+    const sOcc = iOcc >= 0 ? unwrapSeries(occ3.Y_values[iOcc]) : [];
+    for (let i = 0; i < occ3.X_values.length; i++) {
+      const d = String(occ3.X_values[i] || '').slice(0, 10);
+      const v = Number(sOcc[i]);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d >= start && d <= end && Number.isFinite(v) && v >= 55) {
+        occPeaks.push({ date: d, occupancy: Math.round(v) });
+      }
+    }
+  }
+
+  return {
+    as_of: new Date().toISOString(),
+    source: root?.['Neighborhood Data Source'] || 'PriceLabs API v1',
+    listing_id: String(listingId),
+    nightRows,
+    listingPrices: [...pricesMap.values()],
+    occPeaks: occPeaks.slice(0, 20),
+    categories: summaryCats,
+  };
+}
+
+// SerpAPI Google Trends (READ-ONLY: 1 search per 24h = 30/mo, well under 250/mo free cap).
+export async function fetchGoogleTrends(apiKey) {
+  const q = 'Breckenridge ski,Breckenridge cabin,Breckenridge Airbnb';
+  const u = `https://serpapi.com/search.json?engine=google_trends&q=${encodeURIComponent(q)}&geo=US&date=${encodeURIComponent('today 3-m')}&data_type=TIMESERIES&api_key=${encodeURIComponent(apiKey)}`;
+  const d = await getJSON(u, {}, 12000);
+  const timeline = d?.interest_over_time?.timeline_data || [];
+  const terms = ['Breckenridge ski', 'Breckenridge cabin', 'Breckenridge Airbnb'];
+  const series = {};
+  for (const t of terms) series[t] = [];
+  const dates = [];
+  for (const pt of timeline) {
+    dates.push(pt.date || '');
+    for (const v of pt.values || []) {
+      if (series[v.query]) series[v.query].push(Number(v.extracted_value ?? v.value) || 0);
+    }
+  }
+  const avg = (arr) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null);
+  const summary = terms.map((term) => {
+    const vals = series[term] || [];
+    const cur = vals.length ? vals[vals.length - 1] : null;
+    const recent = avg(vals.slice(-7));
+    const prior = avg(vals.slice(-37, -7));
+    const delta = recent != null && prior ? Math.round(100 * (recent - prior) / prior) : null;
+    return { term, latest: cur, avg7: recent, avg30: prior, delta_pct: delta, spark: vals.slice(-30) };
+  });
+  return {
+    as_of: new Date().toISOString(),
+    source: 'SerpAPI · Google Trends (US, 90d)',
+    dates: dates.slice(-30),
+    summary,
+  };
+}
+
+// Apify real-time Airbnb comp rate pull (runs asynchronously, cached 24h in D1).
+export async function fetchApifyCompRates(token, comps, today) {
+  const urls = (comps || []).filter((c) => c.airbnb_url && c.status === 'active').map((c) => c.airbnb_url);
+  if (!urls.length) return [];
+  const t = Math.floor(Date.parse(today + 'T00:00:00Z') / 86400000);
+  const dow = (t + 4) % 7;
+  const fri = t + ((5 - dow + 7) % 7 || 7); // upcoming Friday
+  const checkIn = new Date(fri * 86400000).toISOString().slice(0, 10);
+  const checkOut = new Date((fri + 2) * 86400000).toISOString().slice(0, 10);
+  const actors = [
+    {
+      id: 'tri_angle~airbnb-rooms-urls-scraper',
+      body: { startUrls: urls.map((url) => ({ url })), checkIn, checkOut, currency: 'USD', locale: 'en-US' },
+    },
+    {
+      id: 'curious_coder~airbnb-scraper',
+      body: { urls, checkIn, checkOut, currency: 'USD' },
+    },
+  ];
+  let items = null;
+  let lastErr = null;
+  for (const act of actors) {
+    try {
+      const u = `https://api.apify.com/v2/acts/${act.id}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}&timeout=50&memory=512`;
+      const res = await postJSON(u, act.body, {}, 55000);
+      if (Array.isArray(res) && res.length) { items = res; break; }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (!items) throw lastErr || new Error('Apify comp scraper returned no items');
+  const out = [];
+  for (const it of items) {
+    const rawUrl = String(it.url || it.roomUrl || it.listingUrl || '');
+    const m = /\/rooms\/(\d+)/.exec(rawUrl);
+    const id = String(it.id || it.roomId || (m ? m[1] : ''));
+    if (!id) continue;
+    const rawPrice = it.price?.rate ?? it.pricing?.rate?.amount ?? it.nightlyPrice ?? it.price?.amount ?? it.price;
+    const numPrice = typeof rawPrice === 'number'
+      ? rawPrice
+      : (typeof rawPrice === 'string' ? Number(rawPrice.replace(/[^0-9.]/g, '')) : NaN);
+    const weekendRate = Number.isFinite(numPrice) && numPrice > 50 && numPrice < 10000 ? Math.round(numPrice) : null;
+    out.push({ comp_id: id, as_of: today, weekend_rate: weekendRate, check_in: checkIn, check_out: checkOut });
+  }
+  return out;
+}
+
+// CDOT Live Traffic (I-70 Mountain Corridor + CO-9 + US-285) via COtrip API + Keyless CDOT ArcGIS OTIS TrafficStations.
+function extractFeatures(payload) {
+  if (!payload) return [];
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload.features)) return payload.features;
+  if (Array.isArray(payload.data)) return payload.data;
+  return [];
+}
+
+function featureText(f) {
+  const p = f?.properties || f || {};
+  return {
+    route: String(p.routeName || p.route || p.highway || p.roadwayName || p.road || '').trim(),
+    type: String(p.type || p.eventType || p.category || p.condition || p.primaryCondition || '').trim(),
+    severity: String(p.severity || p.impact || p.priority || '').trim(),
+    desc: String(p.travelerInformationMessage || p.description || p.headline || p.message || p.name || p.locationDescription || '').trim(),
+    direction: String(p.direction || p.travelDirection || '').trim(),
+    condition: String(p.currentConditions?.[0]?.conditionDescription || p.roadCondition || p.surfaceStatus || p.conditionDescription || '').trim(),
+    chainLaw: String(p.chainLaw || p.tractionLaw || p.restrictions || '').trim(),
+    travelTime: p.travelTime || p.delay || p.estimatedDelay || null,
+    updated: p.lastUpdated || p.updated || p.startTime || null,
+    mpStart: Number(p.startMileMarker ?? p.milepost ?? p.beginMilepost),
+    mpEnd: Number(p.endMileMarker ?? p.endMilepost),
+  };
+}
+
+function matchCorridor(info) {
+  const hay = `${info.route} ${info.desc}`.toUpperCase();
+  const is70 = /\bI-?70\b|\bINTERSTATE\s*70\b|\b070A\b/.test(hay);
+  const is285 = /\bUS-?285\b|\bHWY\s*285\b|\bSH\s*285\b|\b285D?\b/.test(hay);
+  const isCO9 = /\bCO-?9\b|\bSH-?9\b|\bHWY\s*9\b|HOOSIER PASS|BRECKENRIDGE|FRISCO|SILVERTHORNE/.test(hay);
+  if (is285) {
+    const mtn285 = /CONIFER|BAILEY|PINE|KENOSHA|FAIRPLAY|COMO|GRANT|MORRISON|ASPEN PARK|SHAFFERS|JEFFERSON|PARK COUNTY|285/.test(hay);
+    const mpOk = !Number.isFinite(info.mpStart) || (info.mpStart >= 175 && info.mpStart <= 255);
+    if (mtn285 || mpOk) return 'us285';
+  }
+  if (is70) {
+    const mtn70 = /EISENHOWER|JOHNSON|SILVERTHORNE|FRISCO|COPPER|VAIL|GEORGETOWN|IDAHO SPRINGS|FLOYD HILL|LOVELAND|SILVER PLUME|EMPIRE|GENESEE|GOLDEN|DILLON|BAKER|HERMAN|SUMMIT|CLEAR CREEK/.test(hay);
+    const mpOk = !Number.isFinite(info.mpStart) || (info.mpStart >= 175 && info.mpStart <= 265);
+    if (mtn70 && mpOk) return 'i70';
+    if (Number.isFinite(info.mpStart) && info.mpStart >= 190 && info.mpStart <= 260) return 'i70';
+  }
+  if (isCO9 && /BRECKENRIDGE|FRISCO|SILVERTHORNE|BLUE RIVER|HOOSIER|ALMA|FAIRPLAY|DILLON/.test(hay)) return 'i70';
+  return null;
+}
+
+export async function fetchColoradoTraffic(cotripKey) {
+  const otis70Url = `https://dtdapps.codot.gov/server/rest/services/OTIS/HighwayDataExplorer/MapServer/0/query?where=${encodeURIComponent("ROUTE='070A' AND REFPT>=195 AND REFPT<=259")}&outFields=ROUTE,AADT,AADTYR,COUNTLOCATION,REFPT&returnGeometry=false&f=json&resultRecordCount=30`;
+  const otis285Url = `https://dtdapps.codot.gov/server/rest/services/OTIS/HighwayDataExplorer/MapServer/0/query?where=${encodeURIComponent("ROUTE='285D' AND REFPT>=180 AND REFPT<=255")}&outFields=ROUTE,AADT,AADTYR,COUNTLOCATION,REFPT&returnGeometry=false&f=json&resultRecordCount=30`;
+
+  const calls = [
+    getJSON(otis70Url, {}, 10000),
+    getJSON(otis285Url, {}, 10000),
+  ];
+  if (cotripKey) {
+    calls.push(
+      getJSON(`https://data.cotrip.org/api/v1/incidents?apiKey=${encodeURIComponent(cotripKey)}`, {}, 10000),
+      getJSON(`https://data.cotrip.org/api/v1/roadConditions?apiKey=${encodeURIComponent(cotripKey)}`, {}, 10000),
+      getJSON(`https://data.cotrip.org/api/v1/plannedEvents?apiKey=${encodeURIComponent(cotripKey)}`, {}, 10000),
+    );
+  }
+  const results = await Promise.allSettled(calls);
+  const parseOtis = (res) => {
+    if (res.status !== 'fulfilled') return [];
+    return (res.value?.features || [])
+      .map((f) => f.attributes)
+      .filter((a) => a && Number.isFinite(a.AADT))
+      .sort((a, b) => (a.REFPT || 0) - (b.REFPT || 0))
+      .map((a) => ({ mp: Math.round(a.REFPT), aadt: a.AADT, year: a.AADTYR, loc: a.COUNTLOCATION }));
+  };
+  const otis70 = parseOtis(results[0]);
+  const otis285 = parseOtis(results[1]);
+
+  const bucket = () => ({ incidents: [], conditions: [], chain_laws: [], planned: [], otis: [], total_state_incidents: 0 });
+  const i70 = bucket();
+  const us285 = bucket();
+  i70.otis = otis70;
+  us285.otis = otis285;
+
+  const sources = [];
+  if (otis70.length || otis285.length) sources.push('CDOT OTIS');
+
+  let cotripLive = false;
+  if (cotripKey) {
+    const incRes = results[2], rcRes = results[3], peRes = results[4];
+    if (incRes?.status === 'fulfilled') {
+      cotripLive = true;
+      const feats = extractFeatures(incRes.value);
+      i70.total_state_incidents = feats.length;
+      for (const f of feats) {
+        const info = featureText(f);
+        const cor = matchCorridor(info);
+        if (!cor) continue;
+        const target = cor === 'i70' ? i70 : us285;
+        const item = {
+          route: info.route || (cor === 'i70' ? 'I-70' : 'US-285'),
+          direction: info.direction,
+          type: info.type || 'Incident',
+          severity: info.severity,
+          desc: info.desc.slice(0, 220),
+          delay: info.travelTime,
+          updated: info.updated,
+        };
+        if (/CHAIN|TRACTION|PASSENGER VEHICLE TRACTION|CODE 15|CODE 16/i.test(`${info.type} ${info.desc} ${info.chainLaw}`)) {
+          target.chain_laws.push(item);
+        } else {
+          target.incidents.push(item);
+        }
+      }
+    }
+    if (rcRes?.status === 'fulfilled') {
+      cotripLive = true;
+      for (const f of extractFeatures(rcRes.value)) {
+        const info = featureText(f);
+        const cor = matchCorridor(info);
+        if (!cor) continue;
+        const target = cor === 'i70' ? i70 : us285;
+        const cond = info.condition || info.type || info.desc;
+        if (!cond) continue;
+        const item = {
+          route: info.route || (cor === 'i70' ? 'I-70' : 'US-285'),
+          desc: (info.desc || cond).slice(0, 180),
+          condition: cond.slice(0, 90),
+          chain: info.chainLaw || null,
+        };
+        if (/CHAIN|TRACTION/i.test(`${cond} ${info.chainLaw} ${info.desc}`)) {
+          target.chain_laws.push(item);
+        }
+        target.conditions.push(item);
+      }
+    }
+    if (peRes?.status === 'fulfilled') {
+      cotripLive = true;
+      for (const f of extractFeatures(peRes.value)) {
+        const info = featureText(f);
+        const cor = matchCorridor(info);
+        if (!cor) continue;
+        const target = cor === 'i70' ? i70 : us285;
+        target.planned.push({
+          route: info.route || (cor === 'i70' ? 'I-70' : 'US-285'),
+          type: info.type || 'Planned',
+          desc: info.desc.slice(0, 200),
+        });
+      }
+    }
+    if (cotripLive) sources.unshift('CDOT COtrip');
+  }
+
+  // Dedupe & cap cleanly
+  const dedupe = (arr, k, max = 8) => {
+    const seen = new Set(), out = [];
+    for (const x of arr) { const key = String(x[k] || '').toLowerCase(); if (!key || seen.has(key)) continue; seen.add(key); out.push(x); if (out.length >= max) break; }
+    return out;
+  };
+  for (const cor of [i70, us285]) {
+    cor.incidents = dedupe(cor.incidents, 'desc', 8);
+    cor.conditions = dedupe(cor.conditions, 'condition', 6);
+    cor.chain_laws = dedupe(cor.chain_laws, 'desc', 4);
+    cor.planned = dedupe(cor.planned, 'desc', 5);
+  }
+
+  return {
+    as_of: new Date().toISOString(),
+    cotrip_live: cotripLive,
+    sources,
+    i70,
+    us285,
+  };
+}
+
+// Keyless Demand Proxies: Wikimedia Breckenridge Ski Resort pageviews + CDOT Eisenhower Tunnel monthly counts.
+export async function fetchDemandPublic(today) {
+  const endMs = Date.parse(today + 'T00:00:00Z') - 864e5;
+  const startMs = endMs - 30 * 864e5;
+  const fmt = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '');
+  const wikiUrl = `https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/Breckenridge_Ski_Resort/daily/${fmt(startMs)}/${fmt(endMs)}`;
+  const ejmtUrl = 'https://www.codot.gov/travel/ejmt/trafficcounts';
+
+  const [wRes, eRes] = await Promise.allSettled([
+    getJSON(wikiUrl, {}, 10000),
+    getText(ejmtUrl, {}, 12000),
+  ]);
+
+  let wiki = null;
+  if (wRes.status === 'fulfilled' && Array.isArray(wRes.value?.items)) {
+    const items = wRes.value.items;
+    const views = items.map((x) => Number(x.views) || 0);
+    const avg = (a) => (a.length ? Math.round(a.reduce((s, v) => s + v, 0) / a.length) : null);
+    const avg7 = avg(views.slice(-7));
+    const avgPrior = avg(views.slice(-28, -7));
+    const deltaPct = avg7 != null && avgPrior ? Math.round(100 * (avg7 - avgPrior) / avgPrior) : null;
+    wiki = {
+      article: 'Breckenridge Ski Resort',
+      latest_date: items.length ? `${items[items.length - 1].timestamp.slice(0, 4)}-${items[items.length - 1].timestamp.slice(4, 6)}-${items[items.length - 1].timestamp.slice(6, 8)}` : null,
+      latest_views: views.length ? views[views.length - 1] : null,
+      avg7,
+      avgPrior,
+      delta_pct: deltaPct,
+      spark: views,
+    };
+  }
+
+  let tunnel = null;
+  if (eRes.status === 'fulfilled' && typeof eRes.value === 'string') {
+    const html = eRes.value;
+    const parseYear = (yr) => {
+      const re = new RegExp(`${yr}\\s+Traffic\\s+Counts[\\s\\S]*?<table[^>]*>([\\s\\S]*?)<\\/table>`, 'i');
+      const m = re.exec(html);
+      if (!m) return [];
+      const rows = [];
+      for (const tr of m[1].matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+        const cells = [...tr[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((c) => c[1].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim());
+        if (cells.length >= 5 && /^(January|February|March|April|May|June|July|August|September|October|November|December)$/i.test(cells[0])) {
+          const num = (s) => { const n = Number(String(s || '').replace(/[^0-9]/g, '')); return Number.isFinite(n) && n > 0 ? n : null; };
+          const total = num(cells[3]);
+          if (total) {
+            rows.push({ month: cells[0].slice(0, 3), eb: num(cells[1]), wb: num(cells[2]), total, daily: num(cells[4]) });
+          }
+        }
+      }
+      return rows;
+    };
+    const y2026 = parseYear(2026);
+    const y2025 = parseYear(2025);
+    const y2024 = parseYear(2024);
+    const latest = y2026.length ? y2026[y2026.length - 1] : null;
+    const same2025 = latest ? y2025.find((r) => r.month === latest.month) : null;
+    const ytd26 = y2026.reduce((s, r) => s + r.total, 0);
+    const ytd25 = y2026.reduce((s, r) => s + (y2025.find((x) => x.month === r.month)?.total || 0), 0);
+    const ytd24 = y2026.reduce((s, r) => s + (y2024.find((x) => x.month === r.month)?.total || 0), 0);
+    tunnel = {
+      latest_month: latest ? latest.month : null,
+      latest_total: latest ? latest.total : null,
+      latest_daily: latest ? latest.daily : null,
+      yoy_month_pct: latest && same2025 ? Math.round(1000 * (latest.total - same2025.total) / same2025.total) / 10 : null,
+      ytd_2026: ytd26 || null,
+      ytd_2025: ytd25 || null,
+      ytd_2024: ytd24 || null,
+      ytd_yoy_pct: ytd26 && ytd25 ? Math.round(1000 * (ytd26 - ytd25) / ytd25) / 10 : null,
+      months_2026: y2026,
+      months_2025: y2025,
+      months_2024: y2024,
+    };
+  }
+
+  return { as_of: new Date().toISOString(), wiki, tunnel };
+}
+
+async function shortHash(s) {
+  const b = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(String(s)));
+  return [...new Uint8Array(b)].slice(0, 5).map((x) => x.toString(16).padStart(2, '0')).join('');
+}

@@ -28,7 +28,7 @@ async function api(path, opts) {
   const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); return j;
 }
 const widths = () => document.querySelectorAll('[data-w]').forEach((el) => { el.style.width = Math.max(0, Math.min(100, +el.dataset.w)) + '%'; });
-const navHtml = () => SECS.map(([id, t]) => `<a href="#${id}" data-s="${id}">${t}</a>`).join('') + '<button id="refreshBtn" class="navbtn" type="button">Refresh live</button>';
+const navHtml = () => SECS.map(([id, t]) => `<a href="#${id}" data-s="${id}">${t}</a>`).join('') + '<button id="refreshBtn" class="navbtn" type="button">Refresh page</button>';
 
 // tiny inline SVG trend line (attributes only; CSP forbids inline style)
 function spark(vals, label) {
@@ -193,7 +193,7 @@ const P = {
       ${dot(!!(s.traffic && s.traffic.cotrip_live), 'CDOT COtrip')}
       ${dot(!!s.serpapi, 'Trends')}
       ${dot(s.weather.label === 'REAL', 'Weather')}
-      <span>Loaded ${esc(mt(new Date().toISOString()))}</span>
+      <span class="gold">Page last updated ${esc(mt(new Date().toISOString()))}</span>
       ${ds ? `<span>Sync <b class="${ds.stale ? 'r' : 'g'}">${esc(ds.date)}</b></span>` : ''}`;
   },
 
@@ -558,13 +558,13 @@ document.addEventListener('click', async (e) => {
       t.disabled = true; t.textContent = 'Refreshing…';
       await api('/api/refresh', { method: 'POST', body: JSON.stringify({ feed: 'all' }) });
       await load();
-      t.textContent = 'Refresh live'; t.disabled = false;
+      t.textContent = 'Refresh page'; t.disabled = false;
     } else if (t.dataset.idea) {
       await api(`/api/ideas/${t.dataset.idea}`, { method: 'POST', body: JSON.stringify({ status: t.dataset.s }) });
       await load();
     }
   } catch (er) {
-    if (t.id === 'refreshBtn') { t.textContent = 'Refresh live'; t.disabled = false; }
+    if (t.id === 'refreshBtn') { t.textContent = 'Refresh page'; t.disabled = false; }
     if (er.message !== 'login') console.error(er.message);
   }
 });

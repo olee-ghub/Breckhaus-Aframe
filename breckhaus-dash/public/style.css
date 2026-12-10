@@ -18,7 +18,7 @@ section{margin-bottom:18px;scroll-margin-top:68px}
 .sdot.warn:before{background:var(--w)}
 .sub,.lab{color:var(--mut);font-size:12.5px}
 .note{color:var(--mut);font-size:12px;margin-top:7px;line-height:1.35}
-.g{color:var(--g)}.r{color:var(--r)}.a{color:var(--w)}.ac{color:var(--ac)}
+.g{color:var(--g)}.r{color:var(--r)}.a{color:var(--w)}.ac{color:var(--ac)}.gold{color:#f5c542;font-weight:650}
 nav{display:flex;align-items:center;gap:4px;overflow-x:auto;margin-left:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%}
 nav::-webkit-scrollbar{display:none}
 nav a{flex:0 0 auto;font-size:13px;color:var(--mut);text-decoration:none;padding:5px 10px;border-radius:999px;white-space:nowrap}nav a.on{background:var(--card2);color:var(--ac);font-weight:700}

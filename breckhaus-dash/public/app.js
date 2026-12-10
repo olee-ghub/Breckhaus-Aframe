@@ -562,9 +562,84 @@ function restoreUI(o) {
   $('#main').querySelectorAll('[data-keep]').forEach((e) => { const v = o.vals[e.dataset.keep]; if (v !== undefined) e.value = v; });
   window.scrollTo(0, o.y);
 }
+function computeAlertStrip(b) {
+  if (!b) return [];
+  const alerts = [];
+  const cal = Array.isArray(b.calendar) ? b.calendar : [];
+  const posPrices = cal.map((r) => Number(r.price)).filter((n) => Number.isFinite(n) && n > 0);
+  const floor = (b.revops && b.revops.gap_risk && b.revops.gap_risk.floor_price)
+    || (b.revops && b.revops.snow_pricing && b.revops.snow_pricing.floor)
+    || (b.revops && b.revops.midweek_filler && b.revops.midweek_filler.floor)
+    || (posPrices.length ? Math.round(Math.min(...posPrices)) : null);
+
+  // 1. Suggested rate below PriceLabs floor (red)
+  if (floor != null) {
+    const belowCal = cal.filter((r) => Number.isFinite(Number(r.price)) && Number(r.price) > 0 && Number(r.price) < floor);
+    const belowFeed = ((b.pl_feed && b.pl_feed.nights) || []).filter((n) => Number.isFinite(Number(n.my_price)) && Number(n.my_price) > 0 && Number(n.my_price) < floor);
+    const belowSnow = ((b.revops && b.revops.snow_pricing && b.revops.snow_pricing.windows) || []).filter((w) => Number.isFinite(Number(w.suggested)) && Number(w.suggested) < floor);
+    const belowMid = ((b.revops && b.revops.midweek_filler && b.revops.midweek_filler.plays) || []).filter((p) => Number.isFinite(Number(p.target_rate)) && Number(p.target_rate) < floor);
+    const lows = [
+      ...belowCal.map((r) => Number(r.price)),
+      ...belowFeed.map((n) => Number(n.my_price)),
+      ...belowSnow.map((w) => Number(w.suggested)),
+      ...belowMid.map((p) => Number(p.target_rate)),
+    ];
+    if (lows.length) {
+      const minRate = Math.round(Math.min(...lows));
+      alerts.push({ sev: 'red', text: `Below PriceLabs floor: ${usd(minRate)} vs ${usd(floor)} floor (${lows.length} ${lows.length === 1 ? 'night' : 'nights'})` });
+    }
+  }
+
+  // 2. Midweek Tue-Thu gap inside 14 days (amber)
+  const todayMs = Date.parse(`${b.today}T00:00:00Z`);
+  if (Number.isFinite(todayMs) && cal.length) {
+    const midGaps = cal.filter((r) => {
+      if (r.booked) return false;
+      const ms = Date.parse(`${r.stay_date}T00:00:00Z`);
+      if (!Number.isFinite(ms)) return false;
+      const diffDays = Math.round((ms - todayMs) / 864e5);
+      if (diffDays < 0 || diffDays >= 14) return false;
+      const dow = new Date(ms).getUTCDay(); // 2=Tue, 3=Wed, 4=Thu
+      return dow === 2 || dow === 3 || dow === 4;
+    });
+    if (midGaps.length) {
+      const firstDate = md(midGaps[0].stay_date);
+      alerts.push({ sev: 'amber', text: `Midweek gap (14d): ${midGaps.length} open Tue–Thu ${midGaps.length === 1 ? 'night' : 'nights'} (next ${firstDate})` });
+    }
+  }
+
+  // 3. Comp property rate undercutting Breckhaus current rate (amber)
+  const rows = Array.isArray(b.market_table) ? b.market_table : [];
+  const me = rows[0];
+  const myRate = me ? (Number.isFinite(Number(me.weekend)) ? Number(me.weekend) : Number.isFinite(Number(me.avg30)) ? Number(me.avg30) : null) : null;
+  if (myRate != null) {
+    const under = rows.slice(1).map((r) => {
+      if (!r || r.kind === 'placeholder' || r.pending) return null;
+      const rate = Number.isFinite(Number(r.weekend)) ? Number(r.weekend) : Number.isFinite(Number(r.avg30)) ? Number(r.avg30) : null;
+      return rate != null && rate < myRate ? { name: r.name, rate } : null;
+    }).filter(Boolean).sort((a, b2) => a.rate - b2.rate);
+    if (under.length) {
+      const low = under[0];
+      alerts.push({ sev: 'amber', text: `Comp undercut: ${under.length} ${under.length === 1 ? 'comp' : 'comps'} below ${usd(myRate)} (low ${usd(low.rate)} · ${low.name})` });
+    }
+  }
+
+  return alerts;
+}
+
+function renderAlertStrip() {
+  const el = $('#alertstrip');
+  if (!el) return;
+  const items = computeAlertStrip(B);
+  if (!items.length) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = `<div class="astrip-in">${items.map((a) => `<span class="aitem ${esc(a.sev)}">${esc(a.text)}</span>`).join('')}</div>`;
+}
+
 function render() {
   if (!B) return; const ui = saveUI();
   P.header();
+  renderAlertStrip();
   $('#main').innerHTML = ['top', 'year', 'business', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
   widths(); restoreUI(ui);
 }

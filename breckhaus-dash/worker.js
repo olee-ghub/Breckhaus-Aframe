@@ -198,15 +198,17 @@ async function maybeRefreshApifyComps(env, tenant, comps, snap, today, force = f
     const items = Array.isArray(res) ? res : (res.items || []);
     const diag = Array.isArray(res) ? null : (res.diag || null);
     const batch = [];
-    const st = env.DB.prepare('INSERT INTO market_comp_snapshots (tenant_id,comp_id,as_of,weekend_rate,avg30,avg60,booked_next30) VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,comp_id,as_of) DO UPDATE SET weekend_rate = COALESCE(excluded.weekend_rate, market_comp_snapshots.weekend_rate)');
-    let priced = 0;
+    const st = env.DB.prepare('INSERT INTO market_comp_snapshots (tenant_id,comp_id,as_of,weekend_rate,avg30,avg60,booked_next30) VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,comp_id,as_of) DO UPDATE SET weekend_rate = COALESCE(excluded.weekend_rate, market_comp_snapshots.weekend_rate), avg30 = COALESCE(excluded.avg30, market_comp_snapshots.avg30), avg60 = COALESCE(excluded.avg60, market_comp_snapshots.avg60), booked_next30 = COALESCE(excluded.booked_next30, market_comp_snapshots.booked_next30)');
+    let priced = 0, calendars = 0;
     for (const it of items) {
-      if (it.weekend_rate != null) {
-        priced++;
-        batch.push(st.bind(tenant.id, it.comp_id, it.as_of, it.weekend_rate, null, null, null));
+      const hasAny = it.weekend_rate != null || it.avg30 != null || it.avg60 != null || it.booked_next30 != null;
+      if (it.weekend_rate != null) priced++;
+      if (it.booked_next30 != null) calendars++;
+      if (hasAny) {
+        batch.push(st.bind(tenant.id, it.comp_id, it.as_of, it.weekend_rate ?? null, it.avg30 ?? null, it.avg60 ?? null, it.booked_next30 ?? null));
       }
     }
-    const meta = { checked: items.length, priced, ...(diag || {}) };
+    const meta = { checked: items.length, priced, calendars, ...(diag || {}) };
     batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'apify_comps_sync', new Date().toISOString(), 'REAL', JSON.stringify(meta)));
     for (let i = 0; i < batch.length; i += 100) await env.DB.batch(batch.slice(i, i + 100));
     cache.del(`t:${tenant.id}`); cache.del(`b:${tenant.id}`);

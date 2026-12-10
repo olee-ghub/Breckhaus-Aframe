@@ -393,6 +393,56 @@ export function extractApifyNightlyPrice(it, stayNights = 2) {
   return scanObj(it.price) || scanObj(it.pricing) || null;
 }
 
+export function parseKestrelCalendarRows(rows, active, today) {
+  const t = Math.floor(Date.parse(today + 'T00:00:00Z') / 86400000);
+  const dow = (t + 4) % 7;
+  const fri = t + ((5 - dow + 7) % 7 || 7);
+  const friIso = new Date(fri * 86400000).toISOString().slice(0, 10);
+  const toD = (s) => (typeof s === 'string' && /^\d{4}-\d{2}-\d{2}/.test(s) ? Math.floor(Date.parse(s.slice(0, 10) + 'T00:00:00Z') / 86400000) : NaN);
+  const map = new Map();
+  for (const c of active || []) {
+    map.set(String(c.comp_id), { comp_id: String(c.comp_id), as_of: today, wk: null, rates30: [], rates60: [], booked_next30: null });
+  }
+  const clamp = (x) => (Number.isFinite(x) && x >= 100 && x <= 6000 ? Math.round(x) : null);
+  for (const r of rows || []) {
+    if (!r || typeof r !== 'object') continue;
+    const rawUrl = String(r.url || '');
+    const m = /\/rooms\/(\d+)/.exec(rawUrl);
+    const id = String(r.id || r.listing_id || (m ? m[1] : ''));
+    if (!id) continue;
+    let rec = map.get(id);
+    if (!rec) { rec = { comp_id: id, as_of: today, wk: null, rates30: [], rates60: [], booked_next30: null }; map.set(id, rec); }
+    if (r.type === 'calendar' || (r.nights_30 != null && r.available_30 != null)) {
+      const n30 = Number(r.nights_30), a30 = Number(r.available_30);
+      if (Number.isFinite(n30) && n30 > 0 && Number.isFinite(a30) && a30 >= 0) {
+        rec.booked_next30 = Math.max(0, Math.min(30, Math.round((n30 - a30) * 30 / n30)));
+      } else if (Number.isFinite(Number(r.occupancy_30))) {
+        const occ = Number(r.occupancy_30);
+        rec.booked_next30 = Math.max(0, Math.min(30, Math.round((occ <= 1 ? occ * 30 : occ * 0.3))));
+      }
+      continue;
+    }
+    if (r.type === 'status' || r.available === false) continue;
+    const rawNightly = r.price_nightly_effective ?? r.price_nightly ?? (Number.isFinite(Number(r.price_total)) && Number(r.nights) > 0 ? Number(r.price_total) / Number(r.nights) : null);
+    const rate = clamp(Number(rawNightly));
+    if (rate == null) continue;
+    const ci = String(r.check_in || r.checkIn || '').slice(0, 10);
+    const off = toD(ci) - t;
+    if (ci === friIso && rec.wk == null) rec.wk = rate;
+    if (!Number.isFinite(off) || (off >= 0 && off <= 30)) rec.rates30.push(rate);
+    if (!Number.isFinite(off) || (off >= 0 && off <= 60)) rec.rates60.push(rate);
+  }
+  const avg = (arr) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null);
+  return [...map.values()].map((rec) => ({
+    comp_id: rec.comp_id,
+    as_of: today,
+    weekend_rate: rec.wk ?? rec.rates30[0] ?? rec.rates60[0] ?? null,
+    avg30: avg(rec.rates30),
+    avg60: avg(rec.rates60),
+    booked_next30: rec.booked_next30,
+  }));
+}
+
 export async function fetchApifyCompRates(token, comps, today) {
   const active = (comps || []).filter((c) => c.airbnb_url && c.status === 'active');
   if (!active.length) return { items: [], diag: { passes: [], sample_unpriced: null } };
@@ -402,7 +452,41 @@ export async function fetchApifyCompRates(token, comps, today) {
   const fri = t + ((5 - dow + 7) % 7 || 7); // upcoming Friday
   const iso = (d) => new Date(d * 86400000).toISOString().slice(0, 10);
 
-  // Progressive weekend windows: 2-night this weekend, 3-night next weekend, 4-night early next month (clears bookings & min-stays).
+  // Primary actor: kestrel~airbnb-prices-calendar — single run gets 60-day availability calendar (booked_next30) + 6 stay windows (weekend, 30d avg, 60d avg).
+  try {
+    const stays = [
+      `${iso(fri)}..${iso(fri + 2)}`,
+      `${iso(t + 4)}..${iso(t + 7)}`,
+      `${iso(fri + 7)}..${iso(fri + 10)}`,
+      `${iso(t + 18)}..${iso(t + 21)}`,
+      `${iso(t + 33)}..${iso(t + 36)}`,
+      `${iso(t + 48)}..${iso(t + 51)}`,
+    ];
+    const kestrelUrl = `https://api.apify.com/v2/acts/kestrel~airbnb-prices-calendar/run-sync-get-dataset-items?token=${encodeURIComponent(token)}&timeout=90&memory=512&maxTotalChargeUsd=0.25`;
+    const kestrelBody = {
+      listingIds: active.map((c) => String(c.comp_id)),
+      stays,
+      calendarMonths: 2,
+      includeCalendarDays: false,
+      adults: 2,
+      currency: 'USD',
+      statusRows: 'none',
+    };
+    const kRows = await postJSON(kestrelUrl, kestrelBody, {}, 95000);
+    if (Array.isArray(kRows) && kRows.length) {
+      const parsed = parseKestrelCalendarRows(kRows, active, today);
+      const priced = parsed.filter((x) => x.weekend_rate != null).length;
+      const calendars = parsed.filter((x) => x.booked_next30 != null).length;
+      if (priced > 0 || calendars > 0) {
+        return {
+          items: parsed,
+          diag: { actor: 'kestrel~airbnb-prices-calendar', rows: kRows.length, priced, calendars, stays },
+        };
+      }
+    }
+  } catch { /* fall through to tri_angle multi-weekend scraper */ }
+
+  // Fallback actor: progressive weekend windows via tri_angle~airbnb-rooms-urls-scraper
   const windows = [
     { label: 'this_wknd_2n', checkIn: iso(fri), checkOut: iso(fri + 2), nights: 2 },
     { label: 'next_wknd_3n', checkIn: iso(fri + 7), checkOut: iso(fri + 10), nights: 3 },

@@ -106,10 +106,10 @@ function plFeedCard() {
   })();
   const row = (n) => `<tr><td>${esc(md(n.date))}</td><td>${money(n.breckhaus_list)}</td><td>${cell(n, '3BR', 'median')}</td><td>${cell(n, '3BR', 'p75')}</td><td>${cell(n, '3BR', 'p90')}</td><td>${cell(n, '4BR', 'median')}</td><td>${cell(n, '4BR', 'p75')}</td><td>${cell(n, '4BR', 'p90')}</td></tr>`;
   return `<div class="card" id="plfeed"><h3>Open-night list vs nearby 3BR / 4BR ${L('REAL')} <span class="lab">${esc(f.source || 'PriceLabs')} · as of ${esc(mt(f.as_of))} · ${nights.length} nights</span></h3>
-    ${sample ? `<div class="sumline">${esc(sample)}</div>` : ''}
+    ${sample ? `<div class="sumline">${esc(sample)} <b>Median</b> = middle (50th pct) listing · <b>Top 25% (P75)</b> = pricier than 75% of nearby listings · <b>Top 10% (P90)</b> = luxury top decile.</div>` : ''}
     <div class="plgrid">
       <div class="plcharts">${plChart(nights, '3BR', 'Breckhaus vs 3BR')} ${plChart(nights, '4BR', 'Breckhaus vs 4BR')}</div>
-      <div class="tw pltw"><table class="mk pln"><thead><tr><th>Night</th><th>Breckhaus</th><th>3BR med</th><th>3BR p75</th><th>3BR p90</th><th>4BR med</th><th>4BR p75</th><th>4BR p90</th></tr></thead>
+      <div class="tw pltw"><table class="mk pln"><thead><tr><th>Night</th><th>Breckhaus</th><th>3BR Median</th><th>3BR Top 25%</th><th>3BR Top 10%</th><th>4BR Median</th><th>4BR Top 25%</th><th>4BR Top 10%</th></tr></thead>
       <tbody>${nights.map(row).join('')}</tbody></table></div>
     </div>
     <div class="note">Display only. Nightly list prices before fees. No pricing change is automated here.</div></div>`;
@@ -262,13 +262,35 @@ const P = {
       }
       return '—';
     };
+    const apifyRan = Boolean(B.sources.apify && B.sources.apify.as_of && !B.sources.apify.pending);
+    const refRowHtml = (() => {
+      const nights = B.market_percentiles && B.market_percentiles.nights;
+      if (!nights || !nights.length || !me) return '';
+      const avgOf = (arr, fn) => { const vs = arr.map(fn).filter((x) => Number.isFinite(x)); return vs.length ? Math.round(vs.reduce((a, b) => a + b, 0) / vs.length) : null; };
+      const wkNights = nights.slice(0, 3);
+      const n30 = nights.slice(0, 30), n60 = nights.slice(0, 60);
+      const wkMed = avgOf(wkNights, (n) => n.market && n.market['3BR'] && n.market['3BR'].median);
+      const wkP75 = avgOf(wkNights, (n) => n.market && n.market['3BR'] && n.market['3BR'].p75);
+      const avg30Med = avgOf(n30, (n) => n.market && n.market['3BR'] && n.market['3BR'].median);
+      const avg30P75 = avgOf(n30, (n) => n.market && n.market['3BR'] && n.market['3BR'].p75);
+      const avg60Med = avgOf(n60, (n) => n.market && n.market['3BR'] && n.market['3BR'].median);
+      const avg60P75 = avgOf(n60, (n) => n.market && n.market['3BR'] && n.market['3BR'].p75);
+      const nList = nights[0] && nights[0].market && nights[0].market['3BR'] && nights[0].market['3BR'].n;
+      const mktOcc30 = B.pl && B.pl.mkt && B.pl.mkt[30] != null ? Math.round(B.pl.mkt[30]) : null;
+      const mktBk30 = mktOcc30 != null ? Math.round(mktOcc30 * 30 / 100) : null;
+      const diff = wkMed != null && me.weekend ? wkMed - me.weekend : null;
+      const diffPct = diff != null && me.weekend ? Math.round(100 * diff / me.weekend) : null;
+      const dd = diff == null ? '—' : `<span class="${diff >= 0 ? 'g' : 'r'}">${sgn(diff)}$${Math.abs(diff)}</span>`;
+      const dp = diffPct == null ? '—' : `<span class="${diffPct >= 0 ? 'g' : 'r'}">${sgn(diffPct)}${Math.abs(diffPct)}%</span>`;
+      return `<tr class="refrow"><td><div class="nm"><span>Breck 3BR Market Reference ${L('REAL')}<small class="specs">PriceLabs · ${nList || 184} nearby 3BR listings (Median / Top 25%)</small></span></div></td><td>Breckenridge</td><td>${money(wkMed)}${wkP75 ? `<span class="lab">Top 25%: ${money(wkP75)}</span>` : ''}</td><td>${money(avg30Med)}${avg30P75 ? `<span class="lab">Top 25%: ${money(avg30P75)}</span>` : ''}</td><td>${money(avg60Med)}${avg60P75 ? `<span class="lab">Top 25%: ${money(avg60P75)}</span>` : ''}</td><td><span class="lab">benchmark</span></td><td>${dd}<span class="lab">vs median</span></td><td>${dp}</td><td>${mktBk30 != null ? `${mktBk30} / 30<span class="lab">${mktOcc30}% mkt occ</span>` : '—'}</td></tr>`;
+    })();
     const line = (r) => {
       if (r.kind === 'me') return `<tr class="me"><td><div class="nm"><span>${esc(r.name)}<small class="specs">3BR · 3BA · sleeps 8 · A-Frame</small></span>${spark(r.spark, 'Breckhaus next 60 nights')}</div></td><td>${esc(r.area)}</td><td>${money(r.weekend)}<span class="lab">${esc(r.weekend_label)}${r.weekend_booked ? ' · booked' : ''}</span></td><td>${money(r.avg30)}</td><td>${money(r.avg60)}</td><td>${chg(r)}</td><td>—</td><td>—</td><td>${r.booked30} / 30<span class="lab">${Math.round(100 * r.booked30 / 30)}% occ</span></td></tr>`;
       if (r.kind === 'placeholder') return `<tr class="ph"><td>${esc(r.name)}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
       const nm = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.name)}</a>` : esc(r.name);
       const specs = `${r.beds || 3}BR · ${r.baths || 3}BA · sleeps ${r.sleeps || 8}`;
       const dd = r.diff == null ? '—' : `<span class="${r.diff >= 0 ? 'g' : 'r'}">${sgn(r.diff)}$${Math.abs(Math.round(r.diff))}</span>`, dp = r.diff_pct == null ? '—' : `<span class="${r.diff_pct >= 0 ? 'g' : 'r'}">${sgn(r.diff_pct)}${Math.abs(Math.round(r.diff_pct))}%</span>`;
-      const wkCell = r.pending ? '<span class="lab">Apify queued</span>' : `${money(r.weekend)}${r.weekend_booked && r.weekend_as_of ? `<span class="lab">booked · last ${esc(md(r.weekend_as_of))}</span>` : ''}`;
+      const wkCell = r.pending ? `<span class="lab">${apifyRan ? 'Booked on dates checked' : 'Pending first pull'}</span>` : `${money(r.weekend)}${r.weekend_booked && r.weekend_as_of ? `<span class="lab">booked · last ${esc(md(r.weekend_as_of))}</span>` : ''}`;
       const sparkLabel = r.spark_kind === 'booked30' ? `${r.name} 30d booked trend` : r.spark_kind === 'weekend' ? `${r.name} weekend rate` : `${r.name} 30d avg`;
       return `<tr><td><div class="nm"><span>${nm}<small class="specs">${esc(specs)}</small></span>${spark(r.spark, sparkLabel)}</div></td><td>${esc(r.area || '—')}</td><td>${wkCell}</td><td>${money(r.avg30)}${r.stale ? `<span class="lab">as of ${esc(md(r.as_of))}</span>` : ''}</td><td>${money(r.avg60)}</td><td>${chg(r)}</td><td>${dd}${r.diff_as_of ? `<span class="lab">last ${esc(md(r.diff_as_of))}</span>` : ''}</td><td>${dp}</td><td>${r.booked30 == null ? '—' : `${r.booked30} / 30<span class="lab">${r.occ30_pct ?? Math.round(100 * r.booked30 / 30)}% occ</span>`}</td></tr>`;
     };
@@ -276,7 +298,7 @@ const P = {
     const exclNote = excl.length ? ` Apples-to-apples filter excluded: ${excl.map((x) => `${x.name} (townhouse)`).join(', ')}.` : '';
     return `<section id="market"><h2>Market comparison · ${rows.length - 1} Apples-to-Apples Comps ${L('REAL')}</h2>
       <div class="card"><div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property (3BR A-Frame / Cabin / Chalet)</th><th>Area</th><th>This weekend</th><th>30-day avg</th><th>60-day avg</th><th>7d change</th><th>$ diff vs Breckhaus</th><th>% diff</th><th>Booked next 30</th></tr></thead>
-      <tbody>${rows.map(line).join('')}</tbody></table></div>
+      <tbody>${rows.length ? line(rows[0]) + refRowHtml + rows.slice(1).map(line).join('') : ''}</tbody></table></div>
       <div class="note">Detached Breckenridge / Blue River 3BR A-frames, cabins, and chalets sleeping 8–10 (no condos or townhomes).${esc(exclNote)} When a comp is already booked this weekend (${me && me.weekend_label ? esc(me.weekend_label) : 'Fri–Sat'}), “This weekend” and “$ / % diff” show its last observed weekend rate with date, and “7d change” shows booking pace. Live Apify pulls update nightly rates automatically.</div>
       ${rp ? `<div class="sumline"><b>Market (${esc(mkt3)} ${L('SNAPSHOT')} ${esc(md(B.sources.revenue_pulse.as_of))}):</b> 3BR ADR ${usd(rp.adr.mkt3)}, occ ${rp.occ.mkt3}%, booked 60d ${rp.booked60.mkt}% · 4BR ADR ${usd(rp.adr.mkt4)}, occ ${rp.occ.mkt4}% · Breckhaus ADR ${usd(rp.adr.me)}, occ ${rp.occ.me}%, booked 60d ${rp.booked60.me}%. <b>Sauna:</b> ${esc(rp.sauna)} core comps have one${(B.tenant.amenities || []).includes('sauna') ? ', you do' : ''}.</div>` : ''}</div>
       ${plFeedCard()}</section>`;

@@ -732,7 +732,63 @@ export async function fetchColoradoTraffic(cotripKey) {
   };
 }
 
-// Keyless Demand Proxies: Wikimedia Breckenridge Ski Resort pageviews + CDOT Eisenhower Tunnel monthly counts.
+// Live Ski-Demand Leading Indicators: USDA NRCS SNOTEL Hoosier Pass (531:CO:SNTL, 11,400ft) + OnTheSnow Breckenridge lifts/runs/base.
+export async function fetchSkiConditions(today) {
+  const t = Math.floor(Date.parse(today + 'T00:00:00Z') / 86400000);
+  const begin = new Date((t - 7) * 86400000).toISOString().slice(0, 10);
+  const snotelUrl = `https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1/data?stationTriplets=531:CO:SNTL&elements=SNWD,WTEQ&duration=DAILY&beginDate=${begin}&endDate=${today}&centralTendencyType=MEDIAN`;
+  const otsUrl = 'https://www.onthesnow.com/colorado/breckenridge/skireport';
+
+  const [snRes, otsRes] = await Promise.allSettled([
+    getJSON(snotelUrl, {}, 9000),
+    getText(otsUrl, { 'user-agent': 'Mozilla/5.0 (compatible; BreckhausDash/1.0)' }, 9000),
+  ]);
+
+  let snotel = null;
+  if (snRes.status === 'fulfilled' && Array.isArray(snRes.value) && snRes.value[0]?.data) {
+    const els = {};
+    for (const d of snRes.value[0].data) {
+      const code = d.stationElement?.elementCode;
+      const vals = (d.values || []).filter((v) => v && v.value != null);
+      if (code && vals.length) els[code] = vals[vals.length - 1];
+    }
+    const swe = els.WTEQ?.value ?? null;
+    const med = els.WTEQ?.median ?? null;
+    snotel = {
+      station: 'Hoosier Pass SNOTEL (11,400ft)',
+      date: els.SNWD?.date || els.WTEQ?.date || today,
+      snow_depth_in: els.SNWD?.value != null ? Math.round(els.SNWD.value) : null,
+      swe_in: swe != null ? Math.round(swe * 10) / 10 : null,
+      swe_median_in: med != null ? Math.round(med * 10) / 10 : null,
+      pct_normal: swe != null && med > 0 ? Math.round(100 * swe / med) : null,
+    };
+  }
+
+  let resort = null;
+  if (otsRes.status === 'fulfilled' && typeof otsRes.value === 'string') {
+    const html = otsRes.value.replace(/\\"/g, '"');
+    const lm = html.match(/"lifts":\{"open":(\d+),"total":(\d+)/);
+    const rm = html.match(/"runs":\{"open":(\d+),"openPercent":(\d+),"total":(\d+)/);
+    const sm = html.match(/"snow":\{"base":([0-9.]+|null),"middle":([0-9.]+|null),"summit":([0-9.]+|null),"last24":([0-9.]+|null),"last48":([0-9.]+|null),"last72":([0-9.]+|null)/);
+    const cmToIn = (s) => (s && s !== 'null' && Number.isFinite(Number(s)) ? Math.round(Number(s) / 2.54) : null);
+    if (lm || rm || sm) {
+      resort = {
+        lifts_open: lm ? Number(lm[1]) : null,
+        lifts_total: lm ? Number(lm[2]) : null,
+        lifts_pct: lm && Number(lm[2]) > 0 ? Math.round(100 * Number(lm[1]) / Number(lm[2])) : null,
+        runs_open: rm ? Number(rm[1]) : null,
+        runs_total: rm ? Number(rm[3]) : null,
+        runs_pct: rm ? Number(rm[2]) : null,
+        base_in: sm ? cmToIn(sm[1]) : null,
+        snow24_in: sm ? cmToIn(sm[4]) : null,
+        snow72_in: sm ? cmToIn(sm[6]) : null,
+      };
+    }
+  }
+  return (snotel || resort) ? { as_of: new Date().toISOString(), snotel, resort } : null;
+}
+
+// Keyless Demand Proxies: Wikimedia Breckenridge Ski Resort pageviews + CDOT Eisenhower Tunnel monthly counts + Ski Conditions.
 export async function fetchDemandPublic(today) {
   const endMs = Date.parse(today + 'T00:00:00Z') - 864e5;
   const startMs = endMs - 30 * 864e5;
@@ -740,9 +796,10 @@ export async function fetchDemandPublic(today) {
   const wikiUrl = `https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/Breckenridge_Ski_Resort/daily/${fmt(startMs)}/${fmt(endMs)}`;
   const ejmtUrl = 'https://www.codot.gov/travel/ejmt/trafficcounts';
 
-  const [wRes, eRes] = await Promise.allSettled([
+  const [wRes, eRes, skiRes] = await Promise.allSettled([
     getJSON(wikiUrl, {}, 10000),
     getText(ejmtUrl, {}, 12000),
+    fetchSkiConditions(today),
   ]);
 
   let wiki = null;
@@ -807,7 +864,8 @@ export async function fetchDemandPublic(today) {
     };
   }
 
-  return { as_of: new Date().toISOString(), wiki, tunnel };
+  const ski = skiRes.status === 'fulfilled' ? skiRes.value : null;
+  return { as_of: new Date().toISOString(), wiki, tunnel, ski };
 }
 
 async function shortHash(s) {

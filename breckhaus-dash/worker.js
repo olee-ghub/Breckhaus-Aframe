@@ -344,12 +344,26 @@ async function bundle(env, s, ctx, url) {
           trends,
           wiki: demandPublic ? demandPublic.wiki : null,
           tunnel: demandPublic ? demandPublic.tunnel : null,
+          ski: demandPublic ? demandPublic.ski : null,
         },
         market_table: C.marketTable({ today, prices: T.prices, pricesAsOf: T.pricesAsOf, oldPrices: T.oldPrices, oldAsOf: T.oldAsOf, idx: T.idx, comps: T.comps, snaps: T.compSnaps }),
         excluded_comps: T.excludedComps || [],
         market_percentiles: C.marketPercentiles(T.plFeed, T.plFeedNights),
         channels: C.channelMix(T.idx, today), gaps: C.openGaps(T.prices, today),
+        revops: {
+          pickup: C.pickupVelocity(T.reservations, today),
+          wknd_mid: C.weekendMidweekSplit(T.reservations, T.idx, T.prices, today, T.tenant.listing_start),
+          gap_risk: C.gapRevenueAtRisk(T.prices, today),
+          events: C.peakEventScorecard(T.idx, T.prices, T.plFeedNights, today),
+          fees: { cleaning: 450, host_only: true, tax_pct: 12.275, comp_est_cleaning: 375, comp_est_guest_fee_pct: 14.2 },
+        },
+        business: {
+          net_revpar: C.netRevparAndFees(T.reservations, T.idx, today, T.tenant.listing_start),
+          cancels: C.cancellationStats(T.reservations, T.idx, today),
+          conversion: null,
+        },
       };
+      out.business.conversion = C.conversionHealth(pl, out.rp, out.market_table);
       const mp = flags.find((f) => /^minprice/.test(f.id)), mm = mp && /(\d+)% of the next (\d+) nights/.exec(mp.title || '');
       out.strategy = C.strategy({ pace: ds && !ds.stale ? ds.pace : null, floorShare: mm ? Number(mm[1]) : null, gaps: out.gaps, channels: out.channels, rp: out.rp, today });
       cache.set(key, out, 60e3); return out;

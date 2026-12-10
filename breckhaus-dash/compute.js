@@ -644,3 +644,315 @@ export function bookingPace3Yr(reservations, idx, today, listingStart) {
 
   return { years, as_of_doy: doy, windows, months, lead_buckets: buckets.map((b) => b.key), leads: leadStats };
 }
+
+// ====================== Revenue Manager Tactical + Business Health Suite ======================
+
+// 1. 7d / 14d / 30d Booking Pickup Velocity (vs same booking window in prior 2 years)
+export function pickupVelocity(reservations, today) {
+  const t = toDay(today);
+  const curYr = Number(today.slice(0, 4));
+  const years = [curYr - 2, curYr - 1, curYr];
+  const doy = t - toDay(`${curYr}-01-01`);
+  const refDay = (yr) => toDay(`${yr}-01-01`) + doy;
+  const paid = (reservations || []).filter((r) => r.status === 'accepted' && !r.owner_stay && r.revenue_cents > 0 && r.booked);
+  const windows = [7, 14, 30].map((w) => {
+    const byYear = {};
+    for (const yr of years) {
+      const hi = refDay(yr), lo = hi - (w - 1);
+      let stays = 0, nights = 0, rev = 0;
+      for (const r of paid) {
+        const bk = toDay(r.booked);
+        if (bk >= lo && bk <= hi) {
+          stays++;
+          nights += Number(r.nights) || Math.max(1, toDay(r.depart) - toDay(r.arrive));
+          rev += r.revenue_cents / 100;
+        }
+      }
+      byYear[yr] = { stays, nights, rev: Math.round(rev) };
+    }
+    const cur = byYear[curYr], ly = byYear[curYr - 1];
+    return { window: w, by_year: byYear, nights_delta: cur.nights - ly.nights, rev_delta: cur.rev - ly.rev };
+  });
+  const recent = paid
+    .filter((r) => toDay(r.booked) <= t)
+    .sort((a, b) => (a.booked < b.booked ? 1 : -1))
+    .slice(0, 4)
+    .map((r) => ({ booked: r.booked, arrive: r.arrive, nights: r.nights || Math.max(1, toDay(r.depart) - toDay(r.arrive)), rev: Math.round(r.revenue_cents / 100), platform: r.platform || 'airbnb' }));
+  return { years, windows, recent };
+}
+
+// 2. Weekend (Fri-Sat) vs Midweek (Sun-Thu) Split + ALOS
+export function weekendMidweekSplit(reservations, idx, prices, today, listingStart) {
+  const t = toDay(today), y = Number(today.slice(0, 4));
+  const startDay = listingStart ? toDay(listingStart) : -Infinity;
+  const isWknd = (d) => { const dow = (d + 4) % 7; return dow === 5 || dow === 6; }; // Fri or Sat night
+
+  const calcRange = (lo, hi) => {
+    const o = { wknd: { avail: 0, booked: 0, rev: 0 }, mid: { avail: 0, booked: 0, rev: 0 } };
+    for (let d = lo; d <= hi; d++) {
+      if (d < startDay) continue;
+      const g = isWknd(d) ? o.wknd : o.mid;
+      g.avail++;
+      const x = idx.nights.get(d);
+      if (x) { g.booked++; g.rev += x.rev; }
+    }
+    for (const g of [o.wknd, o.mid]) {
+      g.occ = g.avail ? Math.round(100 * g.booked / g.avail) : 0;
+      g.adr = g.booked ? Math.round(g.rev / g.booked) : null;
+      g.rev = Math.round(g.rev);
+      g.open = g.avail - g.booked;
+    }
+    return o;
+  };
+  const ytd = calcRange(toDay(`${y}-01-01`), t - 1);
+  const next60 = calcRange(t, t + 59);
+
+  // Avg list price on open Fri-Sat vs Sun-Thu nights in next 60d
+  const openList = { wknd: [], mid: [] };
+  for (const p of prices || []) {
+    const d = toDay(p.stay_date);
+    if (d >= t && d < t + 60 && !p.booked && p.price > 0) (isWknd(d) ? openList.wknd : openList.mid).push(p.price);
+  }
+  const mean = (arr) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null);
+  next60.wknd.list_avg = mean(openList.wknd);
+  next60.mid.list_avg = mean(openList.mid);
+
+  // ALOS (YTD vs LY, and weekend-touching stays vs midweek-only stays)
+  const alosFor = (yr) => {
+    const paid = (reservations || []).filter((r) => r.status === 'accepted' && !r.owner_stay && r.revenue_cents > 0 && Number(String(r.arrive).slice(0, 4)) === yr);
+    const nts = paid.map((r) => Number(r.nights) || Math.max(1, toDay(r.depart) - toDay(r.arrive)));
+    return nts.length ? Math.round(10 * nts.reduce((a, b) => a + b, 0) / nts.length) / 10 : null;
+  };
+  return { ytd, next60, alos: { ytd: alosFor(y), ly: alosFor(y - 1), y2: alosFor(y - 2) } };
+}
+
+// 3. Unbookable Gap & Minimum-Stay Revenue at Risk + Floor-Pinned Nights
+export function gapRevenueAtRisk(prices, today) {
+  const t = toDay(today);
+  const rows = (prices || [])
+    .map((p) => ({ ...p, day: toDay(p.stay_date) }))
+    .filter((p) => Number.isFinite(p.day) && p.day >= t && p.day < t + 90)
+    .sort((a, b) => a.day - b.day);
+  const gaps = [];
+  let unbookableNights = 0, unbookableRev = 0, tightNights = 0, tightRev = 0;
+  let i = 0;
+  while (i < rows.length) {
+    if (rows[i].booked) { i++; continue; }
+    let j = i;
+    while (j < rows.length && !rows[j].booked && (j === i || rows[j].day === rows[j - 1].day + 1)) j++;
+    const len = j - i;
+    const boundedLeft = i > 0 && rows[i - 1].booked;
+    const boundedRight = j < rows.length && rows[j].booked;
+    const minStay = Math.max(...rows.slice(i, j).map((x) => Number(x.min_stay) || 2));
+    const rev = Math.round(rows.slice(i, j).reduce((s, x) => s + (Number(x.price) || 0), 0));
+    if (boundedLeft && boundedRight && len < minStay) {
+      unbookableNights += len; unbookableRev += rev;
+      gaps.push({ kind: 'unbookable', from: dlabel(rows[i].day), to: dlabel(rows[j - 1].day), nights: len, min_stay: minStay, rev });
+    } else if (boundedLeft && boundedRight && len <= 3) {
+      tightNights += len; tightRev += rev;
+      gaps.push({ kind: 'tight', from: dlabel(rows[i].day), to: dlabel(rows[j - 1].day), nights: len, min_stay: minStay, rev });
+    }
+    i = j;
+  }
+  const open60 = rows.filter((r) => r.day < t + 60 && !r.booked && r.price > 0);
+  const allP = rows.filter((r) => r.price > 0).map((r) => r.price);
+  const floorPrice = allP.length ? Math.round(Math.min(...allP)) : null;
+  const floorNights60 = floorPrice != null ? open60.filter((r) => r.price <= floorPrice + 5).length : 0;
+  return {
+    unbookable_nights: unbookableNights,
+    unbookable_rev: unbookableRev,
+    tight_nights: tightNights,
+    tight_rev: tightRev,
+    floor_price: floorPrice,
+    floor_nights_60: floorNights60,
+    open_60: open60.length,
+    gaps: gaps.slice(0, 6),
+  };
+}
+
+// 4. Peak-Event Scorecard (Next 12 Months)
+export function peakEventScorecard(idx, prices, plFeedNights, today) {
+  const t = toDay(today);
+  const yr = Number(today.slice(0, 4));
+  const specs = [
+    { name: 'Christmas', sm: 12, sd: 23, len: 4 },
+    { name: "New Year's", sm: 12, sd: 29, len: 4 },
+    { name: 'MLK Weekend', sm: 1, sd: 15, len: 3 },
+    { name: 'Snow Sculpture', sm: 1, sd: 22, len: 5 },
+    { name: "Presidents' Day", sm: 2, sd: 12, len: 3 },
+    { name: 'Spring Break', sm: 3, sd: 12, len: 7 },
+    { name: 'Memorial Day', sm: 5, sd: 28, len: 3 },
+    { name: 'July 4th', sm: 7, sd: 2, len: 4 },
+    { name: 'Fall Colors', sm: 9, sd: 24, len: 3 },
+    { name: 'Thanksgiving', sm: 11, sd: 24, len: 4 },
+  ];
+  const priceByDay = new Map((prices || []).map((p) => [toDay(p.stay_date), p]));
+  const plByDay = new Map();
+  for (const r of plFeedNights || []) {
+    if (r.bedroom_set === '3BR') plByDay.set(toDay(r.stay_date), r);
+  }
+  const events = specs.map((sp) => {
+    let start = toDay(`${yr}-${String(sp.sm).padStart(2, '0')}-${String(sp.sd).padStart(2, '0')}`);
+    if (start + sp.len - 1 < t) start = toDay(`${yr + 1}-${String(sp.sm).padStart(2, '0')}-${String(sp.sd).padStart(2, '0')}`);
+    const end = start + sp.len - 1;
+    let booked = 0, bkRev = 0;
+    const openPrices = [], p90s = [], meds = [];
+    for (let d = start; d <= end; d++) {
+      const x = idx.nights.get(d);
+      const pr = priceByDay.get(d);
+      const pl = plByDay.get(d);
+      if (x) { booked++; bkRev += x.rev; }
+      else if (pr && pr.price > 0) openPrices.push(pr.price);
+      if (pl && pl.p90) p90s.push(pl.p90);
+      if (pl && pl.median) meds.push(pl.median);
+    }
+    const mean = (arr) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null);
+    const status = booked >= sp.len ? 'LOCKED' : booked > 0 ? 'PARTIAL' : 'OPEN';
+    return {
+      name: sp.name,
+      dates: `${dlabel(start)}–${fromDay(end).slice(8)}`,
+      year: Number(fromDay(start).slice(0, 4)),
+      days_out: Math.max(0, start - t),
+      nights: sp.len,
+      booked,
+      open: sp.len - booked,
+      status,
+      booked_adr: booked ? Math.round(bkRev / booked) : null,
+      open_list: mean(openPrices),
+      mkt_3br_p90: mean(p90s),
+      mkt_3br_med: mean(meds),
+    };
+  });
+  return events.sort((a, b) => a.days_out - b.days_out);
+}
+
+// 5. Net RevPAR, Channel Fee Drag & Direct-Booking Savings (Airbnb 15.5% host-only, VRBO 8%, Direct 2.9%)
+export function netRevparAndFees(reservations, idx, today, listingStart) {
+  const t = toDay(today), y = Number(today.slice(0, 4));
+  const startDay = listingStart ? toDay(listingStart) : -Infinity;
+  const FEE_RATES = { airbnb: 0.155, homeaway: 0.08, vrbo: 0.08, booking: 0.15, direct: 0.029, manual: 0.0 };
+  const feeFor = (p) => FEE_RATES[String(p || 'airbnb').toLowerCase()] ?? 0.155;
+
+  const calc = (lo, hi) => {
+    let avail = 0, gross = 0, fees = 0, directGross = 0, directNights = 0, airbnbGross = 0, airbnbNights = 0, otaOtherGross = 0, otaOtherNights = 0;
+    for (let d = lo; d <= hi; d++) {
+      if (d < startDay) continue;
+      avail++;
+      const x = idx.nights.get(d);
+      if (!x) continue;
+      const p = String(x.p || 'airbnb').toLowerCase();
+      gross += x.rev;
+      fees += x.rev * feeFor(p);
+      if (p === 'direct' || p === 'manual') { directGross += x.rev; directNights++; }
+      else if (p === 'airbnb') { airbnbGross += x.rev; airbnbNights++; }
+      else { otaOtherGross += x.rev; otaOtherNights++; }
+    }
+    const net = gross - fees;
+    const directSaved = Math.round(directGross * (0.155 - 0.029));
+    return {
+      avail,
+      gross: Math.round(gross),
+      fees: Math.round(fees),
+      net: Math.round(net),
+      fee_pct: gross ? Math.round(1000 * fees / gross) / 10 : 0,
+      gross_revpar: avail ? Math.round(gross / avail) : 0,
+      net_revpar: avail ? Math.round(net / avail) : 0,
+      direct_saved: directSaved,
+      direct_share_pct: gross ? Math.round(1000 * directGross / gross) / 10 : 0,
+      direct_adr: directNights ? Math.round(directGross / directNights) : null,
+      airbnb_adr: airbnbNights ? Math.round(airbnbGross / airbnbNights) : null,
+      ota_other_gross: Math.round(otaOtherGross),
+    };
+  };
+  const a = toDay(`${y}-01-01`), la = toDay(`${y - 1}-01-01`), lb = t - (a - la);
+  const ytd = calc(a, t - 1);
+  const ly = calc(la, lb - 1);
+  const all = calc(Number.isFinite(startDay) ? startDay : toDay('2024-01-01'), t - 1);
+
+  // Direct share trajectory by year (2024 -> 2026)
+  const directByYear = [y - 2, y - 1, y].map((yr) => {
+    const rows = (reservations || []).filter((r) => r.status === 'accepted' && !r.owner_stay && r.revenue_cents > 0 && Number(String(r.arrive).slice(0, 4)) === yr);
+    const tot = rows.reduce((s, r) => s + r.revenue_cents, 0);
+    const dir = rows.filter((r) => r.platform === 'direct' || r.platform === 'manual');
+    const dirRev = dir.reduce((s, r) => s + r.revenue_cents, 0);
+    return { year: yr, stays: dir.length, total_stays: rows.length, rev: Math.round(dirRev / 100), share_pct: tot ? Math.round(1000 * dirRev / tot) / 10 : 0 };
+  });
+  return { ytd, ly, all, direct_by_year: directByYear };
+}
+
+// 6. Cancellation Rate & Rebook Recovery by Channel & Lead Window
+export function cancellationStats(reservations, idx, today) {
+  const rows = (reservations || []).filter((r) => !r.owner_stay);
+  const accepted = rows.filter((r) => r.status === 'accepted' && r.revenue_cents > 0);
+  const cancelled = rows.filter((r) => r.status === 'cancelled');
+  const denied = rows.filter((r) => r.status === 'denied').length;
+  const expired = rows.filter((r) => r.status === 'expired').length;
+  const totalBookable = accepted.length + cancelled.length;
+  const cancelRate = totalBookable ? Math.round(1000 * cancelled.length / totalBookable) / 10 : 0;
+
+  // How many cancelled stay-nights were subsequently rebooked by another accepted stay?
+  let cancelledNights = 0, rebookedNights = 0;
+  const byPlatform = {};
+  const byLead = { '0-14d': 0, '15-30d': 0, '31-60d': 0, '60+d': 0 };
+  for (const r of cancelled) {
+    const p = r.platform || 'airbnb';
+    byPlatform[p] = (byPlatform[p] || 0) + 1;
+    const a = toDay(r.arrive), b = toDay(r.depart), bk = toDay(r.booked);
+    if (Number.isFinite(a) && Number.isFinite(bk)) {
+      const lead = Math.max(0, a - bk);
+      if (lead <= 14) byLead['0-14d']++;
+      else if (lead <= 30) byLead['15-30d']++;
+      else if (lead <= 60) byLead['31-60d']++;
+      else byLead['60+d']++;
+    }
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+      for (let d = a; d < b; d++) {
+        cancelledNights++;
+        if (idx.nights.has(d)) rebookedNights++;
+      }
+    }
+  }
+  const rebookPct = cancelledNights ? Math.round(100 * rebookedNights / cancelledNights) : null;
+  return {
+    accepted: accepted.length,
+    cancelled: cancelled.length,
+    denied,
+    expired,
+    cancel_rate_pct: cancelRate,
+    cancelled_nights: cancelledNights,
+    rebooked_nights: rebookedNights,
+    rebook_recovery_pct: rebookPct,
+    by_platform: byPlatform,
+    by_lead: byLead,
+  };
+}
+
+// 7. Conversion & Positioning Matrix (MPI x ADR Index = RevPAR Index + 10-Comp Occupancy Rank)
+export function conversionHealth(pl, rp, marketRows) {
+  const mpi30 = pl && pl.listing && pl.listing.mpi ? pl.listing.mpi['30'] : null;
+  const mpi60 = pl && pl.listing && pl.listing.mpi ? pl.listing.mpi['60'] : null;
+  const meOcc30 = pl && pl.listing && pl.listing.occupancy ? pl.listing.occupancy['30'] : null;
+  const mktOcc30 = pl && pl.market && pl.market.occupancy ? pl.market.occupancy['30'] : null;
+  const mpiCalc = mpi30 != null ? Math.round(mpi30 * 100) / 100 : (meOcc30 != null && mktOcc30 > 0 ? Math.round(100 * meOcc30 / mktOcc30) / 100 : null);
+  const adrIndex = rp && rp.adr && rp.adr.mkt3 > 0 ? Math.round(100 * rp.adr.me / rp.adr.mkt3) / 100 : null;
+  const rgi = mpiCalc != null && adrIndex != null ? Math.round(100 * mpiCalc * adrIndex) / 100 : null;
+
+  // Occupancy rank among Breckhaus + active comps with booked30
+  const ranked = (marketRows || []).filter((r) => r.booked30 != null).sort((a, b) => b.booked30 - a.booked30);
+  const meIdx = ranked.findIndex((r) => r.kind === 'me');
+  const compRank = meIdx >= 0 ? { rank: meIdx + 1, total: ranked.length } : null;
+
+  let diagnosis = 'Balanced positioning';
+  let sev = 'ok';
+  if (mpiCalc != null && mpiCalc < 0.7 && adrIndex != null && adrIndex >= 1.5) {
+    diagnosis = 'Price / fee resistance: high ADR premium with low 30d occupancy vs comps — test rate or min-stay relief on open nights.';
+    sev = 'high';
+  } else if (mpiCalc != null && mpiCalc < 0.7) {
+    diagnosis = 'Visibility / conversion check: trailing market occupancy without an extreme price premium — audit Airbnb rank, lead photo, and title.';
+    sev = 'med';
+  } else if (rgi != null && rgi >= 1.1) {
+    diagnosis = 'Outperforming market RevPAR — hold rates and defend peak dates.';
+    sev = 'ok';
+  }
+  return { mpi30: mpiCalc, mpi60: mpi60 != null ? Math.round(mpi60 * 100) / 100 : null, adr_index: adrIndex, rgi, comp_rank: compRank, diagnosis, sev };
+}

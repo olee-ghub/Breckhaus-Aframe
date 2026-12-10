@@ -193,7 +193,8 @@ table.mini{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:8p
 .mini tbody tr:last-child td{border-bottom:0}
 .alosbar{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
 .evgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:7px}
-@media (min-width:760px){.evgrid{grid-template-columns:repeat(5,1fr)}}
+@media (min-width:760px){.evgrid{grid-template-columns:repeat(4,1fr)}}
+@media (min-width:1280px){.evgrid{grid-template-columns:repeat(6,1fr)}}
 .evcard{background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:8px 10px;display:flex;flex-direction:column;gap:3px}
 .evcard.locked{border-color:rgba(74,222,128,.35)}
 .evcard.partial{border-color:rgba(251,191,36,.35)}

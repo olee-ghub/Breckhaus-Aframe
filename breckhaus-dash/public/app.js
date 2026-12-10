@@ -296,7 +296,7 @@ const P = {
         const rateTxt = e.booked_adr ? `Booked ${usd(e.booked_adr)}` : (e.open_list ? `List ${usd(e.open_list)}` : '—');
         const mktTxt = e.mkt_3br_p90 ? `Top 10%: ${usd(e.mkt_3br_p90)}` : (e.mkt_3br_med ? `Med: ${usd(e.mkt_3br_med)}` : `in ${e.days_out}d`);
         return `<div class="evcard ${cls}"><div class="evtop"><b>${esc(e.name)}</b><span class="evst ${cls}">${e.status}</span></div>
-          <div class="evdt">${esc(e.dates)} · ${e.booked}/${e.nights}n</div>
+          <div class="evdt">${esc(e.dates)} · ${e.booked}/${e.nights}n${e.sub ? ` · ${esc(e.sub)}` : ''}</div>
           <div class="evrt"><b>${rateTxt}</b><span class="lab">${mktTxt}</span></div></div>`;
       }).join('')}</div>
       <div class="note">Key Breckenridge demand windows over the next 12 months. Locked = 100% booked; Open = 0 booked (compare list vs 3BR Top 10% where PriceLabs feed covers dates).</div></div>` : '';
@@ -347,33 +347,39 @@ const P = {
     const convCard = cv ? (() => {
       const badge = (v) => (v == null ? '—' : `<b class="${v >= 1.0 ? 'g' : v >= 0.8 ? 'a' : 'r'}">${v.toFixed(2)}×</b>`);
       const diagCls = cv.sev === 'ok' ? 'g' : cv.sev === 'med' ? 'a' : 'r';
-      return `<div class="card"><h3>Positioning Matrix (MPI × ADR = RGI) ${L('REAL')}</h3>
+      const occ30Sub = cv.me_occ30 != null && cv.mkt_occ30 != null ? `${cv.me_occ30}% vs ${cv.mkt_occ30}% mkt (MPI)` : '1.00× = market avg';
+      const adrSub = cv.me_adr != null && cv.mkt_adr != null ? `${usd(cv.me_adr)} vs ${usd(cv.mkt_adr)} 3BR mkt` : 'vs Breck 3BR mkt';
+      const occ60Txt = cv.me_occ60 != null && cv.mkt_occ60 != null ? ` (${cv.me_occ60}% vs ${cv.mkt_occ60}%)` : '';
+      const rankTxt = cv.comp_rank ? `#${cv.comp_rank.rank} of ${cv.comp_rank.total}${cv.comp_rank.me_booked30 != null ? ` (${cv.comp_rank.me_booked30}/30n)` : ''}` : '—';
+      return `<div class="card"><h3>Price vs. Occupancy Position ${L('REAL')}</h3>
         <div class="mgrid3">
-          <div class="mcell"><span>MPI (30d Occ)</span>${badge(cv.mpi30)}<em>1.00× = market avg</em></div>
-          <div class="mcell"><span>ADR Index</span>${badge(cv.adr_index)}<em>vs Breck 3BR mkt</em></div>
-          <div class="mcell"><span>RGI (RevPAR)</span>${badge(cv.rgi)}<em>MPI × ADR Index</em></div>
+          <div class="mcell"><span>30d Occupancy</span>${badge(cv.mpi30)}<em>${occ30Sub}</em></div>
+          <div class="mcell"><span>Nightly Price</span>${badge(cv.adr_index)}<em>${adrSub}</em></div>
+          <div class="mcell"><span>Revenue Score</span>${badge(cv.rgi)}<em>Occ × Price (RGI)</em></div>
         </div>
         <div class="rlist">
-          <div class="rrow"><span>60-Day Occ Index (MPI)</span>${badge(cv.mpi60)}</div>
-          <div class="rrow"><span>10-Comp Occupancy Rank (Next 30d)</span><b>${cv.comp_rank ? `#${cv.comp_rank.rank} of ${cv.comp_rank.total}` : '—'}</b></div>
+          <div class="rrow"><span>Next 60-Day Occupancy vs. Market${occ60Txt}</span>${badge(cv.mpi60)}</div>
+          <div class="rrow"><span>Booked Nights Rank vs. Your 10 Comps (30d)</span><b>${rankTxt}</b></div>
           <div class="rrow"><span class="${diagCls}"><b>${esc(cv.diagnosis)}</b></span></div>
         </div>
-        <div class="note">Above 1.00× = outperforming Breckenridge 3BR market; below 1.00× = trailing market pace.</div></div>`;
+        <div class="note">1.00× = Breckenridge 3BR market average. Comp calendars include owner blocks as unavailable nights.</div></div>`;
     })() : '';
 
     const cancelCard = cn ? (() => {
+      const platName = (k) => (k === 'airbnb' ? 'Airbnb' : k === 'manual' || k === 'direct' ? 'Direct / manual' : k === 'vrbo' || k === 'homeaway' ? 'Vrbo' : k);
       const platEntries = Object.entries(cn.by_platform || {}).sort((a, b) => b[1] - a[1]);
-      const plat = platEntries.map(([k, v]) => `<div class="rrow"><span><b>${esc(k)}</b> cancellations</span><b>${v} stays</b></div>`).join('');
-      const leads = Object.entries(cn.by_lead || {}).filter(([, v]) => v > 0).map(([k, v]) => `${k}: ${v}`).join(' · ');
-      return `<div class="card"><h3>Cancellations &amp; Rebook Recovery ${L('REAL')}</h3>
+      const plat = platEntries.map(([k, v]) => `<div class="rrow"><span>Cancelled on <b>${esc(platName(k))}</b></span><b>${v} ${v === 1 ? 'stay' : 'stays'}</b></div>`).join('');
+      const leads = Object.entries(cn.by_lead || {}).filter(([, v]) => v > 0).map(([k, v]) => `${k} before: ${v}`).join(' · ');
+      const unsold = Math.max(0, (cn.cancelled_nights || 0) - (cn.rebooked_nights || 0));
+      return `<div class="card"><h3>Cancellations &amp; Re-Sold Nights ${L('REAL')}</h3>
         <div class="mgrid3">
-          <div class="mcell"><span>Cancel Rate</span><b class="${cn.cancel_rate_pct >= 20 ? 'a' : ''}">${cn.cancel_rate_pct ?? '—'}%</b><em>${cn.cancelled} of ${cn.accepted + cn.cancelled} stays</em></div>
-          <div class="mcell"><span>Cancelled Nights</span><b>${cn.cancelled_nights}n</b><em>${cn.denied} denied · ${cn.expired} exp</em></div>
-          <div class="mcell"><span>Rebook Recovery</span><b class="${cn.rebook_recovery_pct != null && cn.rebook_recovery_pct >= 65 ? 'g' : 'a'}">${cn.rebook_recovery_pct != null ? `${cn.rebook_recovery_pct}%` : '—'}</b><em>${cn.rebooked_nights}/${cn.cancelled_nights} resold</em></div>
+          <div class="mcell"><span>Cancelled Stays</span><b class="${cn.cancel_rate_pct >= 20 ? 'a' : ''}">${cn.cancel_rate_pct ?? '—'}%</b><em>${cn.cancelled} of ${cn.accepted + cn.cancelled} bookings</em></div>
+          <div class="mcell"><span>Nights Cancelled</span><b>${cn.cancelled_nights}n</b><em>Also: ${cn.denied} declined · ${cn.expired} expired</em></div>
+          <div class="mcell"><span>Re-Sold to Others</span><b class="${cn.rebook_recovery_pct != null && cn.rebook_recovery_pct >= 65 ? 'g' : 'a'}">${cn.rebook_recovery_pct != null ? `${cn.rebook_recovery_pct}%` : '—'}</b><em>${cn.rebooked_nights} rebooked · ${unsold} unsold</em></div>
         </div>
         ${plat ? `<div class="rlist">${plat}</div>` : ''}
-        ${leads ? `<div class="rlist sub"><div class="rrow"><span class="lab">Lead window</span><span>${esc(leads)}</span></div></div>` : ''}
-        <div class="note">Share of cancelled stay nights later re-sold to another paid guest across full Hospitable history.</div></div>`;
+        ${leads ? `<div class="rlist sub"><div class="rrow"><span class="lab">Notice given</span><span>${esc(leads)}</span></div></div>` : ''}
+        <div class="note">${cn.rebooked_nights} of ${cn.cancelled_nights} cancelled nights were later rebooked by another paying guest (${unsold} went unsold).</div></div>`;
     })() : '';
 
     return `<section id="business"><h2>Zooming Out · Business Health &amp; Positioning ${L('REAL')}</h2>

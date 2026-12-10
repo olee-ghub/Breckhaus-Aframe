@@ -780,7 +780,9 @@ export function peakEventScorecard(idx, prices, plFeedNights, today) {
     { name: 'MLK Weekend', sm: 1, sd: 15, len: 3 },
     { name: 'Snow Sculpture', sm: 1, sd: 22, len: 5 },
     { name: "Presidents' Day", sm: 2, sd: 12, len: 3 },
-    { name: 'Spring Break', sm: 3, sd: 12, len: 7 },
+    { name: 'TX Spring Break', sm: 3, sd: 6, len: 7, sub: 'Houston / San Antonio' },
+    { name: 'CO Spring Break', sm: 3, sd: 13, len: 7, sub: 'Front Range / DFW / Austin' },
+    { name: 'FL Spring Break', sm: 3, sd: 20, len: 7, sub: 'SoFL / Tampa / Jeffco' },
     { name: 'Memorial Day', sm: 5, sd: 28, len: 3 },
     { name: 'July 4th', sm: 7, sd: 2, len: 4 },
     { name: 'Fall Colors', sm: 9, sd: 24, len: 3 },
@@ -810,6 +812,7 @@ export function peakEventScorecard(idx, prices, plFeedNights, today) {
     const status = booked >= sp.len ? 'LOCKED' : booked > 0 ? 'PARTIAL' : 'OPEN';
     return {
       name: sp.name,
+      sub: sp.sub || null,
       dates: `${dlabel(start)}–${fromDay(end).slice(8)}`,
       year: Number(fromDay(start).slice(0, 4)),
       days_out: Math.max(0, start - t),
@@ -933,26 +936,45 @@ export function conversionHealth(pl, rp, marketRows) {
   const mpi60 = pl && pl.listing && pl.listing.mpi ? pl.listing.mpi['60'] : null;
   const meOcc30 = pl && pl.listing && pl.listing.occupancy ? pl.listing.occupancy['30'] : null;
   const mktOcc30 = pl && pl.market && pl.market.occupancy ? pl.market.occupancy['30'] : null;
+  const meOcc60 = pl && pl.listing && pl.listing.occupancy ? pl.listing.occupancy['60'] : null;
+  const mktOcc60 = pl && pl.market && pl.market.occupancy ? pl.market.occupancy['60'] : null;
   const mpiCalc = mpi30 != null ? Math.round(mpi30 * 100) / 100 : (meOcc30 != null && mktOcc30 > 0 ? Math.round(100 * meOcc30 / mktOcc30) / 100 : null);
-  const adrIndex = rp && rp.adr && rp.adr.mkt3 > 0 ? Math.round(100 * rp.adr.me / rp.adr.mkt3) / 100 : null;
+  const meAdr = rp && rp.adr ? rp.adr.me : null;
+  const mktAdr = rp && rp.adr ? rp.adr.mkt3 : null;
+  const adrIndex = meAdr != null && mktAdr > 0 ? Math.round(100 * meAdr / mktAdr) / 100 : null;
   const rgi = mpiCalc != null && adrIndex != null ? Math.round(100 * mpiCalc * adrIndex) / 100 : null;
 
   // Occupancy rank among Breckhaus + active comps with booked30
   const ranked = (marketRows || []).filter((r) => r.booked30 != null).sort((a, b) => b.booked30 - a.booked30);
   const meIdx = ranked.findIndex((r) => r.kind === 'me');
-  const compRank = meIdx >= 0 ? { rank: meIdx + 1, total: ranked.length } : null;
+  const meRow = meIdx >= 0 ? ranked[meIdx] : null;
+  const compRank = meIdx >= 0 ? { rank: meIdx + 1, total: ranked.length, me_booked30: meRow.booked30 } : null;
 
-  let diagnosis = 'Balanced positioning';
+  let diagnosis = 'Balanced price & occupancy vs. the Breck 3BR market.';
   let sev = 'ok';
   if (mpiCalc != null && mpiCalc < 0.7 && adrIndex != null && adrIndex >= 1.5) {
-    diagnosis = 'Price / fee resistance: high ADR premium with low 30d occupancy vs comps — test rate or min-stay relief on open nights.';
+    diagnosis = `Priced ${adrIndex.toFixed(1)}× the 3BR market, but only ${Math.round(meOcc30 ?? 0)}% booked over the next 30d. Test lower rates or shorter min-stays on open nights.`;
     sev = 'high';
   } else if (mpiCalc != null && mpiCalc < 0.7) {
-    diagnosis = 'Visibility / conversion check: trailing market occupancy without an extreme price premium — audit Airbnb rank, lead photo, and title.';
+    diagnosis = 'Trailing market occupancy without a high price premium — review Airbnb search rank, lead photo, and title.';
     sev = 'med';
   } else if (rgi != null && rgi >= 1.1) {
-    diagnosis = 'Outperforming market RevPAR — hold rates and defend peak dates.';
+    diagnosis = 'Outperforming the 3BR market on RevPAR — hold rates and defend peak dates.';
     sev = 'ok';
   }
-  return { mpi30: mpiCalc, mpi60: mpi60 != null ? Math.round(mpi60 * 100) / 100 : null, adr_index: adrIndex, rgi, comp_rank: compRank, diagnosis, sev };
+  return {
+    mpi30: mpiCalc,
+    mpi60: mpi60 != null ? Math.round(mpi60 * 100) / 100 : null,
+    me_occ30: meOcc30 != null ? Math.round(meOcc30) : null,
+    mkt_occ30: mktOcc30 != null ? Math.round(mktOcc30) : null,
+    me_occ60: meOcc60 != null ? Math.round(meOcc60) : null,
+    mkt_occ60: mktOcc60 != null ? Math.round(mktOcc60) : null,
+    me_adr: meAdr != null ? Math.round(meAdr) : null,
+    mkt_adr: mktAdr != null ? Math.round(mktAdr) : null,
+    adr_index: adrIndex,
+    rgi,
+    comp_rank: compRank,
+    diagnosis,
+    sev,
+  };
 }

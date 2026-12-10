@@ -355,14 +355,16 @@ async function bundle(env, s, ctx, url) {
           wknd_mid: C.weekendMidweekSplit(T.reservations, T.idx, T.prices, today, T.tenant.listing_start),
           gap_risk: C.gapRevenueAtRisk(T.prices, today),
           events: C.peakEventScorecard(T.idx, T.prices, T.plFeedNights, today),
+          snow_pricing: null,
+          midweek_filler: C.midweekFillerProgram({ prices: T.prices, today }),
           fees: { cleaning: 450, host_only: true, tax_pct: 12.275, comp_est_cleaning: 375, comp_est_guest_fee_pct: 14.2 },
         },
         business: {
-          net_revpar: C.netRevparAndFees(T.reservations, T.idx, today, T.tenant.listing_start),
           cancels: C.cancellationStats(T.reservations, T.idx, today),
           conversion: null,
         },
       };
+      out.revops.snow_pricing = C.snowpackDynamicPricing({ ski: out.demand.ski, outlook: out.outlook, traffic: out.traffic, prices: T.prices, plFeedNights: T.plFeedNights, today });
       out.business.conversion = C.conversionHealth(pl, out.rp, out.market_table);
       const mp = flags.find((f) => /^minprice/.test(f.id)), mm = mp && /(\d+)% of the next (\d+) nights/.exec(mp.title || '');
       out.strategy = C.strategy({ pace: ds && !ds.stale ? ds.pace : null, floorShare: mm ? Number(mm[1]) : null, gaps: out.gaps, channels: out.channels, rp: out.rp, today });

@@ -978,3 +978,156 @@ export function conversionHealth(pl, rp, marketRows) {
     sev,
   };
 }
+
+// 8. Snowpack & Powder Dynamic Pricing (Live SNOTEL + OnTheSnow + 10d forecast + CDOT roads + PriceLabs guardrails)
+export function snowpackDynamicPricing({ ski, outlook, traffic, prices, plFeedNights, today }) {
+  const t = toDay(today);
+  const priceRows = (prices || []).filter((p) => p && p.stay_date && p.price > 0);
+  const priceByDate = new Map(priceRows.map((p) => [p.stay_date, p]));
+  const allP = priceRows.filter((p) => toDay(p.stay_date) >= t && toDay(p.stay_date) < t + 90).map((p) => Number(p.price));
+  const floor = allP.length ? Math.round(Math.min(...allP)) : 525;
+  const plP90ByDate = new Map();
+  for (const r of plFeedNights || []) {
+    if (r.bedroom_set === '3BR' && r.p90) plP90ByDate.set(r.stay_date, Math.round(r.p90));
+  }
+
+  const snotel = ski && ski.snotel ? ski.snotel : null;
+  const resort = ski && ski.resort ? ski.resort : null;
+  const pctNorm = snotel ? snotel.pct_normal : null;
+  const runsPct = resort ? resort.runs_pct : null;
+  const snow24 = resort && resort.snow24_in != null ? resort.snow24_in : 0;
+  const snow72 = resort && resort.snow72_in != null ? resort.snow72_in : 0;
+
+  // CDOT corridor road friction (closings / chain laws dampen Front Range drive-up surge)
+  const i70Inc = (traffic && traffic.i70 && traffic.i70.incidents) || [];
+  const u285Inc = (traffic && traffic.us285 && traffic.us285.incidents) || [];
+  const i70Chain = Boolean(traffic && traffic.i70 && traffic.i70.chain_law);
+  const u285Chain = Boolean(traffic && traffic.us285 && traffic.us285.chain_law);
+  const roadClosed = [...i70Inc, ...u285Inc].some((x) => /clos|shut|block/i.test(`${x.type || ''} ${x.headline || ''}`));
+  const roadStatus = roadClosed ? 'Closure active' : (i70Chain || u285Chain) ? 'Chain/traction law' : 'Corridors clear';
+
+  // Snowpack regime bounds powder premium so early/thin cover isn't overpriced
+  const earlyThin = (pctNorm != null && pctNorm < 85) || (runsPct != null && runsPct < 25);
+  const deepPeak = (pctNorm != null && pctNorm >= 105) && (runsPct == null || runsPct >= 65);
+  const regime = deepPeak ? 'Deep Snowpack' : earlyThin ? 'Thin / Early Base' : 'Normal Snowpack';
+  const powderBumpPct = roadClosed ? 4 : deepPeak ? 15 : earlyThin ? 8 : 12;
+  const freshBumpPct = roadClosed ? 0 : deepPeak ? 7 : earlyThin ? 4 : 6;
+  const flatAdjPct = earlyThin ? -8 : -5;
+
+  const days = (outlook || []).slice(0, 10);
+  const forecastSnowTotal = Math.round(days.reduce((s, d) => s + (Number(d.snow_in) || 0), 0) * 10) / 10;
+  const windows = [];
+  for (const d of days) {
+    const pr = priceByDate.get(d.date);
+    if (!pr || pr.booked) continue;
+    const snow = Number(d.snow_in) || 0;
+    const cur = Math.round(Number(pr.price));
+    const cap = plP90ByDate.get(d.date) ? Math.max(cur, Math.round(plP90ByDate.get(d.date) * 1.15)) : Math.round(cur * 1.25);
+    let tier = 'Flat / Dry';
+    let pct = flatAdjPct;
+    if (snow >= 6) { tier = 'Powder Day'; pct = powderBumpPct; }
+    else if (snow >= 2) { tier = 'Fresh Snow'; pct = freshBumpPct; }
+    const raw = Math.round(cur * (1 + pct / 100));
+    const suggested = Math.max(floor, Math.min(cap, raw));
+    const effPct = cur ? Math.round(100 * (suggested - cur) / cur) : 0;
+    windows.push({
+      date: d.date,
+      snow_in: Math.round(snow * 10) / 10,
+      tier,
+      cur_rate: cur,
+      suggested_rate: suggested,
+      delta: suggested - cur,
+      delta_pct: effPct,
+      at_floor: suggested <= floor,
+    });
+  }
+  const powderCount = windows.filter((w) => w.tier === 'Powder Day' || w.tier === 'Fresh Snow').length;
+  const prioritized = [
+    ...windows.filter((w) => w.tier !== 'Flat / Dry'),
+    ...windows.filter((w) => w.tier === 'Flat / Dry'),
+  ].slice(0, 4);
+
+  return {
+    regime,
+    pct_normal: pctNorm,
+    base_in: resort ? resort.base_in : (snotel ? snotel.snow_depth_in : null),
+    snow24_in: snow24,
+    snow72_in: snow72,
+    runs_pct: runsPct,
+    forecast_snow_10d: forecastSnowTotal,
+    road_status: roadStatus,
+    road_alert: roadClosed || i70Chain || u285Chain,
+    floor,
+    powder_bump_pct: powderBumpPct,
+    flat_adj_pct: flatAdjPct,
+    open_snow_days: powderCount,
+    windows: prioritized,
+  };
+}
+
+// 9. Midweek Filler Program (Tue-Thu open gaps in next 60 days, promo structures & est. revenue per empty night)
+export function midweekFillerProgram({ prices, today }) {
+  const t = toDay(today);
+  const rows = (prices || [])
+    .map((p) => ({ ...p, day: toDay(p.stay_date) }))
+    .filter((p) => Number.isFinite(p.day) && p.day >= t && p.day < t + 60)
+    .sort((a, b) => a.day - b.day);
+  const allP = rows.filter((r) => r.price > 0).map((r) => Number(r.price));
+  const floor = allP.length ? Math.round(Math.min(...allP)) : 525;
+
+  // Tue=2, Wed=3, Thu=4 where (day + 4) % 7 gives 0=Sun..6=Sat
+  const isTueThu = (d) => { const dow = (d + 4) % 7; return dow >= 2 && dow <= 4; };
+  const tueThuRows = rows.filter((r) => isTueThu(r.day));
+  const totalNights = tueThuRows.length;
+  const openRows = tueThuRows.filter((r) => !r.booked && Number(r.price) > 0);
+  const bookedNights = totalNights - openRows.length;
+  const occPct = totalNights ? Math.round(100 * bookedNights / totalNights) : 0;
+
+  // Group contiguous open Tue-Thu nights into weekly midweek gap windows
+  const gaps = [];
+  let i = 0;
+  while (i < openRows.length) {
+    let j = i + 1;
+    while (j < openRows.length && openRows[j].day === openRows[j - 1].day + 1) j++;
+    const slice = openRows.slice(i, j);
+    const daysOut = Math.max(0, slice[0].day - t);
+    const listAvg = Math.round(slice.reduce((s, r) => s + Number(r.price), 0) / slice.length);
+    const discPct = daysOut <= 14 ? 18 : daysOut <= 35 ? 12 : 8;
+    const targetRate = Math.max(floor, Math.round(listAvg * (1 - discPct / 100)));
+    const effDisc = listAvg ? Math.round(100 * (targetRate - listAvg) / listAvg) : 0;
+    const promo = daysOut <= 14
+      ? 'Last-minute Front Range local rate (2n min)'
+      : daysOut <= 35
+        ? 'Midweek ski-school / remote-work bundle'
+        : '3-night Tue–Thu saver (beat lift lines)';
+    gaps.push({
+      from: dlabel(slice[0].day),
+      to: dlabel(slice[slice.length - 1].day),
+      nights: slice.length,
+      days_out: daysOut,
+      list_avg: listAvg,
+      filler_rate: targetRate,
+      disc_pct: effDisc,
+      est_total: targetRate * slice.length,
+      promo,
+    });
+    i = j;
+  }
+
+  const avgList = openRows.length ? Math.round(openRows.reduce((s, r) => s + Number(r.price), 0) / openRows.length) : null;
+  const totalEstRev = gaps.reduce((s, g) => s + g.est_total, 0);
+  const estPerNight = openRows.length ? Math.round(totalEstRev / openRows.length) : null;
+  const halfFillRev = Math.round(totalEstRev * 0.5);
+
+  return {
+    total_nights: totalNights,
+    open_nights: openRows.length,
+    occupancy_pct: occPct,
+    floor,
+    avg_list: avgList,
+    est_per_night: estPerNight,
+    half_fill_rev: halfFillRev,
+    full_fill_rev: totalEstRev,
+    gaps: gaps.slice(0, 4),
+  };
+}

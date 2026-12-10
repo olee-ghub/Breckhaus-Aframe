@@ -301,6 +301,40 @@ const P = {
       }).join('')}</div>
       <div class="note">Key Breckenridge demand windows over the next 12 months. Locked = 100% booked; Open = 0 booked (compare list vs 3BR Top 10% where PriceLabs feed covers dates).</div></div>` : '';
 
+    const sp = ro.snow_pricing, mf = ro.midweek_filler;
+    const snowCard = sp ? (() => {
+      const roadCls = sp.road_alert ? 'a' : 'g';
+      const rows = (sp.windows || []).length
+        ? sp.windows.map((w) => {
+          const tCls = w.tier === 'Powder Day' ? 'g' : w.tier === 'Fresh Snow' ? 'ac' : 'lab';
+          const dTxt = w.delta === 0 ? 'hold' : `${sgn(w.delta)}$${Math.abs(w.delta)} (${sgn(w.delta_pct)}${Math.abs(w.delta_pct)}%)`;
+          return `<div class="rrow"><span><b>${esc(md(w.date))}</b> · <span class="${tCls}">${esc(w.tier)}</span>${w.snow_in > 0 ? ` (${w.snow_in}″)` : ''}</span><span>${usd(w.cur_rate)} → <b class="${w.delta > 0 ? 'g' : w.delta < 0 ? 'a' : ''}">${usd(w.suggested_rate)}</b> <span class="lab">${dTxt}</span></span></div>`;
+        }).join('')
+        : '<div class="lab">No open nights in the next 10-day snow forecast window.</div>';
+      return `<div class="card"><h3>Snowpack &amp; Powder Dynamic Pricing ${NY()}</h3>
+        <div class="mgrid3">
+          <div class="mcell"><span>SNOTEL Snowpack</span><b class="${sp.pct_normal != null && sp.pct_normal < 85 ? 'a' : 'g'}">${sp.pct_normal != null ? `${sp.pct_normal}%` : '—'}</b><em>${esc(sp.regime)}${sp.base_in != null ? ` · ${sp.base_in}″ base` : ''}</em></div>
+          <div class="mcell"><span>Powder vs Flat Play</span><b>+${sp.powder_bump_pct}% / ${sp.flat_adj_pct}%</b><em>10d snow: ${sp.forecast_snow_10d}″ · ${sp.floor ? `$${sp.floor} floor` : ''}</em></div>
+          <div class="mcell"><span>CDOT I-70 / US-285</span><b class="${roadCls}">${esc(sp.road_status)}</b><em>${sp.runs_pct != null ? `${sp.runs_pct}% terrain open` : 'Live corridor check'}</em></div>
+        </div>
+        <div class="rlist">${rows}</div>
+        <div class="note">Display-only rate ideas tied to live Hoosier Pass SNOTEL, OnTheSnow base/terrain, 10-day snow forecast, CDOT corridors, and your ${usd(sp.floor)} PriceLabs floor.</div></div>`;
+    })() : '';
+
+    const fillerCard = mf ? (() => {
+      const gapRows = (mf.gaps || []).length
+        ? mf.gaps.map((g) => `<div class="rrow"><span><b>${esc(g.from)}${g.from !== g.to ? `–${esc(g.to)}` : ''}</b> (${g.nights}n) · <span class="lab">${esc(g.promo)}</span></span><span>${usd(g.list_avg)} → <b class="ac">${usd(g.filler_rate)}/n</b> <span class="lab">(${usd(g.est_total)})</span></span></div>`).join('')
+        : '<div class="g goodmsg">No open Tue–Thu gaps in the next 60 days.</div>';
+      return `<div class="card"><h3>Midweek Filler Program (Tue–Thu Gaps) ${NY()}</h3>
+        <div class="mgrid3">
+          <div class="mcell"><span>Open Tue–Thu (60d)</span><b class="${mf.open_nights > 12 ? 'a' : 'g'}">${mf.open_nights}/${mf.total_nights}n</b><em>${mf.occupancy_pct}% midweek occupancy</em></div>
+          <div class="mcell"><span>Est. Rev / Empty Night</span><b class="ac">${usd(mf.est_per_night)}</b><em>vs ${usd(mf.avg_list)} avg list (${usd(mf.floor)} floor)</em></div>
+          <div class="mcell"><span>Fill-Half Upside</span><b class="g">${usd(mf.half_fill_rev)}</b><em>Full fill: ${usd(mf.full_fill_rev)}</em></div>
+        </div>
+        <div class="rlist">${gapRows}</div>
+        <div class="note">Targets empty Tuesday–Thursday nights over the next 60 days with lead-time promo plays bounded above your ${usd(mf.floor)} floor. Display only.</div></div>`;
+    })() : '';
+
     return `<section id="year"><h2>This Year, 3-Year Pace &amp; Tactical Revenue ${L(B.sources.hospitable.label)}</h2>
       <div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best Year · ${S.best_year.year}${S.best_year.partial ? ' (YTD)' : ''}`, 'best_year') : ''}${col(`All time · since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div>
       <div class="grid cols3wide">
@@ -319,30 +353,14 @@ const P = {
         </div>
       </div>
       <div class="grid cols3">${pickupHtml}${wkndHtml}${gapHtml}</div>
-      ${eventsHtml}</section>`;
+      ${eventsHtml}
+      <div class="grid cols2">${snowCard}${fillerCard}</div></section>`;
   },
 
-  // 2b. Zooming Out — Business Health (Net RevPAR, Direct Growth, Positioning Matrix, Cancellations)
+  // 2b. Zooming Out — Business Health (Price vs. Occupancy Position + Cancellations)
   business() {
-    const biz = B.business || {}, nr = biz.net_revpar, cv = biz.conversion, cn = biz.cancels;
-    if (!nr && !cv && !cn) return '';
-
-    const netCard = nr ? (() => {
-      const y = nr.ytd, ly = nr.ly;
-      const dirTrend = (nr.direct_by_year || []).map((d) => `<div class="mcell"><span>${d.year} Direct</span><b>${d.share_pct}%</b><em>${d.stays}/${d.total_stays} stays · ${usd(d.rev)}</em></div>`).join('');
-      return `<div class="card"><h3>Net RevPAR, Fee Drag &amp; Direct Growth ${L('REAL')}</h3>
-        <div class="mgrid3">
-          <div class="mcell"><span>Net RevPAR YTD</span><b>${usd(y.net_revpar)}</b><em>vs ${usd(y.gross_revpar)} gross</em></div>
-          <div class="mcell"><span>Est. OTA Fees YTD</span><b class="r">${usd(y.fees)}</b><em>${y.fee_pct ?? 0}% drag · LY ${usd(ly.fees)}</em></div>
-          <div class="mcell"><span>Saved via Direct</span><b class="g">${usd(y.direct_saved)}</b><em>${y.direct_share_pct}% direct share</em></div>
-        </div>
-        <div class="rlist">
-          <div class="rrow"><span>YTD Gross → Net Revenue</span><span>${usd(y.gross)} → <b>${usd(y.net)}</b></span></div>
-          <div class="rrow"><span>Direct ADR vs Airbnb ADR (YTD)</span><span>Direct <b>${usd(y.direct_adr)}</b> · Airbnb <b>${usd(y.airbnb_adr)}</b></span></div>
-        </div>
-        <div class="mgrid3 dirgrid">${dirTrend}</div>
-        <div class="note">Est. fees: Airbnb 15.5% (host-only), VRBO 8%, Direct/Stripe 2.9%. Direct stays save ~12.6% net vs Airbnb.</div></div>`;
-    })() : '';
+    const biz = B.business || {}, cv = biz.conversion, cn = biz.cancels;
+    if (!cv && !cn) return '';
 
     const convCard = cv ? (() => {
       const badge = (v) => (v == null ? '—' : `<b class="${v >= 1.0 ? 'g' : v >= 0.8 ? 'a' : 'r'}">${v.toFixed(2)}×</b>`);
@@ -386,7 +404,7 @@ const P = {
     })() : '';
 
     return `<section id="business"><h2>Zooming Out · Business Health &amp; Positioning ${L('REAL')}</h2>
-      <div class="grid cols3">${netCard}${convCard}${cancelCard}</div></section>`;
+      <div class="grid cols2">${convCard}${cancelCard}</div></section>`;
   },
 
   // 3. Market comparison — full width 10 apples-to-apples comps + Nightly / All-In 3-Night toggle

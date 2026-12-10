@@ -133,9 +133,11 @@ table.ldtbl{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13p
 .tw.pltw{max-height:280px;overflow:auto}
 table.mk.pln{min-width:560px;font-size:13px}
 .mk.pln th:first-child,.mk.pln td:first-child{min-width:72px}
-.mk.pln th:nth-child(2),.mk.pln td:nth-child(2){text-align:right;min-width:70px}
+.mk.pln th:nth-child(2),.mk.pln td:nth-child(2){text-align:right;min-width:70px;font-weight:750;color:var(--tx)}
+.mk.pln td:nth-child(3),.mk.pln td:nth-child(6){background:rgba(94,176,255,.11);font-weight:750;color:#dbeafe}
 .mk.pln thead th{position:sticky;top:0;background:var(--card);z-index:2}
 .mk.pln thead th:first-child{z-index:3}
+.mk.pln thead th:nth-child(3),.mk.pln thead th:nth-child(6){background:#162436;color:var(--ac)}
 /* weather — 10 columns across on widescreen! */
 .nowpill{font-size:13px;font-weight:500;color:var(--tx);background:var(--card2);border:1px solid var(--line);padding:3px 10px;border-radius:999px}
 .wxalert{background:rgba(248,113,113,.12);border:1px solid var(--r);color:#fecaca;border-radius:10px;padding:8px 12px;font-size:13px;margin-bottom:10px}

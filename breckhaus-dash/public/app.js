@@ -87,8 +87,7 @@ function plChart(nights, set, title) {
   return `<div class="plchart"><h3>${esc(title)}</h3><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${series.map(line).join('')}${labels}</svg><div class="pllegs">${legend}</div></div>`;
 }
 
-const flagRow = (f) => `<div class="fl ${esc(f.sev)}"><div class="ft"><b>${esc(f.title)}</b><div class="lab">${esc(f.why)} ${esc(f.suggest)}</div></div>
-  <div class="fb"><button data-flag="${esc(f.id)}" data-a="approve" class="btn try">Approve</button><button data-flag="${esc(f.id)}" data-a="dismiss" class="btn no">Dismiss</button></div></div>`;
+const flagRow = (f) => `<li class="fli ${esc(f.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(f.title)}</b>${f.why ? `<span class="lab"> · ${esc(f.why)}</span>` : ''}</div></li>`;
 
 function plFeedCard() {
   const f = B.market_percentiles, nights = f && f.nights;
@@ -185,7 +184,7 @@ const P = {
 
   // 1. Today — 3-column widescreen cockpit
   top() {
-    const open = B.flags.filter((x) => !x.decision), done = B.flags.filter((x) => x.decision);
+    const open = B.flags || [];
     const alerts = open.filter((x) => x.kind === 'pace' || x.kind === 'rate_drop'), mv = (B.moves || []).slice(0, 5);
     return `<section id="top"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
       <div class="grid cols3top">
@@ -194,9 +193,8 @@ const P = {
         <div class="card"><h3>Today's moves ${NY()}</h3>
           ${mv.length ? `<ol class="moves">${mv.map((m) => `<li>${esc(m.title)}<div class="why"><span class="num">${esc(m.number)}</span></div></li>`).join('')}</ol>` : '<div class="lab">No moves today: nothing triggered a rule.</div>'}
           <div class="note">Display only. Nothing changes in prices or listings automatically.</div></div>
-        <div class="card"><h3>Alerts &amp; flags · ${open.length} open</h3>${open.map(flagRow).join('') || '<div class="lab">None open.</div>'}
-          ${done.length ? `<div class="done">Decided: ${done.slice(0, 4).map((f) => `${esc(f.title.slice(0, 44))}${f.title.length > 44 ? '…' : ''} (${esc(f.decision.action)}d)`).join(' · ')}</div>` : ''}
-          <div class="note">Approve/Dismiss logs here only. No external PMS or PriceLabs writes.</div></div>
+        <div class="card"><h3>Alerts &amp; flags · ${open.length}</h3>${open.length ? `<ul class="flist">${open.map(flagRow).join('')}</ul>` : '<div class="lab">No active alerts.</div>'}
+          <div class="note">Read-only alerts (PriceLabs + snapshot diffs). Make any rate or min-stay changes directly in PriceLabs.</div></div>
       </div></section>`;
   },
 
@@ -364,9 +362,6 @@ document.addEventListener('click', async (e) => {
       await api('/api/refresh', { method: 'POST', body: JSON.stringify({ feed: 'all' }) });
       await load();
       t.textContent = 'Refresh live'; t.disabled = false;
-    } else if (t.dataset.flag) {
-      await api(`/api/flags/${t.dataset.flag}`, { method: 'POST', body: JSON.stringify({ action: t.dataset.a }) });
-      await load();
     } else if (t.dataset.idea) {
       await api(`/api/ideas/${t.dataset.idea}`, { method: 'POST', body: JSON.stringify({ status: t.dataset.s }) });
       await load();

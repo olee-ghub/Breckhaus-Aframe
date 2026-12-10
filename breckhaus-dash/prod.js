@@ -7,4 +7,7 @@ const ASSETS = { async fetch(req) {
   if (!f) return new Response('Not found', { status: 404 });
   return new Response(bin(f.b64), { headers: { 'content-type': f.ct, 'cache-control': 'no-cache' } });
 } };
-export default { fetch(req, env, ctx) { return app.fetch(req, Object.assign(Object.create(null), env, { ASSETS }), ctx); } };
+export default {
+  fetch(req, env, ctx) { return app.fetch(req, Object.assign(Object.create(null), env, { ASSETS }), ctx); },
+  scheduled(event, env, ctx) { return app.scheduled ? app.scheduled(event, env, ctx) : undefined; },
+};

@@ -106,31 +106,71 @@ export function bookingCurves(idx, today, monthsBack = 2, monthsFwd = 4) {
   return rows;
 }
 
-// Flags only. Never acted on automatically.
+// Flags only. Never acted on automatically. Grouped cleanly for compact display.
 export function buildFlags({ today, pl, prices, prevPrices, rp }) {
   const flags = [];
   if (pl) {
     const L = pl.listing, M = pl.market.occupancy;
+    const behind = [];
+    let maxGap = 0;
     for (const w of ['30', '60', '90']) {
       const me = L.occupancy[w], mk = M[w], ly = L.stly_occupancy[w];
-      if (me != null && mk != null && mk - me >= 10)
-        flags.push({ id: `pace-${w}`, kind: 'pace', sev: mk - me >= 20 ? 'high' : 'med', label: 'REAL',
-          title: `Next ${w} days ${Math.round(me)}% booked vs market ${Math.round(mk)}%`,
-          why: `Last year at this point: ${Math.round(ly)}%. Source: PriceLabs (read-only).`,
-          suggest: 'Review prices / min-stay for open nights in PriceLabs yourself if you approve.' });
+      if (me != null && mk != null && mk - me >= 10) {
+        maxGap = Math.max(maxGap, mk - me);
+        behind.push({ w, me: Math.round(me), mk: Math.round(mk), ly: ly != null ? Math.round(ly) : null });
+      }
+    }
+    if (behind.length) {
+      flags.push({
+        id: 'pace-summary',
+        kind: 'pace',
+        sev: maxGap >= 20 ? 'high' : 'med',
+        label: 'REAL',
+        title: `Pace trailing market: ${behind.map((b) => `${b.w}d ${b.me}% vs ${b.mk}%`).join(' · ')}`,
+        why: `Last year: ${behind.filter((b) => b.ly != null).map((b) => `${b.w}d ${b.ly}%`).join(' · ')} (PriceLabs read-only).`,
+        suggest: '',
+      });
     }
   }
-  // Rate drops: same stay date priced >=10% lower than in an earlier snapshot.
+  // Rate drops: group consecutive stay dates with the same old -> new price into compact ranges.
   if (prices && prevPrices) {
     const prev = new Map(prevPrices.map((p) => [p.stay_date, p.price]));
-    for (const p of prices) { const o = prev.get(p.stay_date); if (o && p.price && p.price <= o * 0.9)
-      flags.push({ id: `drop-${p.stay_date}`, kind: 'rate_drop', sev: 'med', label: 'REAL', title: `${p.stay_date}: $${o} → $${p.price}`,
-        why: `Price fell ${Math.round(100 - 100 * p.price / o)}% since last snapshot.`, suggest: 'Confirm this drop was intended.' }); }
+    const drops = [];
+    for (const p of [...prices].sort((a, b) => (a.stay_date < b.stay_date ? -1 : 1))) {
+      const o = prev.get(p.stay_date);
+      if (o && p.price && p.price <= o * 0.9) drops.push({ d: p.stay_date, day: toDay(p.stay_date), o: Math.round(o), n: Math.round(p.price) });
+    }
+    const groups = [];
+    for (const x of drops) {
+      const last = groups[groups.length - 1];
+      if (last && x.day === last.endDay + 1 && x.o === last.o && x.n === last.n) {
+        last.end = x.d; last.endDay = x.day; last.count++;
+      } else {
+        groups.push({ start: x.d, end: x.d, startDay: x.day, endDay: x.day, o: x.o, n: x.n, count: 1 });
+      }
+    }
+    for (const g of groups) {
+      const dropPct = Math.round(100 - 100 * g.n / g.o);
+      const span = g.count === 1
+        ? dlabel(g.startDay)
+        : (g.start.slice(0, 7) === g.end.slice(0, 7)
+          ? `${dlabel(g.startDay)}–${Number(g.end.slice(8, 10))} (${g.count} nts)`
+          : `${dlabel(g.startDay)}–${dlabel(g.endDay)} (${g.count} nts)`);
+      flags.push({
+        id: g.count === 1 ? `drop-${g.start}` : `drop-${g.start}-${g.count}n`,
+        kind: 'rate_drop',
+        sev: dropPct >= 15 ? 'high' : 'med',
+        label: 'REAL',
+        title: `${span}: $${g.o} → $${g.n} (−${dropPct}%)`,
+        why: 'Down vs prior snapshot.',
+        suggest: '',
+      });
+    }
   }
   if (rp && rp.holidays) {
     const tg = rp.holidays.find((h) => /Thanksgiving/.test(h.name));
     if (tg && tg.note) flags.push({ id: 'drop-thanksgiving-snap', kind: 'rate_drop', sev: 'med', label: 'SNAPSHOT',
-      title: `Thanksgiving avg $${tg.avg} (${tg.note})`, why: 'From Revenue Pulse snapshot, Nov 18 ~7:20 AM MT.', suggest: 'Decide whether to hold or restore the earlier rate.' });
+      title: `Thanksgiving avg $${tg.avg} (${tg.note})`, why: 'Revenue Pulse snapshot (Nov 18).', suggest: '' });
   }
   // Orphan gaps: open runs shorter than min stay between booked nights.
   if (prices && prices.length) {
@@ -141,12 +181,12 @@ export function buildFlags({ today, pl, prices, prevPrices, rp }) {
       let j = i; while (j < s.length && !s[j].booked) j++;
       const len = j - i, bounded = i > 0 && j < s.length;
       if (bounded && len < (s[i].min_stay || 2) + 1 && len <= 3)
-        flags.push({ id: `gap-${s[i].stay_date}`, kind: 'gap', sev: 'low', label: 'REAL', title: `${len}-night gap from ${s[i].stay_date}`,
-          why: `Min stay is ${s[i].min_stay} — this gap may never book.`, suggest: 'Consider allowing a shorter stay for just these nights.' });
+        flags.push({ id: `gap-${s[i].stay_date}`, kind: 'gap', sev: 'low', label: 'REAL', title: `${len}-night gap from ${dlabel(toDay(s[i].stay_date))}`,
+          why: `Min stay is ${s[i].min_stay} — may not book.`, suggest: '' });
       i = j;
     }
   }
-  return flags.slice(0, 50);
+  return flags.slice(0, 25);
 }
 
 // Comp engine. comps: rows {beds,baths,sqft,sleeps,sauna,hot_tub,game_room,adr,occ}

@@ -188,10 +188,15 @@ async function maybeRefreshPriceLabs(env, tenant, snap, today, force = false) {
 
 async function maybeRefreshApifyComps(env, tenant, comps, snap, today, force = false) {
   if (env.MOCK_UPSTREAM === '1' || !env.APIFY_API_TOKEN || !(comps && comps.length)) return { skipped: true };
-  const last = snap.apify_comps_sync && Date.parse(snap.apify_comps_sync.as_of);
-  if (!force && last && Date.now() - last < 24 * 3600e3) return { cached: true };
+  const prev = snap.apify_comps_sync;
+  const last = prev && Date.parse(prev.as_of);
+  const prevPriced = prev && prev.data && Number(prev.data.priced || 0);
+  const ttl = prevPriced > 0 ? 24 * 3600e3 : 10 * 60e3;
+  if (!force && last && Date.now() - last < ttl) return { cached: true, priced: prevPriced };
   return once(`apifysync:${tenant.id}`, async () => {
-    const items = await fetchApifyCompRates(env.APIFY_API_TOKEN, comps, today);
+    const res = await fetchApifyCompRates(env.APIFY_API_TOKEN, comps, today);
+    const items = Array.isArray(res) ? res : (res.items || []);
+    const diag = Array.isArray(res) ? null : (res.diag || null);
     const batch = [];
     const st = env.DB.prepare('INSERT INTO market_comp_snapshots (tenant_id,comp_id,as_of,weekend_rate,avg30,avg60,booked_next30) VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,comp_id,as_of) DO UPDATE SET weekend_rate = COALESCE(excluded.weekend_rate, market_comp_snapshots.weekend_rate)');
     let priced = 0;
@@ -201,10 +206,11 @@ async function maybeRefreshApifyComps(env, tenant, comps, snap, today, force = f
         batch.push(st.bind(tenant.id, it.comp_id, it.as_of, it.weekend_rate, null, null, null));
       }
     }
-    batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'apify_comps_sync', new Date().toISOString(), 'REAL', JSON.stringify({ checked: items.length, priced })));
+    const meta = { checked: items.length, priced, ...(diag || {}) };
+    batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'apify_comps_sync', new Date().toISOString(), 'REAL', JSON.stringify(meta)));
     for (let i = 0; i < batch.length; i += 100) await env.DB.batch(batch.slice(i, i + 100));
     cache.del(`t:${tenant.id}`); cache.del(`b:${tenant.id}`);
-    return { ok: true, checked: items.length, priced };
+    return { ok: true, ...meta };
   });
 }
 
@@ -296,7 +302,11 @@ async function bundle(env, s, ctx, url) {
       let flags = C.buildFlags({ today, pl, prices: T.prices, prevPrices: T.prevPrices, rp: rp && rp.data });
       const dyd = (src) => { const x = T.snap[src]; return x && x.data && x.data.date >= C.fromDay(C.toDay(today) - 1) ? x.data : null; };
       const da = dyd('daily_alerts');
-      if (da && Array.isArray(da.flags)) { const have = new Set(flags.map((f) => f.id)); flags = [...flags, ...da.flags.filter((f) => f && typeof f.id === 'string' && /^[a-z0-9-]{1,60}$/.test(f.id) && !have.has(f.id)).map((f) => ({ id: f.id, kind: f.kind, sev: f.sev, label: f.label, title: f.title, why: f.why, suggest: f.suggest }))].slice(0, 60); }
+      if (da && Array.isArray(da.flags)) {
+        const have = new Set(flags.map((f) => f.id));
+        const extra = da.flags.filter((f) => f && typeof f.id === 'string' && /^[a-z0-9-]{1,60}$/.test(f.id) && !have.has(f.id) && !/^pace-ly-\d+$/.test(f.id));
+        flags = [...flags, ...extra.map((f) => ({ id: f.id, kind: f.kind, sev: f.sev, label: f.label, title: f.title, why: f.why, suggest: '' }))].slice(0, 25);
+      }
       const dm = dyd('daily_moves'), bi = dyd('borrowed_ideas');
       const ds = T.snap.daily_alerts ? { date: T.snap.daily_alerts.data.date, as_of: T.snap.daily_alerts.as_of, stale: !da, pace: T.snap.daily_alerts.data.pace || null } : null;
       const peaks = mk ? mk.data.occ_peaks.map((p) => ({ date: p.date, what: `market occ ${p.occupancy}%` })) : [];
@@ -381,6 +391,7 @@ async function api(req, env, ctx, url, s) {
     if (want === 'all' || want === 'hospitable') jobs.push(run('hospitable', () => maybeRefreshHospitable(env, T.tenant, T.snap, true)));
     if (want === 'all' || want === 'demand') jobs.push(run('demand', async () => ({ trends: !!(await getTrends(env, T.tenant, T.snap, true)), public: !!(await getDemandPublic(env, T.tenant, T.snap, today, true)) })));
     if (want === 'apify') jobs.push(run('apify', () => maybeRefreshApifyComps(env, T.tenant, T.comps, T.snap, today, true)));
+    else if (want === 'all' && ctx) { ctx.waitUntil(maybeRefreshApifyComps(env, T.tenant, T.comps, T.snap, today, true).catch(() => {})); res.apify = { queued: true }; }
     await Promise.all(jobs);
     cache.del(`t:${tid}`); cache.del(`b:${tid}`);
     return json({ ok: true, results: res });
@@ -518,5 +529,30 @@ export default {
     } catch (e) {
       return secure(err(e.status || 500, e.status ? e.message : 'server error'));
     }
+  },
+  async scheduled(event, env, ctx) {
+    const today = env.TODAY_OVERRIDE || C.todayDenver();
+    const runAll = async () => {
+      const rows = await env.DB.prepare('SELECT id FROM tenants LIMIT 20').all().then((r) => r.results).catch(() => [{ id: 'breckhaus' }]);
+      for (const row of rows) {
+        const T = await loadTenant(env, row.id, null);
+        if (!T) continue;
+        const out = {};
+        const step = async (k, fn) => { try { out[k] = await fn(); } catch (e) { out[k] = { error: e?.message || 'failed' }; } };
+        await Promise.all([
+          step('hospitable', () => maybeRefreshHospitable(env, T.tenant, T.snap, true)),
+          step('pricelabs', () => maybeRefreshPriceLabs(env, T.tenant, T.snap, today, true)),
+          step('trends', () => getTrends(env, T.tenant, T.snap, true).then((d) => ({ ok: !!d }))),
+          step('demand_public', () => getDemandPublic(env, T.tenant, T.snap, today, true).then((d) => ({ ok: !!d }))),
+          step('traffic', () => getTraffic(env, T.tenant, T.snap, true).then((d) => ({ ok: !!d, cotrip_live: !!(d && d.cotrip_live) }))),
+          step('apify', () => maybeRefreshApifyComps(env, T.tenant, T.comps, T.snap, today, true)),
+        ]);
+        await env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)')
+          .bind(T.tenant.id, 'cron_sync', new Date().toISOString(), 'REAL', JSON.stringify({ cron: event?.cron || 'manual', today, results: out })).run().catch(() => {});
+        cache.del(`t:${T.tenant.id}`); cache.del(`b:${T.tenant.id}`);
+      }
+    };
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(runAll());
+    else await runAll();
   },
 };

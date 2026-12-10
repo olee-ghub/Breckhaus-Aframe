@@ -284,51 +284,198 @@ export async function fetchGoogleTrends(apiKey) {
   };
 }
 
-// Apify real-time Airbnb comp rate pull (runs asynchronously, cached 24h in D1).
+// Apify real-time Airbnb comp rate pull (nested price parser + multi-weekend fallback, cached 24h in D1).
+function parseDollarNum(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+  if (typeof v !== 'string') return NaN;
+  const m = v.replace(/,/g, '').match(/\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : NaN;
+}
+
+export function extractApifyNightlyPrice(it, stayNights = 2) {
+  if (!it || typeof it !== 'object') return null;
+  const n = Math.max(1, Number(stayNights) || 2);
+  const clamp = (x) => (Number.isFinite(x) && x >= 100 && x <= 6000 ? Math.round(x) : null);
+
+  // 1. Explicit per-night multiplication in breakdown or label (e.g. "2 nights x $563" or "$563 x 3 nights")
+  const textCandidates = [
+    it.price?.breakDown?.basePrice?.description,
+    it.price?.breakdown?.basePrice?.description,
+    it.price?.label,
+    it.priceString,
+    it.pricingQuote?.structuredStayDisplayPrice?.primaryLine?.accessibilityLabel,
+  ].filter((x) => typeof x === 'string');
+  for (const txt of textCandidates) {
+    const m1 = txt.match(/\d+\s*nights?\s*[x×]\s*\$?([\d,]+(?:\.\d+)?)/i);
+    if (m1) { const r = clamp(Number(m1[1].replace(/,/g, ''))); if (r) return r; }
+    const m2 = txt.match(/\$([\d,]+(?:\.\d+)?)\s*[x×]\s*\d+\s*nights?/i);
+    if (m2) { const r = clamp(Number(m2[1].replace(/,/g, ''))); if (r) return r; }
+    const m3 = txt.match(/\$([\d,]+(?:\.\d+)?)\s*(?:per\s*night|\/\s*night|\bnight\b)/i);
+    if (m3 && !/for\s+\d+\s+nights?/i.test(txt)) { const r = clamp(Number(m3[1].replace(/,/g, ''))); if (r) return r; }
+    const m4 = txt.match(/\$([\d,]+(?:\.\d+)?)\s*(?:total\s*)?for\s*(\d+)\s*nights?/i);
+    if (m4) { const r = clamp(Number(m4[1].replace(/,/g, '')) / Math.max(1, Number(m4[2]))); if (r) return r; }
+  }
+
+  // 2. Explicit basePrice breakdown total divided by stay nights
+  const baseStr = it.price?.breakDown?.basePrice?.price ?? it.price?.breakdown?.basePrice?.price ?? it.price?.breakDown?.basePrice?.amount;
+  if (baseStr != null) {
+    const bv = parseDollarNum(baseStr);
+    const r = clamp(bv / n);
+    if (r) return r;
+  }
+
+  // 3. Direct per-night vs stay-total fields on price / pricing
+  const qual = String(it.price?.qualifier || it.price?.label || it.pricing?.qualifier || '').toLowerCase();
+  const mQualN = qual.match(/for\s+(\d+)\s+nights?/);
+  const isTotalQual = Boolean(mQualN) || (/\btotal\b/.test(qual) && !/\bnight\b/.test(qual));
+  const divBy = mQualN ? Math.max(1, Number(mQualN[1])) : (isTotalQual ? n : 1);
+
+  const directPerNight = [
+    it.pricePerNight,
+    it.nightlyPrice,
+    it.price?.rate,
+    it.pricing?.rate?.amount,
+  ];
+  for (const cand of directPerNight) {
+    const v = parseDollarNum(cand);
+    const r = clamp(v);
+    if (r) return r;
+  }
+
+  const directMaybeTotal = [
+    it.price?.discountedPrice,
+    it.price?.price,
+    it.price?.amount,
+    it.price?.originalPrice,
+    it.price?.label,
+    it.pricing?.price,
+    it.priceString,
+    typeof it.price === 'string' || typeof it.price === 'number' ? it.price : null,
+  ];
+  for (const cand of directMaybeTotal) {
+    if (cand == null) continue;
+    const v = parseDollarNum(cand);
+    if (!Number.isFinite(v)) continue;
+    const r = clamp(v / divBy);
+    if (r) return r;
+  }
+
+  // 4. Total-only fields
+  const totals = [it.price?.total, it.pricing?.total?.amount, it.price?.breakDown?.total?.price];
+  for (const cand of totals) {
+    const v = parseDollarNum(cand);
+    const r = clamp(v / n);
+    if (r) return r;
+  }
+
+  // 5. Fallback deep scan inside it.price / it.pricing (excluding cleaning/service/tax keys)
+  const scanObj = (obj, depth = 0) => {
+    if (!obj || typeof obj !== 'object' || depth > 3) return null;
+    for (const [k, v] of Object.entries(obj)) {
+      if (/clean|service|tax|fee|discount|saving|deposit/i.test(k)) continue;
+      if (typeof v === 'string' || typeof v === 'number') {
+        const str = String(v);
+        const mFor = str.match(/\$([\d,]+(?:\.\d+)?)\s*(?:total\s*)?for\s*(\d+)\s*nights?/i);
+        if (mFor) { const r = clamp(Number(mFor[1].replace(/,/g, '')) / Math.max(1, Number(mFor[2]))); if (r) return r; }
+        const num = parseDollarNum(v);
+        if (Number.isFinite(num) && num >= 100) {
+          const perN = /total|base/i.test(k) || isTotalQual ? num / n : num;
+          const r = clamp(perN);
+          if (r) return r;
+        }
+      } else if (v && typeof v === 'object') {
+        const found = scanObj(v, depth + 1);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  return scanObj(it.price) || scanObj(it.pricing) || null;
+}
+
 export async function fetchApifyCompRates(token, comps, today) {
-  const urls = (comps || []).filter((c) => c.airbnb_url && c.status === 'active').map((c) => c.airbnb_url);
-  if (!urls.length) return [];
+  const active = (comps || []).filter((c) => c.airbnb_url && c.status === 'active');
+  if (!active.length) return { items: [], diag: { passes: [], sample_unpriced: null } };
+
   const t = Math.floor(Date.parse(today + 'T00:00:00Z') / 86400000);
   const dow = (t + 4) % 7;
   const fri = t + ((5 - dow + 7) % 7 || 7); // upcoming Friday
-  const checkIn = new Date(fri * 86400000).toISOString().slice(0, 10);
-  const checkOut = new Date((fri + 2) * 86400000).toISOString().slice(0, 10);
-  const actors = [
-    {
-      id: 'tri_angle~airbnb-rooms-urls-scraper',
-      body: { startUrls: urls.map((url) => ({ url })), checkIn, checkOut, currency: 'USD', locale: 'en-US' },
-    },
-    {
-      id: 'curious_coder~airbnb-scraper',
-      body: { urls, checkIn, checkOut, currency: 'USD' },
-    },
+  const iso = (d) => new Date(d * 86400000).toISOString().slice(0, 10);
+
+  // Progressive weekend windows: 2-night this weekend, 3-night next weekend, 4-night early next month (clears bookings & min-stays).
+  const windows = [
+    { label: 'this_wknd_2n', checkIn: iso(fri), checkOut: iso(fri + 2), nights: 2 },
+    { label: 'next_wknd_3n', checkIn: iso(fri + 7), checkOut: iso(fri + 10), nights: 3 },
+    { label: 'future_wknd_4n', checkIn: iso(fri + 28), checkOut: iso(fri + 32), nights: 4 },
   ];
-  let items = null;
-  let lastErr = null;
-  for (const act of actors) {
-    try {
-      const u = `https://api.apify.com/v2/acts/${act.id}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}&timeout=50&memory=512`;
-      const res = await postJSON(u, act.body, {}, 55000);
-      if (Array.isArray(res) && res.length) { items = res; break; }
-    } catch (e) {
-      lastErr = e;
+
+  const byId = new Map();
+  let remaining = active.map((c) => ({ id: String(c.comp_id), url: c.airbnb_url }));
+  let usedActor = null;
+  const passes = [];
+  let sampleUnpriced = null;
+
+  for (const win of windows) {
+    if (!remaining.length) break;
+    const urls = remaining.map((r) => r.url);
+    const actors = [
+      {
+        id: 'tri_angle~airbnb-rooms-urls-scraper',
+        body: { startUrls: urls.map((url) => ({ url })), checkIn: win.checkIn, checkOut: win.checkOut, currency: 'USD', locale: 'en-US', adults: 2 },
+      },
+      {
+        id: 'curious_coder~airbnb-scraper',
+        body: { urls, checkIn: win.checkIn, checkOut: win.checkOut, currency: 'USD' },
+      },
+    ];
+    let rawItems = null;
+    let lastErr = null;
+    for (const act of actors) {
+      try {
+        const u = `https://api.apify.com/v2/acts/${act.id}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}&timeout=45&memory=512`;
+        const res = await postJSON(u, act.body, {}, 50000);
+        if (Array.isArray(res) && res.length) { rawItems = res; usedActor = act.id; break; }
+      } catch (e) {
+        lastErr = e;
+      }
     }
+    if (!rawItems) {
+      passes.push({ window: win.label, checkIn: win.checkIn, nights: win.nights, requested: urls.length, returned: 0, priced: 0, error: lastErr?.message || 'no items' });
+      continue;
+    }
+    let passPriced = 0;
+    for (const it of rawItems) {
+      const rawUrl = String(it.url || it.roomUrl || it.listingUrl || '');
+      const m = /\/rooms\/(\d+)/.exec(rawUrl);
+      const id = String(it.id || it.roomId || (m ? m[1] : ''));
+      if (!id) continue;
+      const rate = extractApifyNightlyPrice(it, win.nights);
+      if (rate != null) {
+        passPriced++;
+        if (!byId.has(id) || byId.get(id).weekend_rate == null) {
+          byId.set(id, { comp_id: id, as_of: today, weekend_rate: rate, check_in: win.checkIn, check_out: win.checkOut, window: win.label });
+        }
+      } else {
+        if (!byId.has(id)) byId.set(id, { comp_id: id, as_of: today, weekend_rate: null, check_in: win.checkIn, check_out: win.checkOut, window: win.label });
+        if (!sampleUnpriced) {
+          sampleUnpriced = {
+            id,
+            window: win.label,
+            keys: Object.keys(it).slice(0, 25),
+            price: it.price !== undefined ? JSON.stringify(it.price).slice(0, 280) : null,
+            pricing: it.pricing !== undefined ? JSON.stringify(it.pricing).slice(0, 280) : null,
+          };
+        }
+      }
+    }
+    passes.push({ window: win.label, checkIn: win.checkIn, nights: win.nights, requested: urls.length, returned: rawItems.length, priced: passPriced });
+    remaining = remaining.filter((r) => !(byId.get(r.id) && byId.get(r.id).weekend_rate != null));
   }
-  if (!items) throw lastErr || new Error('Apify comp scraper returned no items');
-  const out = [];
-  for (const it of items) {
-    const rawUrl = String(it.url || it.roomUrl || it.listingUrl || '');
-    const m = /\/rooms\/(\d+)/.exec(rawUrl);
-    const id = String(it.id || it.roomId || (m ? m[1] : ''));
-    if (!id) continue;
-    const rawPrice = it.price?.rate ?? it.pricing?.rate?.amount ?? it.nightlyPrice ?? it.price?.amount ?? it.price;
-    const numPrice = typeof rawPrice === 'number'
-      ? rawPrice
-      : (typeof rawPrice === 'string' ? Number(rawPrice.replace(/[^0-9.]/g, '')) : NaN);
-    const weekendRate = Number.isFinite(numPrice) && numPrice > 50 && numPrice < 10000 ? Math.round(numPrice) : null;
-    out.push({ comp_id: id, as_of: today, weekend_rate: weekendRate, check_in: checkIn, check_out: checkOut });
-  }
-  return out;
+
+  return {
+    items: [...byId.values()],
+    diag: { actor: usedActor, passes, sample_unpriced: remaining.length ? sampleUnpriced : null },
+  };
 }
 
 // CDOT Live Traffic (I-70 Mountain Corridor + CO-9 + US-285) via COtrip API + Keyless CDOT ArcGIS OTIS TrafficStations.

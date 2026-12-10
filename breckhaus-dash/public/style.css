@@ -43,7 +43,12 @@ section>.card,section>.grid{margin-bottom:12px}section>:last-child{margin-bottom
 .moves li{counter-increment:m;position:relative;padding:8px 0 8px 34px;border-bottom:1px solid var(--line);font-size:14.5px;line-height:1.35}.moves li:last-child{border:0;padding-bottom:0}
 .moves li:before{content:counter(m);position:absolute;left:0;top:8px;width:24px;height:24px;border-radius:50%;background:var(--card2);color:var(--ac);font-weight:800;font-size:13px;text-align:center;line-height:24px}
 .moves .why{margin-top:2px;font-size:13px;color:var(--mut)}.num{color:var(--ac);font-weight:650}
-.fl{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}.fl:last-child{border:0}.ft{flex:1;font-size:14px}.ft .lab{font-size:12.5px;margin-top:2px}
+.flist{list-style:none;max-height:220px;overflow-y:auto;display:grid;gap:0}
+.fli{display:flex;gap:8px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--line);font-size:13.5px;line-height:1.32}.fli:last-child{border:0;padding-bottom:0}
+.fdot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--mut);transform:translateY(-1px)}
+.fli.high .fdot{background:var(--r)}.fli.med .fdot{background:var(--w)}.fli.low .fdot{background:var(--ac)}
+.fli.high .ft b{color:#fecaca}
+.fl{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}.fl:last-child{border:0}.ft{flex:1;font-size:13.5px}.ft .lab{font-size:12.5px}
 .fl.high .ft b{color:#fecaca}
 .fb{display:flex;flex-direction:column;gap:5px;width:84px}
 .done{font-size:12.5px;color:var(--mut);margin-top:8px}

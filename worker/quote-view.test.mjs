@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { cachedEntry, formatUsdFromCents, priceDisplayMode, quoteView } from "./quote-view.js";
+import { cachedEntry, formatUsdFromCents, likelyStayLengths, priceDisplayMode, quoteView } from "./quote-view.js";
 
 const worker = fs.readFileSync(new URL("./breckhaus-basecamp-test.js", import.meta.url), "utf8");
 const source = fs.readFileSync(new URL("./quote-view.js", import.meta.url), "utf8");
@@ -9,11 +9,16 @@ assert.ok(worker.includes(inlined), "worker must keep the same quote rules as qu
 
 const literal = worker.match(/const V303_RESERVE_INJECT = ("(?:\\.|[^"\\])*");/)[1];
 const inject = JSON.parse(literal);
-for (const name of ["cachedEntry", "priceDisplayMode"]) {
+for (const name of ["cachedEntry", "priceDisplayMode", "likelyStayLengths"]) {
   const mod = source.match(new RegExp(`function ${name}[\\s\\S]*?\\n\\}`))[0];
   const client = inject.match(new RegExp(`function ${name}[\\s\\S]*?\\n  \\}`))[0].replace(/^  /gm, "");
   assert.equal(client, mod, name + " in the reserve dialog must match quote-view.js");
 }
+
+assert.deepEqual(likelyStayLengths(2), [2, 3, 7]);
+assert.deepEqual(likelyStayLengths(3), [3, 7]);
+assert.deepEqual(likelyStayLengths(7), [7]);
+assert.deepEqual(likelyStayLengths(0), [1, 3, 7]);
 
 assert.equal(formatUsdFromCents(19800), "$198.00");
 assert.equal(formatUsdFromCents(265614), "$2,656.14");

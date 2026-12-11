@@ -26,6 +26,10 @@ let CAL_CYCLE = null; // selected Oct–Sep annual cycle start year (null -> aut
 let CAL_OFFSET = null; // 0..9 within selected 12-month Oct–Sep cycle (null -> cycle default_offset)
 let CAL_STAY = { checkin: null, checkout: null, adults: 2, children: 0, msg: '', initialized: false };
 let CAL_QUOTE = { key: '', state: 'idle', quote: null, checkoutUrl: '', msg: '', seq: 0 };
+const CAL_QUOTE_MEMO = new Map();
+const CAL_QUOTE_FLIGHTS = new Map();
+const CAL_QUOTE_MEMO_MS = 45000;
+let CAL_HOVER_TIMER = 0;
 
 function fmtUsdCents(cents) {
   const n = Math.round(Number(cents));
@@ -53,13 +57,29 @@ function warmHospitableCheckout(url) {
   if (!$('#bh-cal-pc')) {
     const dp = document.createElement('link'); dp.id = 'bh-cal-dp'; dp.rel = 'dns-prefetch'; dp.href = 'https://booking.hospitable.com';
     const pc = document.createElement('link'); pc.id = 'bh-cal-pc'; pc.rel = 'preconnect'; pc.href = 'https://booking.hospitable.com'; pc.crossOrigin = '';
-    document.head.appendChild(dp); document.head.appendChild(pc);
+    const fpc = document.createElement('link'); fpc.id = 'bh-cal-fpc'; fpc.rel = 'preconnect'; fpc.href = 'https://cdn.fonts.net'; fpc.crossOrigin = '';
+    document.head.appendChild(dp); document.head.appendChild(pc); document.head.appendChild(fpc);
   }
   const prev = $('#bh-cal-pf');
-  if (!url) { if (prev && prev.parentNode) prev.parentNode.removeChild(prev); return; }
+  const prevSp = $('#bh-cal-spec');
+  if (!url) {
+    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+    if (prevSp && prevSp.parentNode) prevSp.parentNode.removeChild(prevSp);
+    return;
+  }
   const pf = prev || Object.assign(document.createElement('link'), { id: 'bh-cal-pf', rel: 'prefetch', as: 'document' });
   pf.href = url;
   if (!prev) document.head.appendChild(pf);
+  try {
+    if (typeof HTMLScriptElement === 'function' && HTMLScriptElement.supports && HTMLScriptElement.supports('speculationrules')) {
+      if (prevSp && prevSp.parentNode) prevSp.parentNode.removeChild(prevSp);
+      const sp = document.createElement('script');
+      sp.id = 'bh-cal-spec';
+      sp.type = 'speculationrules';
+      sp.textContent = JSON.stringify({ prefetch: [{ source: 'list', urls: [url], eagerness: 'immediate' }] });
+      document.head.appendChild(sp);
+    }
+  } catch {}
 }
 
 function calDayMap() {
@@ -85,6 +105,53 @@ function redrawCalendar() {
   if (sec) sec.outerHTML = P.calendar();
 }
 
+function getCalMemo(key) {
+  const m = CAL_QUOTE_MEMO.get(key);
+  if (!m || !m.quote || Date.now() - m.at >= CAL_QUOTE_MEMO_MS || !calQuoteAddsUp(m.quote)) return null;
+  return m;
+}
+
+function requestCalQuoteRaw(key) {
+  if (CAL_QUOTE_FLIGHTS.has(key)) return CAL_QUOTE_FLIGHTS.get(key);
+  const [checkin, checkout, adults, children] = key.split('|');
+  const qUrl = `/api/quote?checkin=${encodeURIComponent(checkin)}&checkout=${encodeURIComponent(checkout)}&adults=${encodeURIComponent(adults)}&children=${encodeURIComponent(children)}`;
+  const p = fetch(qUrl, { method: 'GET', cache: 'no-store', credentials: 'same-origin', headers: { accept: 'application/json' } })
+    .then(async (r) => {
+      if (r.status === 401) { location.href = '/login'; return { auth: true }; }
+      const j = await r.json().catch(() => ({ ok: false }));
+      const q = j && j.ok === true ? j.quote : null;
+      if (q && q.checkin === checkin && q.checkout === checkout && String(q.adults) === adults && String(q.children) === children && calQuoteAddsUp(q)) {
+        if (CAL_QUOTE_MEMO.size >= 8) CAL_QUOTE_MEMO.delete(CAL_QUOTE_MEMO.keys().next().value);
+        const entry = { quote: q, checkoutUrl: j.checkout_url || '', at: Date.now() };
+        CAL_QUOTE_MEMO.set(key, entry);
+        return { ok: true, ...entry };
+      }
+      return { ok: false, msg: (j && j.error === 'dates_unavailable' && j.message) ? j.message : 'Could not confirm the live Hospitable checkout price right now.' };
+    })
+    .catch(() => ({ ok: false, msg: 'Could not reach Hospitable live quote right now.' }))
+    .finally(() => { if (CAL_QUOTE_FLIGHTS.get(key) === p) CAL_QUOTE_FLIGHTS.delete(key); });
+  CAL_QUOTE_FLIGHTS.set(key, p);
+  return p;
+}
+
+function speculateCalCheckout(dateStr) {
+  if (!CAL_STAY.checkin || CAL_STAY.checkout || !dateStr || dateStr <= CAL_STAY.checkin) return;
+  const days = calDayMap();
+  const startInfo = days.get(CAL_STAY.checkin);
+  const endInfo = days.get(dateStr);
+  if (!endInfo || endInfo.is_past || endInfo.closed_checkout) return;
+  const sMs = Date.parse(`${CAL_STAY.checkin}T00:00:00Z`), eMs = Date.parse(`${dateStr}T00:00:00Z`);
+  const nights = Math.round((eMs - sMs) / 864e5);
+  if (nights < ((startInfo && startInfo.min_stay) || 2)) return;
+  for (let k = 0; k < nights; k++) {
+    const di = days.get(new Date(sMs + k * 864e5).toISOString().slice(0, 10));
+    if (!di || di.state !== 'open') return;
+  }
+  const key = `${CAL_STAY.checkin}|${dateStr}|${CAL_STAY.adults}|${CAL_STAY.children}`;
+  if (getCalMemo(key) || CAL_QUOTE_FLIGHTS.has(key)) return;
+  requestCalQuoteRaw(key);
+}
+
 async function fetchCalQuote(force = false) {
   const key = calStayKey();
   if (!key) {
@@ -94,33 +161,26 @@ async function fetchCalQuote(force = false) {
     return;
   }
   if (!force && CAL_QUOTE.key === key && (CAL_QUOTE.state === 'loading' || CAL_QUOTE.state === 'ready')) return;
+  if (!force) {
+    const memo = getCalMemo(key);
+    if (memo) {
+      CAL_QUOTE = { key, state: 'ready', quote: memo.quote, checkoutUrl: memo.checkoutUrl, msg: '', seq: CAL_QUOTE.seq + 1 };
+      warmHospitableCheckout(memo.checkoutUrl);
+      redrawCalendar();
+      return;
+    }
+  }
   const seq = ++CAL_QUOTE.seq;
   CAL_QUOTE = { key, state: 'loading', quote: null, checkoutUrl: '', msg: '', seq };
   warmHospitableCheckout('');
   redrawCalendar();
-  const qUrl = `/api/quote?checkin=${encodeURIComponent(CAL_STAY.checkin)}&checkout=${encodeURIComponent(CAL_STAY.checkout)}&adults=${CAL_STAY.adults}&children=${CAL_STAY.children}`;
-  try {
-    const r = await fetch(qUrl, { method: 'GET', cache: 'no-store', credentials: 'same-origin', headers: { accept: 'application/json' } });
-    if (r.status === 401) { location.href = '/login'; return; }
-    const j = await r.json().catch(() => ({ ok: false }));
-    if (seq !== CAL_QUOTE.seq || key !== calStayKey()) return;
-    const q = j && j.ok === true ? j.quote : null;
-    if (q && q.checkin === CAL_STAY.checkin && q.checkout === CAL_STAY.checkout && Number(q.adults) === CAL_STAY.adults && Number(q.children) === CAL_STAY.children && calQuoteAddsUp(q)) {
-      CAL_QUOTE = { key, state: 'ready', quote: q, checkoutUrl: j.checkout_url || '', msg: '', seq };
-      warmHospitableCheckout(j.checkout_url || '');
-    } else {
-      CAL_QUOTE = {
-        key,
-        state: 'error',
-        quote: null,
-        checkoutUrl: '',
-        msg: (j && j.error === 'dates_unavailable' && j.message) ? j.message : 'Could not confirm the live Hospitable checkout price right now.',
-        seq,
-      };
-    }
-  } catch {
-    if (seq !== CAL_QUOTE.seq || key !== calStayKey()) return;
-    CAL_QUOTE = { key, state: 'error', quote: null, checkoutUrl: '', msg: 'Could not reach Hospitable live quote right now.', seq };
+  const out = await requestCalQuoteRaw(key);
+  if (!out || out.auth || seq !== CAL_QUOTE.seq || key !== calStayKey()) return;
+  if (out.ok) {
+    CAL_QUOTE = { key, state: 'ready', quote: out.quote, checkoutUrl: out.checkoutUrl, msg: '', seq };
+    warmHospitableCheckout(out.checkoutUrl);
+  } else {
+    CAL_QUOTE = { key, state: 'error', quote: null, checkoutUrl: '', msg: out.msg, seq };
   }
   redrawCalendar();
 }
@@ -163,7 +223,7 @@ function pickCalDay(dateStr) {
       return;
     }
     CAL_STAY.checkout = dateStr;
-    fetchCalQuote(true);
+    fetchCalQuote(false);
     return;
   }
   if (info.state !== 'open') return;
@@ -518,12 +578,12 @@ const P = {
           </div>
         </div>`
       : CAL_QUOTE.state === 'loading'
-        ? '<div class="lab">Loading live Hospitable checkout quote…</div>'
+        ? ''
         : CAL_QUOTE.state === 'error'
           ? `<div class="calqmsg">${esc(CAL_QUOTE.msg || 'Could not confirm live Hospitable checkout price right now.')}</div>`
           : '<div class="lab">Select check-in and check-out dates above to inspect Hospitable’s live checkout breakdown (nightly subtotal, cleaning fee, discounts, service fee, estimated taxes, total, and refundable security deposit).</div>';
 
-    const checkoutMirrorHtml = `<div class="calqbox" id="cal-quote-box">
+    const checkoutMirrorHtml = `<div class="calqbox" id="cal-quote-box"${CAL_QUOTE.state === 'loading' ? ' aria-busy="true"' : ''}>
       <div class="calqhd">
         <div class="calqtitle">
           <b>Hospitable Checkout Mirror</b>
@@ -1274,6 +1334,19 @@ document.addEventListener('click', async (e) => {
     if (er.message !== 'login') console.error(er.message);
   }
 });
+document.addEventListener('pointerdown', (e) => {
+  const dayEl = e.target && e.target.closest && e.target.closest('[data-calday]');
+  if (dayEl) speculateCalCheckout(dayEl.dataset.calday);
+}, { passive: true });
+document.addEventListener('pointerover', (e) => {
+  clearTimeout(CAL_HOVER_TIMER);
+  if (!CAL_STAY.checkin || CAL_STAY.checkout) return;
+  const dayEl = e.target && e.target.closest && e.target.closest('[data-calday]');
+  if (dayEl && dayEl.dataset.calday > CAL_STAY.checkin) {
+    const ds = dayEl.dataset.calday;
+    CAL_HOVER_TIMER = setTimeout(() => speculateCalCheckout(ds), 140);
+  }
+}, { passive: true });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
   const dayEl = e.target && e.target.closest && e.target.closest('[data-calday]');

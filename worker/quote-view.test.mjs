@@ -127,11 +127,17 @@ test("Reserve dialog keeps text at 14px or larger", () => {
 });
 
 test("Reserve dialog preconnects and prefetches the prepared Hospitable checkout URL", () => {
-  assert.match(inject, /rel='preconnect'.*https:\/\/booking\.hospitable\.com/);
-  assert.match(inject, /rel='dns-prefetch'.*https:\/\/booking\.hospitable\.com/);
+  assert.match(inject, /'preconnect','https:\/\/booking\.hospitable\.com'/);
+  assert.match(inject, /'dns-prefetch','https:\/\/booking\.hospitable\.com'/);
+  assert.match(inject, /'preconnect','https:\/\/cdn\.fonts\.net'/);
   assert.match(inject, /rel='prefetch'.*as='document'/);
   assert.match(inject, /type='speculationrules'/);
+  assert.match(inject, /eagerness:'immediate'/);
+  assert.match(inject, /window\.navigation\.navigate/);
+  assert.match(inject, /speculateCheckout/);
+  assert.match(inject, /getMemoQuote/);
   assert.match(inject, /refreshQuote\(false, true\)/);
   assert.match(inject, /clearPreparedCheckout\(\)/);
   assert.match(inject, /if\(quote\.timer && quote\.key===key\)/);
+  assert.equal(/Getting the live price/i.test(inject), false, "quote fetch should run silently with no loading copy");
 });

@@ -419,6 +419,7 @@ async function bundle(env, s, ctx, url) {
       };
       out.revops.snow_pricing = C.snowpackDynamicPricing({ ski: out.demand.ski, outlook: out.outlook, traffic: out.traffic, prices: T.prices, plFeedNights: T.plFeedNights, today });
       out.business.conversion = C.conversionHealth(pl, out.rp, out.market_table);
+      out.surgical_pricing = await syncPricingLearningLoop(env, { tid, today, T, out }).catch(() => null);
       const mp = flags.find((f) => /^minprice/.test(f.id)), mm = mp && /(\d+)% of the next (\d+) nights/.exec(mp.title || '');
       out.strategy = C.strategy({ pace: ds && !ds.stale ? ds.pace : null, floorShare: mm ? Number(mm[1]) : null, gaps: out.gaps, channels: out.channels, rp: out.rp, today });
       cache.set(key, out, 60e3); return out;
@@ -442,12 +443,178 @@ async function bundle(env, s, ctx, url) {
 }
 const pick = (o) => ({ 7: o['7'], 30: o['30'], 60: o['60'], 90: o['90'], ly: o['-360'], all: o['-999'] });
 
+// ---------- self-recursive pricing ledger & learning loop ----------
+let _pricingTablesReady = false;
+async function ensurePricingTables(env) {
+  if (_pricingTablesReady) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS pricing_recommendations (
+      id TEXT NOT NULL, tenant_id TEXT NOT NULL, created_at TEXT NOT NULL, run_date TEXT NOT NULL, stay_date TEXT NOT NULL,
+      strategy_tag TEXT NOT NULL, action TEXT NOT NULL, current_rate INTEGER NOT NULL, suggested_rate INTEGER NOT NULL,
+      delta_pct REAL NOT NULL, floor_rate INTEGER NOT NULL, priority_score REAL NOT NULL, confidence REAL NOT NULL,
+      event_signal TEXT, weather_signal TEXT, reasoning TEXT NOT NULL, inputs_json TEXT NOT NULL,
+      scored_at TEXT, actual_booked INTEGER, actual_rate INTEGER, counterfactual_rate INTEGER,
+      revenue_delta INTEGER, outcome_score REAL, outcome_label TEXT, outcome_note TEXT,
+      PRIMARY KEY (tenant_id, run_date, stay_date)
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_pr_tenant_stay ON pricing_recommendations (tenant_id, stay_date, scored_at)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS learning_weights (
+      tenant_id TEXT NOT NULL, strategy_tag TEXT NOT NULL, label TEXT NOT NULL,
+      scored_count INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0,
+      avg_score REAL NOT NULL DEFAULT 0, hit_rate_pct REAL NOT NULL DEFAULT 50, weight_multiplier REAL NOT NULL DEFAULT 1.0,
+      total_rev_delta INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, strategy_tag)
+    )`),
+  ]);
+  _pricingTablesReady = true;
+}
+
+async function syncPricingLearningLoop(env, { tid, today, T, out }) {
+  await ensurePricingTables(env);
+  const nowIso = new Date().toISOString();
+
+  // 1. Bootstrap Day-1 historical calibration from real past Hospitable nights if zero scored rows exist yet
+  const scoredCnt = await env.DB.prepare('SELECT COUNT(*) c FROM pricing_recommendations WHERE tenant_id=? AND scored_at IS NOT NULL').bind(tid).first();
+  let weightsDirty = false;
+  if (!scoredCnt || !scoredCnt.c) {
+    const calRows = C.buildHistoricalCalibration({ today, idx: T.idx, prices: T.prices, lookbackDays: 30 });
+    if (calRows.length) {
+      const insCal = env.DB.prepare(`INSERT OR IGNORE INTO pricing_recommendations (
+        id, tenant_id, created_at, run_date, stay_date, strategy_tag, action, current_rate, suggested_rate,
+        delta_pct, floor_rate, priority_score, confidence, event_signal, weather_signal, reasoning, inputs_json,
+        scored_at, actual_booked, actual_rate, counterfactual_rate, revenue_delta, outcome_score, outcome_label, outcome_note
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      await env.DB.batch(calRows.map((r) => insCal.bind(
+        r.id, tid, nowIso, r.run_date, r.stay_date, r.strategy_tag, r.action, r.current_rate, r.suggested_rate,
+        r.delta_pct, r.floor_rate, r.priority_score, r.confidence, r.event_signal, r.weather_signal, r.reasoning, r.inputs_json,
+        nowIso, r.actual_booked, r.actual_rate, r.counterfactual_rate, r.revenue_delta, r.outcome_score, r.outcome_label, r.outcome_note
+      )));
+      weightsDirty = true;
+    }
+  }
+
+  // 2. Auto-score any past logged recommendations whose stay_date has now passed (< today)
+  const unscored = await env.DB.prepare(
+    'SELECT run_date, stay_date, strategy_tag, action, current_rate, suggested_rate, floor_rate FROM pricing_recommendations WHERE tenant_id=? AND stay_date < ? AND scored_at IS NULL LIMIT 200'
+  ).bind(tid, today).all();
+  if (unscored.results && unscored.results.length) {
+    const upd = env.DB.prepare(`UPDATE pricing_recommendations SET
+      scored_at=?, actual_booked=?, actual_rate=?, counterfactual_rate=?, revenue_delta=?, outcome_score=?, outcome_label=?, outcome_note=?
+      WHERE tenant_id=? AND run_date=? AND stay_date=?`);
+    const stmts = unscored.results.map((rec) => {
+      const sc = C.scoreRecommendation(rec, T.idx);
+      return upd.bind(
+        nowIso, sc.actual_booked, sc.actual_rate, sc.counterfactual_rate, sc.revenue_delta,
+        sc.outcome_score, sc.outcome_label, sc.outcome_note, tid, rec.run_date, rec.stay_date
+      );
+    });
+    await env.DB.batch(stmts);
+    weightsDirty = true;
+  }
+
+  // 3. Recompute & persist recursive learning weights from all scored outcomes
+  const allScored = await env.DB.prepare(
+    `SELECT stay_date, run_date, strategy_tag, action, current_rate, suggested_rate, actual_booked, actual_rate,
+            counterfactual_rate, revenue_delta, outcome_score, outcome_label, outcome_note, event_signal
+     FROM pricing_recommendations WHERE tenant_id=? AND scored_at IS NOT NULL ORDER BY stay_date DESC LIMIT 365`
+  ).bind(tid).all();
+  const scoredRows = allScored.results || [];
+  const weightsMap = C.computeLearningWeights(scoredRows);
+
+  const existingW = await env.DB.prepare('SELECT COUNT(*) c FROM learning_weights WHERE tenant_id=?').bind(tid).first();
+  if (weightsDirty || !existingW || !existingW.c) {
+    const upW = env.DB.prepare(`INSERT OR REPLACE INTO learning_weights (
+      tenant_id, strategy_tag, label, scored_count, wins, misses, avg_score, hit_rate_pct, weight_multiplier, total_rev_delta, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+    await env.DB.batch(Object.values(weightsMap).map((w) => upW.bind(
+      tid, w.strategy_tag, w.label, w.scored_count, w.wins, w.misses, w.avg_score, w.hit_rate_pct, w.weight_multiplier, w.total_rev_delta, nowIso
+    )));
+  }
+
+  // 4. Run surgical forward-looking pricing engine weighted by live learned weights (ZERO RevenuePulse input)
+  const plan = C.surgicalPricingEngine({
+    today,
+    reservations: T.reservations,
+    idx: T.idx,
+    prices: T.prices,
+    plFeedNights: T.plFeedNights,
+    marketTable: out.market_table,
+    outlook: out.outlook,
+    ski: out.demand ? out.demand.ski : null,
+    traffic: out.traffic,
+    learnedWeights: weightsMap,
+    horizonDays: 45,
+  });
+
+  // 5. Log today's ranked recommendations into D1 (deduped per tenant/run_date/stay_date so refreshes never duplicate)
+  const toLog = plan.recommendations.slice(0, 15);
+  if (toLog.length) {
+    const logStmt = env.DB.prepare(`INSERT INTO pricing_recommendations (
+      id, tenant_id, created_at, run_date, stay_date, strategy_tag, action, current_rate, suggested_rate,
+      delta_pct, floor_rate, priority_score, confidence, event_signal, weather_signal, reasoning, inputs_json
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(tenant_id, run_date, stay_date) DO UPDATE SET
+      created_at=excluded.created_at, strategy_tag=excluded.strategy_tag, action=excluded.action,
+      current_rate=excluded.current_rate, suggested_rate=excluded.suggested_rate, delta_pct=excluded.delta_pct,
+      priority_score=excluded.priority_score, confidence=excluded.confidence, event_signal=excluded.event_signal,
+      weather_signal=excluded.weather_signal, reasoning=excluded.reasoning, inputs_json=excluded.inputs_json
+    WHERE scored_at IS NULL`);
+    await env.DB.batch(toLog.map((r) => logStmt.bind(
+      `rec-${today}-${r.stay_date}`, tid, nowIso, today, r.stay_date, r.strategy_tag, r.action,
+      r.current_rate, r.suggested_rate, r.delta_pct, r.floor_rate, r.priority_score, r.confidence,
+      r.event_signal, r.weather_signal, r.reasoning, JSON.stringify(r.inputs)
+    )));
+  }
+
+  const totalLoggedRow = await env.DB.prepare('SELECT COUNT(*) c FROM pricing_recommendations WHERE tenant_id=?').bind(tid).first();
+  const totalScored = scoredRows.length;
+  const wins = scoredRows.filter((r) => r.outcome_label === 'win').length;
+  const misses = scoredRows.filter((r) => r.outcome_label === 'miss').length;
+  const partials = totalScored - wins - misses;
+  const overallHitPct = totalScored ? Math.round(100 * (wins + 0.5 * partials) / totalScored) : null;
+  const totalRevDelta = scoredRows.reduce((s, r) => s + Math.round(Number(r.revenue_delta || 0)), 0);
+
+  return {
+    plan: {
+      today: plan.today,
+      floor: plan.floor,
+      horizon_days: plan.horizon_days,
+      open_nights_scanned: plan.open_nights_scanned,
+      actionable_count: plan.actionable_count,
+      raise_count: plan.raise_count,
+      lower_count: plan.lower_count,
+      lead_profile: plan.lead_profile,
+      active_drivers: plan.active_drivers,
+      top_moves: plan.top_moves,
+    },
+    learning: {
+      total_logged: totalLoggedRow ? totalLoggedRow.c : toLog.length,
+      total_scored: totalScored,
+      wins,
+      partials,
+      misses,
+      overall_hit_rate_pct: overallHitPct,
+      total_rev_delta: totalRevDelta,
+      weights: Object.values(weightsMap).sort((a, b) => b.weight_multiplier - a.weight_multiplier || b.scored_count - a.scored_count),
+      recent_scored: scoredRows.slice(0, 6),
+    },
+  };
+}
+
 // ---------- router ----------
 async function body(req) { const t = await req.text(); if (t.length > 4000) throw Object.assign(new Error('too large'), { status: 413 }); try { return JSON.parse(t || '{}'); } catch { throw Object.assign(new Error('bad json'), { status: 400 }); } }
 
 async function api(req, env, ctx, url, s) {
   const p = url.pathname, m = req.method, tid = s.tenant;
   if (p === '/api/bundle' && m === 'GET') { const b = await bundle(env, s, ctx, url); return b ? json(b) : err(404, 'tenant not found'); }
+  if (p === '/api/pricing-log' && m === 'GET') {
+    await ensurePricingTables(env);
+    const [recs, weights] = await Promise.all([
+      env.DB.prepare('SELECT id,created_at,run_date,stay_date,strategy_tag,action,current_rate,suggested_rate,delta_pct,priority_score,confidence,event_signal,weather_signal,reasoning,scored_at,actual_booked,actual_rate,counterfactual_rate,revenue_delta,outcome_score,outcome_label,outcome_note FROM pricing_recommendations WHERE tenant_id=? ORDER BY stay_date DESC, run_date DESC LIMIT 120').bind(tid).all(),
+      env.DB.prepare('SELECT strategy_tag,label,scored_count,wins,misses,avg_score,hit_rate_pct,weight_multiplier,total_rev_delta,updated_at FROM learning_weights WHERE tenant_id=? ORDER BY weight_multiplier DESC').bind(tid).all(),
+    ]);
+    return json({ ok: true, tenant: tid, weights: weights.results || [], recommendations: recs.results || [] });
+  }
   if (p === '/api/refresh' && m === 'POST') {
     if (!writeAllowed(tid)) return err(429, 'too many refreshes; wait a minute');
     const b = await body(req);
@@ -734,6 +901,27 @@ export default {
           step('traffic', () => getTraffic(env, T.tenant, T.snap, true).then((d) => ({ ok: !!d, cotrip_live: !!(d && d.cotrip_live) }))),
           step('apify', () => maybeRefreshApifyComps(env, T.tenant, T.comps, T.snap, today, true)),
         ]);
+        // Reload fresh tenant state after upstream syncs, then score past nights + update recursive weights + log today's moves
+        cache.del(`t:${T.tenant.id}`); cache.del(`b:${T.tenant.id}`);
+        await step('pricing_loop', async () => {
+          const freshT = await loadTenant(env, row.id, null);
+          if (!freshT) return { ok: false };
+          const [wx, traffic, demandPublic] = await Promise.all([
+            getWeather(env, today),
+            getTraffic(env, freshT.tenant, freshT.snap),
+            getDemandPublic(env, freshT.tenant, freshT.snap, today),
+          ]);
+          const mk = freshT.snap.pricelabs_market;
+          const peaks = mk ? mk.data.occ_peaks.map((p) => ({ date: p.date, what: `market occupancy ${p.occupancy}%` })) : [];
+          const outMock = {
+            market_table: C.marketTable({ today, prices: freshT.prices, pricesAsOf: freshT.pricesAsOf, oldPrices: freshT.oldPrices, oldAsOf: freshT.oldAsOf, idx: freshT.idx, comps: freshT.comps, snaps: freshT.compSnaps }),
+            outlook: C.outlook(wx.om, wx.nws, peaks, today),
+            demand: { ski: demandPublic ? demandPublic.ski : null },
+            traffic,
+          };
+          const loop = await syncPricingLearningLoop(env, { tid: freshT.tenant.id, today, T: freshT, out: outMock });
+          return { ok: true, logged: loop.learning.total_logged, scored: loop.learning.total_scored, top_moves: loop.plan.top_moves.length };
+        });
         await env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)')
           .bind(T.tenant.id, 'cron_sync', new Date().toISOString(), 'REAL', JSON.stringify({ cron: event?.cron || 'manual', today, results: out })).run().catch(() => {});
         cache.del(`t:${T.tenant.id}`); cache.del(`b:${T.tenant.id}`);

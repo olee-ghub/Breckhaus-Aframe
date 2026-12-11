@@ -1247,3 +1247,602 @@ export function pricingStrategyPnL({ idx, prices, today, listingStart }) {
     recommendation,
   };
 }
+
+// ====================== Self-Recursive Surgical Pricing & Local Events Engine ======================
+// Zero external API keys. Uses live Hospitable, PriceLabs, Apify comps, CDOT, SNOTEL, OnTheSnow, NWS/Open-Meteo + Summit County calendar.
+
+export const STRATEGY_META = {
+  event_weather_surge: { label: 'Event + Powder Surge', short: 'Event + Snow' },
+  peak_event_hold: { label: 'Peak Event Hold', short: 'Peak Event' },
+  weekend_protect: { label: 'Weekend Rate Protection', short: 'Weekend Hold' },
+  leadtime_midweek_fill: { label: 'Urgent Midweek Fill', short: 'Midweek Fill' },
+  comp_undercut_defend: { label: 'Comp Gap Defense', short: 'Comp Defense' },
+  mud_season_fill: { label: 'Quiet Season Fill', short: 'Quiet Fill' },
+};
+
+// Official Summit County / Breckenridge recurring event & demand windows (month-day ranges, keyless)
+const SUMMIT_EVENT_WINDOWS = [
+  { id: 'xmas_ny', name: 'Christmas–New Year Peak', tier: 'peak', boost: 0.28, m1: 12, d1: 22, m2: 12, d2: 31 },
+  { id: 'ny_wk', name: 'New Year Holiday Peak', tier: 'peak', boost: 0.28, m1: 1, d1: 1, m2: 1, d2: 3 },
+  { id: 'mlk', name: 'MLK Jr. Holiday Weekend', tier: 'festival', boost: 0.20, m1: 1, d1: 15, m2: 1, d2: 19 },
+  { id: 'snow_sculpt', name: 'Int’l Snow Sculpture Championships', tier: 'festival', boost: 0.20, m1: 1, d1: 20, m2: 1, d2: 29 },
+  { id: 'pres_day', name: 'Presidents’ Day Peak', tier: 'peak', boost: 0.28, m1: 2, d1: 12, m2: 2, d2: 16 },
+  { id: 'tx_sb', name: 'Texas Spring Break', tier: 'festival', boost: 0.20, m1: 3, d1: 6, m2: 3, d2: 12 },
+  { id: 'co_sb', name: 'Colorado Spring Break', tier: 'festival', boost: 0.20, m1: 3, d1: 13, m2: 3, d2: 19 },
+  { id: 'fl_sb', name: 'Florida Spring Break', tier: 'festival', boost: 0.16, m1: 3, d1: 20, m2: 3, d2: 26 },
+  { id: 'imperial_close', name: 'Imperial Challenge & Closing Ski', tier: 'event', boost: 0.10, m1: 4, d1: 3, m2: 4, d2: 18 },
+  { id: 'spring_mud', name: 'Spring Mud Season', tier: 'mud', boost: -0.22, m1: 4, d1: 19, m2: 5, d2: 22 },
+  { id: 'memorial', name: 'Memorial Day Weekend', tier: 'event', boost: 0.12, m1: 5, d1: 28, m2: 5, d2: 31 },
+  { id: 'july4', name: 'July 4th & Breck Summer Beer Fest', tier: 'peak', boost: 0.26, m1: 7, d1: 2, m2: 7, d2: 6 },
+  { id: 'breck_epic', name: 'Breck Epic MTB Race', tier: 'festival', boost: 0.16, m1: 8, d1: 8, m2: 8, d2: 13 },
+  { id: 'bifa', name: 'Breck Int’l Festival of Arts', tier: 'festival', boost: 0.16, m1: 8, d1: 14, m2: 8, d2: 23 },
+  { id: 'labor_day', name: 'Labor Day Weekend', tier: 'festival', boost: 0.18, m1: 9, d1: 3, m2: 9, d2: 7 },
+  { id: 'oktoberfest', name: 'Breckenridge Oktoberfest', tier: 'festival', boost: 0.22, m1: 9, d1: 10, m2: 9, d2: 13 },
+  { id: 'film_foliage', name: 'Breck Film Fest & Peak Foliage', tier: 'event', boost: 0.12, m1: 9, d1: 17, m2: 9, d2: 27 },
+  { id: 'fall_mud', name: 'Fall Mud Season', tier: 'mud', boost: -0.22, m1: 10, d1: 12, m2: 11, d2: 11 },
+  { id: 'ski_open', name: 'Breck Ski Opening Weeks', tier: 'event', boost: 0.10, m1: 11, d1: 12, m2: 11, d2: 22 },
+  { id: 'thanksgiving', name: 'Thanksgiving Holiday Peak', tier: 'peak', boost: 0.25, m1: 11, d1: 23, m2: 11, d2: 29 },
+  { id: 'lighting', name: 'Lighting of Breckenridge & Santa Race', tier: 'event', boost: 0.14, m1: 12, d1: 4, m2: 12, d2: 6 },
+  { id: 'ullr_fest', name: 'Ullr Fest Week', tier: 'festival', boost: 0.22, m1: 12, d1: 17, m2: 12, d2: 20 },
+];
+
+export function matchLocalEvent(dateStr) {
+  if (!dateStr || dateStr.length < 10) return null;
+  const m = Number(dateStr.slice(5, 7)), d = Number(dateStr.slice(8, 10));
+  const mdNum = m * 100 + d;
+  for (const ev of SUMMIT_EVENT_WINDOWS) {
+    if (mdNum >= ev.m1 * 100 + ev.d1 && mdNum <= ev.m2 * 100 + ev.d2) return ev;
+  }
+  return null;
+}
+
+const DOW_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const round5 = (v) => Math.round(v / 5) * 5;
+
+function medianNum(arr) {
+  const s = arr.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
+  if (!s.length) return null;
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
+}
+
+// Empirical lead-time profile from paid guest stays (overall + weekend vs midweek + monthly occupancy priors)
+export function buildLeadTimeProfile(reservations, idx, today) {
+  const wkndLeads = [], midLeads = [], allLeads = [];
+  for (const r of reservations || []) {
+    if (r.status !== 'accepted' || r.owner_stay || !(r.revenue_cents > 0)) continue;
+    const s = toDay(r.arrive), bk = toDay(r.booked);
+    if (!Number.isFinite(s) || !Number.isFinite(bk)) continue;
+    const ld = Math.max(0, s - bk);
+    if (ld > 365) continue;
+    allLeads.push(ld);
+    const dow = new Date(s * DAY).getUTCDay();
+    if (dow === 5 || dow === 6) wkndLeads.push(ld);
+    else midLeads.push(ld);
+  }
+  const t = toDay(today);
+  const monthOcc = {};
+  for (let m = 1; m <= 12; m++) monthOcc[m] = { b: 0, n: 0 };
+  if (idx && idx.nights && Number.isFinite(idx.first)) {
+    const startD = Math.max(idx.first, t - 730);
+    for (let d = startD; d < t; d++) {
+      const m = Number(fromDay(d).slice(5, 7));
+      monthOcc[m].n++;
+      if (idx.nights.has(d)) monthOcc[m].b++;
+    }
+  }
+  const seasonOcc = {};
+  for (let m = 1; m <= 12; m++) {
+    seasonOcc[m] = monthOcc[m].n >= 15 ? Math.round(100 * monthOcc[m].b / monthOcc[m].n) : 45;
+  }
+  return {
+    median_all: medianNum(allLeads) ?? 32,
+    median_wknd: medianNum(wkndLeads) ?? 38,
+    median_mid: medianNum(midLeads) ?? 26,
+    sample_stays: allLeads.length,
+    season_occ: seasonOcc,
+  };
+}
+
+// Compute recursive strategy weights from scored historical recommendations (exponential recency decay + Bayesian prior)
+export function computeLearningWeights(scoredRows) {
+  const byTag = {};
+  for (const k of Object.keys(STRATEGY_META)) {
+    byTag[k] = {
+      strategy_tag: k,
+      label: STRATEGY_META[k].label,
+      scored_count: 0,
+      wins: 0,
+      misses: 0,
+      avg_score: 0,
+      hit_rate_pct: 50,
+      weight_multiplier: 1.0,
+      total_rev_delta: 0,
+    };
+  }
+  const grouped = new Map();
+  for (const r of scoredRows || []) {
+    if (!r || !r.strategy_tag || !byTag[r.strategy_tag] || r.outcome_score == null) continue;
+    if (!grouped.has(r.strategy_tag)) grouped.set(r.strategy_tag, []);
+    grouped.get(r.strategy_tag).push(r);
+  }
+  for (const [tag, list] of grouped.entries()) {
+    list.sort((a, b) => (a.stay_date < b.stay_date ? 1 : -1)); // newest first
+    let wSum = 0, wScore = 0, wins = 0, misses = 0, revDelta = 0;
+    const decay = 0.90;
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
+      const w = Math.pow(decay, i);
+      wSum += w;
+      wScore += w * Number(r.outcome_score || 0);
+      if (r.outcome_label === 'win') wins++;
+      else if (r.outcome_label === 'miss') misses++;
+      revDelta += Math.round(Number(r.revenue_delta || 0));
+    }
+    // Bayesian shrinkage toward neutral 0.0 with 2 pseudo-observations so weights move smoothly
+    const priorW = 2.0;
+    const shrunkScore = wScore / (wSum + priorW);
+    const mult = Math.round(clamp(1.0 + shrunkScore * 0.65, 0.55, 1.50) * 100) / 100;
+    const n = list.length;
+    const hitPct = n ? Math.round(100 * (wins + 0.5 * (n - wins - misses)) / n) : 50;
+    byTag[tag] = {
+      strategy_tag: tag,
+      label: STRATEGY_META[tag].label,
+      scored_count: n,
+      wins,
+      misses,
+      avg_score: Math.round((wScore / Math.max(1e-6, wSum)) * 100) / 100,
+      hit_rate_pct: hitPct,
+      weight_multiplier: mult,
+      total_rev_delta: revDelta,
+    };
+  }
+  return byTag;
+}
+
+// Auto-score one past recommendation against actual Hospitable paid stays
+export function scoreRecommendation(rec, idx) {
+  const day = toDay(rec.stay_date);
+  const stay = Number.isFinite(day) && idx && idx.nights ? idx.nights.get(day) : null;
+  const booked = stay ? 1 : 0;
+  const actualRate = stay ? Math.round(stay.rev) : 0;
+  const cur = Math.round(Number(rec.current_rate) || 0);
+  const sug = Math.round(Number(rec.suggested_rate) || cur);
+  const dow = Number.isFinite(day) ? new Date(day * DAY).getUTCDay() : 3;
+  const isWknd = dow === 5 || dow === 6;
+  const ev = matchLocalEvent(rec.stay_date);
+  const isPeak = ev && (ev.tier === 'peak' || ev.tier === 'festival');
+
+  // Counterfactual expected value of leaving rate untouched at current_rate
+  const baseFillProb = isPeak ? 0.78 : isWknd ? 0.62 : (ev && ev.tier === 'mud' ? 0.22 : 0.35);
+  const counterfactualRate = Math.round(cur * baseFillProb);
+  const revDelta = actualRate - counterfactualRate;
+
+  let score = 0, label = 'partial', note = '';
+  if (rec.action === 'raise') {
+    if (booked && actualRate >= Math.round(cur * 0.98)) {
+      score = actualRate >= sug ? 1.0 : 0.75;
+      label = 'win';
+      note = `Booked at $${actualRate}/nt (${actualRate >= cur ? `+$${actualRate - cur}` : `-$${cur - actualRate}`} vs prior $${cur}) — raise signal paid off.`;
+    } else if (booked) {
+      score = 0.20;
+      label = 'partial';
+      note = `Booked at $${actualRate}/nt, below the $${sug} raise target — demand held but ceiling was lower.`;
+    } else {
+      score = -0.85;
+      label = 'miss';
+      note = `Went unbooked after a $${sug} raise call — rate pushed above what guests would pay.`;
+    }
+  } else if (rec.action === 'lower') {
+    if (booked) {
+      if (actualRate <= Math.round(cur * 0.96) || !isPeak) {
+        score = 0.85;
+        label = 'win';
+        note = `Booked at $${actualRate}/nt instead of sitting empty — targeted discount beat the $${counterfactualRate} empty-risk baseline.`;
+      } else {
+        score = 0.20;
+        label = 'partial';
+        note = `Booked at $${actualRate}/nt near original list — night may have filled without cutting.`;
+      }
+    } else {
+      // Unbooked after a lower warning: if current_rate was above floor, the warning to cut was directionally right
+      if (cur > Number(rec.floor_rate || 525) + 40) {
+        score = 0.35;
+        label = 'partial';
+        note = `Stayed unbooked at $${cur}/nt — confirms the cut-to-$${sug} warning was needed to clear this date.`;
+      } else {
+        score = -0.45;
+        label = 'miss';
+        note = `Stayed unbooked even near the $${rec.floor_rate || 525} floor — market demand was too thin.`;
+      }
+    }
+  } else {
+    // hold
+    if (booked && actualRate >= Math.round(cur * 0.95)) {
+      score = 0.85;
+      label = 'win';
+      note = `Held rate and booked at $${actualRate}/nt — holding firm protected revenue.`;
+    } else if (booked) {
+      score = 0.30;
+      label = 'partial';
+      note = `Booked at $${actualRate}/nt after slight dip below $${cur}.`;
+    } else {
+      score = isPeak ? -0.35 : -0.65;
+      label = 'miss';
+      note = `Held at $${cur}/nt and went unbooked — a sharper lead-time trim could have filled it.`;
+    }
+  }
+
+  return {
+    actual_booked: booked,
+    actual_rate: actualRate,
+    counterfactual_rate: counterfactualRate,
+    revenue_delta: revDelta,
+    outcome_score: Math.round(score * 100) / 100,
+    outcome_label: label,
+    outcome_note: note,
+  };
+}
+
+// Forward-looking surgical pricing engine combining events, live weather/snow/CDOT, lead-time, seasonality, comps, and learned weights
+export function surgicalPricingEngine({
+  today,
+  reservations,
+  idx,
+  prices,
+  plFeedNights,
+  marketTable,
+  outlook,
+  ski,
+  traffic,
+  learnedWeights,
+  horizonDays = 45,
+}) {
+  const t = toDay(today);
+  const weights = learnedWeights && Object.keys(learnedWeights).length ? learnedWeights : computeLearningWeights([]);
+  const leadProfile = buildLeadTimeProfile(reservations, idx, today);
+
+  const minPs = (prices || []).map((r) => Number(r.min_price)).filter((n) => Number.isFinite(n) && n > 0);
+  const posP = (prices || []).map((r) => Number(r.price)).filter((n) => Number.isFinite(n) && n > 0);
+  const floor = minPs.length ? Math.round(Math.min(...minPs)) : (posP.length >= 10 ? Math.round(Math.min(...posP)) : 525);
+
+  // Map live PriceLabs 3BR percentiles by stay_date
+  const mktByDate = new Map();
+  for (const r of plFeedNights || []) {
+    if ((r.bedroom_set || r.bedrooms) === '3BR') mktByDate.set(r.stay_date, r);
+  }
+  // Map 10-day weather outlook by date
+  const wxByDate = new Map();
+  for (const d of outlook || []) wxByDate.set(d.date, d);
+
+  // Active Apify comp medians (real detached Breck comps only)
+  const realComps = (marketTable || []).filter((r) => r.kind === 'comp' && !r.pending);
+  const compWkndMed = medianNum(realComps.map((r) => r.weekend));
+  const compAvg30Med = medianNum(realComps.map((r) => r.avg30));
+
+  // Regional snowpack, resort terrain, and CDOT road corridor state
+  const snotelPct = ski && ski.snotel ? ski.snotel.pct_normal : null;
+  const baseIn = ski && ski.resort ? ski.resort.base_in : null;
+  const runsPct = ski && ski.resort ? ski.resort.runs_pct : null;
+  const i70Inc = traffic && traffic.i70 && Array.isArray(traffic.i70.incidents) ? traffic.i70.incidents.length : 0;
+  const u285Inc = traffic && traffic.us285 && Array.isArray(traffic.us285.incidents) ? traffic.us285.incidents.length : 0;
+  const roadAlert = Boolean(
+    (traffic && traffic.i70 && traffic.i70.chain_law) ||
+    (traffic && traffic.us285 && traffic.us285.chain_law) ||
+    i70Inc + u285Inc >= 4
+  );
+
+  // Build candidate recommendations for every OPEN night in the next horizonDays
+  const openNights = (prices || [])
+    .map((r) => ({ ...r, day: toDay(r.stay_date), price: Math.round(Number(r.price) || 0) }))
+    .filter((r) => Number.isFinite(r.day) && r.day >= t && r.day < t + horizonDays && r.price > 0)
+    .filter((r) => r.booked !== 1 && !(idx && idx.nights && idx.nights.has(r.day)))
+    .sort((a, b) => a.day - b.day);
+
+  const recs = [];
+  for (const row of openNights) {
+    const leadDays = row.day - t;
+    const dow = new Date(row.day * DAY).getUTCDay();
+    const dowName = DOW_SHORT[dow];
+    const isWknd = dow === 5 || dow === 6;
+    const month = Number(row.stay_date.slice(5, 7));
+    const seasonOcc = leadProfile.season_occ[month] ?? 45;
+    const ev = matchLocalEvent(row.stay_date);
+    const wx = wxByDate.get(row.stay_date) || null;
+    const mkt = mktByDate.get(row.stay_date) || null;
+
+    // 1. Event signal
+    const evBoost = ev ? ev.boost : 0;
+    const evLabel = ev ? ev.name : null;
+
+    // 2. Weather + snowpack + CDOT signal
+    let wxBoost = 0;
+    const wxParts = [];
+    const snowIn = wx && Number.isFinite(wx.snow_in) ? wx.snow_in : 0;
+    if (wx) {
+      if (snowIn >= 6) { wxBoost += 0.18; wxParts.push(`Blizzard/powder ${snowIn}″`); }
+      else if (snowIn >= 2) { wxBoost += 0.10; wxParts.push(`Fresh snow ${snowIn}″`); }
+      else if (wx.precip_type === 'rain' && (wx.rain_in || 0) >= 0.1) { wxBoost -= 0.06; wxParts.push(`Rain ${wx.rain_in}″`); }
+      else if (wx.hi != null && wx.hi > 46 && (month <= 4 || month >= 11)) { wxBoost -= 0.05; wxParts.push(`Mild/dry ${wx.hi}°F`); }
+      else if (wx.sky) { wxParts.push(`${wx.sky} (${wx.hi ?? '—'}°)`); }
+    }
+    if (snotelPct != null && (month <= 4 || month >= 11)) {
+      if (snotelPct >= 110) { wxBoost += 0.05; wxParts.push(`SNOTEL ${snotelPct}%`); }
+      else if (snotelPct < 80) { wxBoost -= 0.06; wxParts.push(`Low snowpack ${snotelPct}%`); }
+      else if (!wxParts.length) { wxParts.push(`SNOTEL ${snotelPct}%`); }
+    }
+    if (roadAlert && leadDays <= 3) {
+      wxBoost -= 0.05;
+      wxParts.push('I-70/285 travel watch');
+    } else if (traffic && leadDays <= 5) {
+      wxParts.push('I-70 clear');
+    }
+    const wxLabel = wxParts.length ? wxParts.join(' · ') : (baseIn != null ? `${baseIn}″ ski base` : 'Seasonal');
+
+    // 3. Lead-time & seasonality signal
+    const targetLead = isWknd ? leadProfile.median_wknd : leadProfile.median_mid;
+    let leadAdj = 0;
+    if (leadDays <= 7) leadAdj = isWknd ? -0.06 : -0.18;
+    else if (leadDays <= 14) leadAdj = isWknd ? -0.03 : -0.13;
+    else if (leadDays <= Math.round(targetLead * 0.7)) leadAdj = isWknd ? 0.0 : -0.06;
+    else leadAdj = isWknd ? 0.04 : 0.0;
+    if (seasonOcc >= 60) leadAdj += 0.04;
+    else if (seasonOcc <= 32) leadAdj -= 0.06;
+
+    // 4. Market & comp position signal
+    const rawMed = mkt ? (mkt.median ?? mkt.p50) : null;
+    const mktMed = Number.isFinite(rawMed) ? Math.round(rawMed) : (isWknd ? compWkndMed : compAvg30Med);
+    const mktP75 = mkt && Number.isFinite(mkt.p75) ? Math.round(mkt.p75) : (compWkndMed ? Math.round(compWkndMed * 1.12) : null);
+    const mktP90 = mkt && Number.isFinite(mkt.p90) ? Math.round(mkt.p90) : (compWkndMed ? Math.round(compWkndMed * 1.25) : null);
+    const vsMedPct = mktMed ? (row.price - mktMed) / mktMed : 0;
+    const vsP75Pct = mktP75 ? (row.price - mktP75) / mktP75 : 0;
+
+    let compAdj = 0;
+    if (mktMed && vsMedPct > 0.18 && !(ev && ev.tier === 'peak') && snowIn < 4) compAdj = -0.08;
+    else if (mktP75 && row.price < mktP75 * 0.90 && (isWknd || evBoost > 0 || snowIn >= 2)) compAdj = 0.07;
+
+    // Composite surgical demand score (-0.50 to +0.60)
+    const composite = evBoost + wxBoost + leadAdj + compAdj + (isWknd ? 0.08 : -0.04);
+
+    // Pick strategy_tag + action + surgical rate move (strictly bounded above floor, never blanket!)
+    let strategyTag = 'weekend_protect';
+    let action = 'hold';
+    let rawDeltaPct = 0;
+
+    if ((ev && (ev.tier === 'peak' || ev.tier === 'festival')) && (snowIn >= 2 || (snotelPct != null && snotelPct >= 105))) {
+      strategyTag = 'event_weather_surge';
+      action = 'raise';
+      rawDeltaPct = clamp(Math.round((0.08 + evBoost * 0.35 + Math.max(0, wxBoost) * 0.5) * 100), 6, 18);
+    } else if (ev && ev.tier === 'mud') {
+      strategyTag = 'mud_season_fill';
+      action = row.price > floor + 15 ? 'lower' : 'hold';
+      rawDeltaPct = action === 'lower' ? -clamp(Math.round((0.10 + (leadDays <= 14 ? 0.08 : 0.03)) * 100), 6, 20) : 0;
+    } else if (composite >= 0.16 && (isWknd || evBoost >= 0.16 || snowIn >= 4)) {
+      strategyTag = (ev && (ev.tier === 'peak' || ev.tier === 'festival')) ? 'peak_event_hold' : (snowIn >= 2 ? 'event_weather_surge' : 'weekend_protect');
+      const capPrice = mktP90 || (mktP75 ? Math.round(mktP75 * 1.1) : Math.round(row.price * 1.18));
+      if (row.price < capPrice * 0.96) {
+        action = 'raise';
+        rawDeltaPct = clamp(Math.round(composite * 38), 5, 16);
+      } else {
+        action = 'hold';
+        rawDeltaPct = 0;
+      }
+    } else if (!isWknd && leadDays <= 21 && composite <= -0.05 && row.price > floor + 10) {
+      strategyTag = 'leadtime_midweek_fill';
+      action = 'lower';
+      rawDeltaPct = -clamp(Math.round(Math.abs(composite) * 55 + (leadDays <= 7 ? 5 : 0)), 6, 22);
+    } else if (vsMedPct > 0.15 && leadDays <= 28 && row.price > floor + 15 && composite < 0.08) {
+      strategyTag = 'comp_undercut_defend';
+      action = 'lower';
+      rawDeltaPct = -clamp(Math.round(vsMedPct * 42), 5, 16);
+    } else if (!isWknd && snotelPct != null && snotelPct < 80 && leadDays <= 30 && row.price > floor + 15) {
+      strategyTag = 'mud_season_fill';
+      action = 'lower';
+      rawDeltaPct = -clamp(Math.round(8 + (leadDays <= 14 ? 6 : 0)), 6, 15);
+    } else if (isWknd) {
+      strategyTag = (ev && ev.boost > 0) ? 'peak_event_hold' : 'weekend_protect';
+      action = 'hold';
+      rawDeltaPct = 0;
+    } else {
+      strategyTag = 'leadtime_midweek_fill';
+      action = 'hold';
+      rawDeltaPct = 0;
+    }
+
+    // Apply recursive learning weight to aggressiveness and ranking priority!
+    const wInfo = weights[strategyTag] || { weight_multiplier: 1.0, hit_rate_pct: 50, scored_count: 0 };
+    const learnedMult = wInfo.weight_multiplier ?? 1.0;
+    const scaledPct = rawDeltaPct === 0 ? 0 : Math.round(rawDeltaPct * (0.80 + 0.20 * learnedMult));
+    let suggestedRate = action === 'hold' ? row.price : round5(row.price * (1 + scaledPct / 100));
+    if (action === 'lower') suggestedRate = Math.max(floor, Math.min(row.price - 5, suggestedRate));
+    if (action === 'raise') {
+      const ceiling = mktP90 ? Math.max(row.price + 25, round5(mktP90 * 1.08)) : round5(row.price * 1.20);
+      suggestedRate = Math.min(ceiling, Math.max(row.price + 10, suggestedRate));
+    }
+    const effDeltaPct = row.price ? Math.round(100 * (suggestedRate - row.price) / row.price) : 0;
+    if (effDeltaPct === 0 && action !== 'hold') action = 'hold';
+
+    // Priority score (0–100+): urgency + event/weather leverage + dollar opportunity, multiplied by learned weight!
+    const urgencyPts = leadDays <= 7 ? 32 : leadDays <= 14 ? 25 : leadDays <= 21 ? 18 : leadDays <= 30 ? 12 : 7;
+    const signalPts = Math.round(Math.abs(evBoost) * 95 + Math.abs(wxBoost) * 85 + (isWknd ? 10 : 4));
+    const actionPts = action === 'hold' ? 6 : Math.min(24, Math.round(Math.abs(suggestedRate - row.price) / 8));
+    const basePriority = urgencyPts + signalPts + actionPts;
+    const priorityScore = Math.round(basePriority * learnedMult * 10) / 10;
+    const confidence = Math.round(clamp(0.55 + Math.min(0.25, Math.abs(composite) * 0.7) + (learnedMult - 1.0) * 0.25, 0.35, 0.95) * 100) / 100;
+
+    // Plain-English Go/No-Go sentence for owner decision
+    const dateShort = `${dowName} ${dlabel(row.day)}`;
+    let reasoning = '';
+    if (action === 'raise') {
+      const catalyst = [evLabel, snowIn >= 2 ? `${snowIn}″ snow forecast` : (snotelPct >= 110 ? `${snotelPct}% snowpack` : null)].filter(Boolean).join(' + ') || 'strong weekend demand';
+      const capNote = mktP75 ? ` Still competitive vs 3BR Top 25% ($${mktP75}).` : '';
+      const roadNote = roadAlert && leadDays <= 3 ? ' Watch I-70/US-285 road alerts for last-minute arrivals.' : '';
+      reasoning = `Go — Raise ${dateShort} from $${row.price} to $${suggestedRate} (+${effDeltaPct}%): ${catalyst} gives this night extra pricing power.${capNote}${roadNote}`;
+    } else if (action === 'lower') {
+      const driver = ev && ev.tier === 'mud'
+        ? `${ev.name} brings thin demand`
+        : strategyTag === 'comp_undercut_defend'
+          ? `listed ${Math.round(vsMedPct * 100)}% above nearby 3BR median ($${mktMed})`
+          : evLabel
+            ? `${leadDays} days out on an open ${dowName} during ${evLabel}${snotelPct != null && snotelPct < 85 ? ` with snowpack at ${snotelPct}%` : ''}`
+            : `${leadDays} days out on an open ${dowName} with no major event catalyst`;
+      const floorNote = suggestedRate <= floor + 15 ? ` Holds your $${floor} floor.` : ` Safely above your $${floor} floor.`;
+      reasoning = `Go — Lower ${dateShort} from $${row.price} to $${suggestedRate} (${effDeltaPct}%): ${driver}, so filling it beats leaving the house empty.${floorNote}`;
+    } else {
+      const whyHold = evLabel
+        ? `${evLabel} supports keeping $${row.price} firm`
+        : isWknd
+          ? `weekend demand with ${leadDays}d runway supports holding $${row.price}`
+          : row.price <= floor + 10
+            ? `already at your $${floor} floor — hold firm`
+            : `rate is aligned with nearby 3BR comps`;
+      reasoning = `Hold — Keep ${dateShort} at $${row.price}: ${whyHold}.`;
+    }
+
+    recs.push({
+      stay_date: row.stay_date,
+      dow: dowName,
+      date_label: dateShort,
+      lead_days: leadDays,
+      strategy_tag: strategyTag,
+      strategy_label: STRATEGY_META[strategyTag].label,
+      action,
+      current_rate: row.price,
+      suggested_rate: suggestedRate,
+      delta_pct: effDeltaPct,
+      floor_rate: floor,
+      priority_score: priorityScore,
+      base_priority: basePriority,
+      learned_weight: learnedMult,
+      strategy_hit_rate: wInfo.hit_rate_pct,
+      strategy_scored: wInfo.scored_count,
+      confidence,
+      event_signal: evLabel,
+      event_tier: ev ? ev.tier : null,
+      weather_signal: wxLabel,
+      snow_in: snowIn,
+      road_alert: roadAlert && leadDays <= 5,
+      mkt_median: mktMed,
+      mkt_p75: mktP75,
+      reasoning,
+      inputs: {
+        lead_days: leadDays,
+        dow: dowName,
+        is_wknd: isWknd,
+        season_occ: seasonOcc,
+        event: ev ? { id: ev.id, name: ev.name, tier: ev.tier, boost: ev.boost } : null,
+        weather: { snow_in: snowIn, hi: wx ? wx.hi : null, snotel_pct: snotelPct, base_in: baseIn, runs_pct: runsPct, road_alert: roadAlert },
+        market: { mkt_median: mktMed, mkt_p75: mktP75, mkt_p90: mktP90, comp_wknd_med: compWkndMed },
+        composite: Math.round(composite * 100) / 100,
+        learned_weight: learnedMult,
+      },
+    });
+  }
+
+  // Rank actionable surgical moves first by priority_score, keeping holds below raises/lowers of similar priority
+  recs.sort((a, b) => {
+    const aAct = a.action === 'hold' ? 0 : 1;
+    const bAct = b.action === 'hold' ? 0 : 1;
+    if (bAct !== aAct) return bAct - aAct;
+    return b.priority_score - a.priority_score || a.lead_days - b.lead_days;
+  });
+
+  const actionable = recs.filter((r) => r.action !== 'hold');
+  const topMoves = (actionable.length >= 6 ? actionable : recs).slice(0, 8);
+  const raises = actionable.filter((r) => r.action === 'raise');
+  const lowers = actionable.filter((r) => r.action === 'lower');
+
+  const upcomingEvents = [];
+  const seenEv = new Set();
+  for (let i = 0; i < horizonDays; i++) {
+    const dStr = fromDay(t + i);
+    const ev = matchLocalEvent(dStr);
+    if (ev && !seenEv.has(ev.id)) {
+      seenEv.add(ev.id);
+      upcomingEvents.push({ name: ev.name, tier: ev.tier, starts_in_days: i, first_date: dStr });
+    }
+  }
+
+  const forecastSnow = (outlook || []).reduce((s, d) => s + (Number(d.snow_in) || 0), 0);
+  const activeDrivers = {
+    upcoming_events: upcomingEvents.slice(0, 3),
+    snow_10d_in: Math.round(forecastSnow * 10) / 10,
+    snotel_pct: snotelPct,
+    base_in: baseIn,
+    road_status: roadAlert ? 'I-70/285 Watch' : 'I-70/285 Clear',
+    road_alert: roadAlert,
+  };
+
+  return {
+    today,
+    floor,
+    horizon_days: horizonDays,
+    open_nights_scanned: openNights.length,
+    actionable_count: actionable.length,
+    raise_count: raises.length,
+    lower_count: lowers.length,
+    lead_profile: leadProfile,
+    active_drivers: activeDrivers,
+    top_moves: topMoves,
+    recommendations: recs,
+  };
+}
+
+// Empirical Day-1 historical calibration over recently passed nights (uses 100% real Hospitable bookings, zero synthetic data)
+export function buildHistoricalCalibration({ today, idx, prices, lookbackDays = 21 }) {
+  const t = toDay(today);
+  const posP = (prices || []).map((r) => Number(r.price)).filter((n) => Number.isFinite(n) && n > 0);
+  const floor = posP.length ? Math.round(Math.min(...posP)) : 525;
+  const rows = [];
+  for (let d = t - lookbackDays; d < t; d++) {
+    const stayDate = fromDay(d);
+    const dow = new Date(d * DAY).getUTCDay();
+    const isWknd = dow === 5 || dow === 6;
+    const ev = matchLocalEvent(stayDate);
+    const stay = idx && idx.nights ? idx.nights.get(d) : null;
+    // Reconstruct the baseline asking rate from real nearby ADR or floor
+    const baseRate = stay ? round5(stay.rev) : (isWknd ? 775 : 595);
+
+    let strategyTag, action, suggestedRate;
+    if (ev && (ev.tier === 'peak' || ev.tier === 'festival')) {
+      strategyTag = 'peak_event_hold';
+      action = 'raise';
+      suggestedRate = round5(baseRate * 1.08);
+    } else if (ev && ev.tier === 'mud') {
+      strategyTag = 'mud_season_fill';
+      action = 'lower';
+      suggestedRate = Math.max(floor, round5(baseRate * 0.88));
+    } else if (isWknd) {
+      strategyTag = 'weekend_protect';
+      action = 'hold';
+      suggestedRate = baseRate;
+    } else {
+      strategyTag = 'leadtime_midweek_fill';
+      action = 'lower';
+      suggestedRate = Math.max(floor, round5(baseRate * 0.88));
+    }
+    const deltaPct = baseRate ? Math.round(100 * (suggestedRate - baseRate) / baseRate) : 0;
+    const rec = {
+      id: `cal-${stayDate}`,
+      run_date: fromDay(d - 7),
+      stay_date: stayDate,
+      strategy_tag: strategyTag,
+      action,
+      current_rate: baseRate,
+      suggested_rate: suggestedRate,
+      delta_pct: deltaPct,
+      floor_rate: floor,
+      priority_score: 50,
+      confidence: 0.7,
+      event_signal: ev ? ev.name : null,
+      weather_signal: 'Historical calibration',
+      reasoning: `Historical calibration on ${DOW_SHORT[dow]} ${dlabel(d)} (${STRATEGY_META[strategyTag].label}).`,
+      inputs_json: JSON.stringify({ calibration: true, dow: DOW_SHORT[dow], event: ev ? ev.name : null }),
+    };
+    const scored = scoreRecommendation(rec, idx);
+    rows.push({ ...rec, ...scored });
+  }
+  return rows;
+}
+

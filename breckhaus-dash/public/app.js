@@ -329,8 +329,86 @@ const P = {
       ${bi.length ? `<div class="borrow">${bi.map((x) => `<div><b>Borrowed ·</b> ${esc(x.idea)} <span class="lab">(${esc(x.borrowed_from)})</span>: ${esc(x.how)}</div>`).join('')}</div>` : ''}
     </div>`;
 
+    const spLoop = B.surgical_pricing;
+    const surgicalCard = spLoop && spLoop.plan ? (() => {
+      const pl = spLoop.plan, lg = spLoop.learning || {};
+      const drv = pl.active_drivers || {};
+      const topMove = (pl.top_moves || [])[0];
+      const evNames = (drv.upcoming_events || []).map((e) => e.name).slice(0, 2).join(' · ') || 'No peak festival in window';
+      const leadSentence = (() => {
+        if (pl.raise_count > 0 && pl.lower_count > 0) {
+          return `Surgical plan ranked ${pl.actionable_count} specific open nights using live Summit County events, weather/snow, lead-time curves, and your ${lg.overall_hit_rate_pct != null ? `${lg.overall_hit_rate_pct}%` : 'live'} historical learning accuracy — raise ${pl.raise_count} high-demand night${pl.raise_count === 1 ? '' : 's'} and trim ${pl.lower_count} quiet night${pl.lower_count === 1 ? '' : 's'} above your ${usd(pl.floor)} floor.`;
+        }
+        if (pl.raise_count > 0) return `Demand signals favor holding or raising ${pl.raise_count} specific high-demand night${pl.raise_count === 1 ? '' : 's'} — leave quiet dates alone unless they approach your booking window.`;
+        if (pl.lower_count > 0) return `Focus cuts surgically on ${pl.lower_count} specific open weekday/quiet night${pl.lower_count === 1 ? '' : 's'} above your ${usd(pl.floor)} floor while keeping peak weekends protected.`;
+        return 'Open nights over the next 45 days are already aligned with local events, weather, and comps — hold current rates steady.';
+      })();
+
+      const actCls = (a) => (a === 'raise' ? 'sp-raise' : a === 'lower' ? 'sp-lower' : 'sp-hold');
+      const actLabel = (a) => (a === 'raise' ? 'RAISE' : a === 'lower' ? 'LOWER' : 'HOLD');
+
+      const moveRows = (pl.top_moves || []).map((m, idx) => {
+        const dTxt = m.delta_pct === 0 ? 'hold' : `${sgn(m.delta_pct)}${Math.abs(m.delta_pct)}%`;
+        const tags = [
+          m.event_signal ? `<span class="sptag${m.event_tier === 'mud' ? ' mud' : ' ev'}">${esc(m.event_signal)}</span>` : '',
+          m.weather_signal ? `<span class="sptag wx">${esc(m.weather_signal)}</span>` : '',
+        ].filter(Boolean).join('');
+        return `<div class="spmove">
+          <div class="sphead">
+            <div class="spwhen"><span class="sprank">#${idx + 1}</span><b>${esc(m.date_label)}</b><span class="spact ${actCls(m.action)}">${actLabel(m.action)}</span>${tags}</div>
+            <div class="sprate">${usd(m.current_rate)} → <b class="${m.action === 'raise' ? 'g' : m.action === 'lower' ? 'ac' : ''}">${usd(m.suggested_rate)}</b> <span class="lab">(${dTxt})</span></div>
+          </div>
+          <div class="spwhy">${esc(m.reasoning)}</div>
+          <div class="spmeta">${esc(m.strategy_label)} · <b>${Number(m.learned_weight || 1).toFixed(2)}×</b> learned weight (${m.strategy_scored ? `${m.strategy_hit_rate}% win rate over ${m.strategy_scored}n` : 'baseline 1.00×'}) · ${m.lead_days}d out${m.mkt_median ? ` · 3BR med ${usd(m.mkt_median)}` : ''}</div>
+        </div>`;
+      }).join('') || '<div class="lab">No open nights found in the next 45 days.</div>';
+
+      const weightRows = (lg.weights || []).map((w) => {
+        const wCls = w.weight_multiplier >= 1.08 ? 'g' : w.weight_multiplier <= 0.92 ? 'a' : '';
+        return `<tr>
+          <td><b>${esc(w.label)}</b></td>
+          <td>${w.scored_count}n</td>
+          <td>${w.scored_count ? `${w.hit_rate_pct}%` : '—'}</td>
+          <td><b class="${wCls}">${Number(w.weight_multiplier).toFixed(2)}×</b></td>
+        </tr>`;
+      }).join('');
+
+      const scoredRows = (lg.recent_scored || []).map((r) => {
+        const stCls = r.outcome_label === 'win' ? 'g' : r.outcome_label === 'miss' ? 'r' : 'a';
+        const stTxt = r.outcome_label === 'win' ? 'WIN' : r.outcome_label === 'miss' ? 'MISS' : 'PARTIAL';
+        const resTxt = r.actual_booked ? `Booked ${usd(r.actual_rate)}` : 'Unbooked';
+        return `<div class="rrow">
+          <span><b>${esc(md(r.stay_date))}</b> · <span class="${stCls}">${stTxt}</span> · ${esc(actLabel(r.action))} ${usd(r.current_rate)}→${usd(r.suggested_rate)}${r.event_signal ? ` (${esc(r.event_signal)})` : ''}</span>
+          <span><b>${resTxt}</b></span>
+        </div>`;
+      }).join('') || '<div class="lab">Past recommendations auto-score here the morning after each stay night passes.</div>';
+
+      return `<div class="card" id="surgical">
+        <h3>Surgical Weekly Pricing Plan &amp; Self-Learning Loop</h3>
+        <div class="leadline">${esc(leadSentence)}</div>
+        <div class="mgrid3">
+          <div class="mcell"><span>Top Ranked Move</span><b class="${topMove && topMove.action === 'raise' ? 'g' : topMove && topMove.action === 'lower' ? 'ac' : ''}">${topMove ? `${actLabel(topMove.action)} ${esc(topMove.date_label)}` : 'Hold steady'}</b><em>${topMove ? `${usd(topMove.current_rate)} → ${usd(topMove.suggested_rate)} · score ${topMove.priority_score}` : `${pl.open_nights_scanned} open nights scanned`}</em></div>
+          <div class="mcell"><span>Learning Accuracy</span><b class="${lg.overall_hit_rate_pct != null && lg.overall_hit_rate_pct >= 60 ? 'g' : 'a'}">${lg.overall_hit_rate_pct != null ? `${lg.overall_hit_rate_pct}%` : '—'}</b><em>${lg.total_scored || 0} scored · ${lg.total_logged || 0} logged in D1</em></div>
+          <div class="mcell"><span>Live Event &amp; Weather Drivers</span><b>${drv.snow_10d_in != null ? `${drv.snow_10d_in}″ 10d snow` : 'Seasonal'}</b><em>${esc(evNames)} · ${esc(drv.road_status || 'I-70 clear')}</em></div>
+        </div>
+        <div class="splist">${moveRows}</div>
+        <div class="grid cols2 spfoot">
+          <div class="spbox">
+            <div class="spboxhd">Learned Strategy Weights <span class="lab">(auto-fed into weekly ranking)</span></div>
+            <table class="mini"><thead><tr><th>Signal Strategy</th><th>Scored</th><th>Win Rate</th><th>Weight</th></tr></thead><tbody>${weightRows}</tbody></table>
+          </div>
+          <div class="spbox">
+            <div class="spboxhd">Recently Auto-Scored Nights <span class="lab">(booked vs counterfactual)</span></div>
+            <div class="rlist">${scoredRows}</div>
+          </div>
+        </div>
+        <div class="note">Every recommendation is logged in D1 with inputs &amp; reasoning, automatically scored against Hospitable bookings after each stay night passes, and fed back into strategy weights. Uses live Hospitable, PriceLabs, Apify comps, CDOT, SNOTEL, OnTheSnow, NWS/Open-Meteo, and Summit County events — display only, never pushes rates automatically.</div>
+      </div>`;
+    })() : '';
+
     return `<section id="pricing"><h2>Pricing Playbook</h2>
       ${pnlCard}
+      ${surgicalCard}
       ${eventsHtml}
       <div class="grid cols2">${snowCard}${fillerCard}</div>
       ${stratCard}</section>`;

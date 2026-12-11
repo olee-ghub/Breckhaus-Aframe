@@ -275,7 +275,8 @@ const P = {
       const k = String(p || '').toLowerCase();
       if (k === 'airbnb') return 'p-abnb';
       if (k === 'vrbo' || k === 'homeaway') return 'p-vrbo';
-      return 'p-dir';
+      if (k === 'direct' || k === 'manual') return 'p-dir';
+      return 'p-other';
     };
     const syncText = hc.has_hospitable_calendar
       ? `Hospitable Calendar + Reservations API${hc.as_of ? ` · synced ${mt(hc.as_of)}` : ''}`
@@ -359,9 +360,9 @@ const P = {
         <h2>Hospitable Calendar · ${esc(cyc.short_label)}</h2>
         <div class="calnav" role="group" aria-label="Calendar cycle and 3-month carousel navigation">
           ${cycleBox}
-          <button type="button" class="btn calbtn" data-calnav="-1"${CAL_OFFSET <= 0 ? ' disabled' : ''} aria-label="Previous month">←</button>
+          <button type="button" class="btn calbtn" data-calnav="-1"${CAL_OFFSET <= 0 ? ' disabled' : ''} aria-label="Previous month">← Prev</button>
           <span class="calwin">${esc(winLabel)}</span>
-          <button type="button" class="btn calbtn" data-calnav="1"${CAL_OFFSET >= maxOff ? ' disabled' : ''} aria-label="Next month">→</button>
+          <button type="button" class="btn calbtn" data-calnav="1"${CAL_OFFSET >= maxOff ? ' disabled' : ''} aria-label="Next month">Next →</button>
           <button type="button" class="btn calbtn" data-calnav="reset"${isDefaultPos ? ' disabled' : ''}>${resetLabel}</button>
         </div>
       </div>
@@ -373,16 +374,21 @@ const P = {
           <div class="mcell"><span>Open Nights</span><b class="ac">${sum.open_nights ?? 0}n</b><em>${cyc.is_current ? 'Available / unbooked in cycle' : 'Unbooked in cycle'}</em></div>
           <div class="mcell"><span>Blocked / Owner</span><b>${(sum.blocked_nights || 0) + (sum.owner_nights || 0)}n</b><em>${sum.owner_nights || 0} owner · ${sum.blocked_nights || 0} blk${sum.window_nights ? ` · ${sum.window_nights} window` : ''}</em></div>
         </div>
-        <div class="calgrid3">${shown.map(renderMonth).join('')}</div>
+        <div class="calstage">
+          <button type="button" class="calarrow" data-calnav="-1"${CAL_OFFSET <= 0 ? ' disabled' : ''} aria-label="Slide calendar backward one month" title="Previous month">‹</button>
+          <div class="calgrid3">${shown.map(renderMonth).join('')}</div>
+          <button type="button" class="calarrow" data-calnav="1"${CAL_OFFSET >= maxOff ? ' disabled' : ''} aria-label="Slide calendar forward one month" title="Next month">›</button>
+        </div>
         <div class="calleg">
-          <span><i class="sw p-abnb"></i>Airbnb Booked</span>
-          <span><i class="sw p-dir"></i>Direct Booked</span>
-          <span><i class="sw p-vrbo"></i>Vrbo Booked</span>
+          <span><i class="sw p-abnb"></i>Airbnb</span>
+          <span><i class="sw p-dir"></i>Direct Book</span>
+          <span><i class="sw p-vrbo"></i>Vrbo</span>
+          <span><i class="sw p-other"></i>Other Channel</span>
           <span><i class="sw st-owner"></i>Owner Stay</span>
           <span><i class="sw st-blocked"></i>Blocked</span>
-          <span><i class="sw st-window"></i>Outside Channel Window</span>
-          <span><i class="sw st-open"></i>Open + Nightly Rate</span>
-          <span><i class="sw sw-ev"></i>Peak / Festival Event</span>
+          <span><i class="sw st-window"></i>Outside Window</span>
+          <span><i class="sw st-open"></i>Open + Rate</span>
+          <span><i class="sw sw-ev"></i>Peak / Festival</span>
           <span><i class="sw sw-td"></i>Today</span>
         </div>
         ${staysHtml}
@@ -980,8 +986,9 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('button'); if (!t) return;
   try {
     if (t.dataset.calcycle) {
+      const hc = B && B.hospitable_calendar;
       CAL_CYCLE = t.dataset.calcycle;
-      const cyc = B && B.hospitable_calendar && B.hospitable_calendar.cycles && B.hospitable_calendar.cycles[CAL_CYCLE];
+      const cyc = hc && hc.cycles && hc.cycles[CAL_CYCLE];
       CAL_OFFSET = cyc ? (cyc.default_offset ?? 0) : 0;
       const sec = $('#calendar');
       if (sec) sec.outerHTML = P.calendar();
@@ -989,7 +996,9 @@ document.addEventListener('click', async (e) => {
       return;
     }
     if (t.dataset.calnav !== undefined) {
-      const cyc = B && B.hospitable_calendar && B.hospitable_calendar.cycles && B.hospitable_calendar.cycles[CAL_CYCLE];
+      const hc = B && B.hospitable_calendar;
+      const key = CAL_CYCLE || (hc && hc.default_cycle);
+      const cyc = hc && hc.cycles && key ? hc.cycles[key] : null;
       const total = cyc && cyc.months ? cyc.months.length : 12;
       const maxOff = Math.max(0, total - 3);
       if (t.dataset.calnav === 'reset') {

@@ -10,7 +10,7 @@ header.topbar{position:sticky;top:0;z-index:6;background:rgba(11,15,20,.95);back
 h1{font-size:19px;font-weight:800;letter-spacing:-.45px;line-height:1.1;white-space:nowrap}
 h2{font-size:18.5px;font-weight:750;letter-spacing:-.25px;margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 h3{font-size:12px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.6px;margin:0 0 8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-section{margin-bottom:var(--sec-gap);scroll-margin-top:68px}
+section{margin-bottom:var(--sec-gap);scroll-margin-top:96px}
 .astrip{background:rgba(18,25,34,.96);border-bottom:1px solid var(--line)}
 .astrip[hidden]{display:none}
 .astrip-in{max-width:1760px;width:100%;margin:0 auto;padding:7px 22px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:12.5px;line-height:1.3}
@@ -223,53 +223,63 @@ table.mk.pln{min-width:560px;font-size:13px}
 .mgrid4{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px}
 @media (min-width:760px){.mgrid4{grid-template-columns:repeat(4,1fr)}}
 .calnav{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.calseg button{padding:3px 9px;font-size:11.5px}
-.calbtn{padding:4px 9px;font-size:12.5px;font-weight:700}
-.calbtn:disabled{opacity:.38;cursor:not-allowed}
-.calwin{font-size:12px;color:var(--mut2);padding:0 4px;font-weight:650}
-.calgrid3{display:grid;grid-template-columns:1fr;gap:12px;margin-top:4px}
+.calseg button{padding:4px 10px;font-size:12px}
+.calbtn{padding:5px 11px;font-size:12.5px;font-weight:750;border-color:rgba(94,176,255,.55);color:var(--tx);background:#1b2838}
+.calbtn:hover:not(:disabled){background:rgba(94,176,255,.22);border-color:var(--ac)}
+.calbtn:disabled{opacity:.32;cursor:not-allowed;border-color:var(--line)}
+.calwin{font-size:12.5px;color:var(--tx);padding:0 5px;font-weight:700}
+.calstage{display:grid;grid-template-columns:34px minmax(0,1fr) 34px;gap:8px;align-items:stretch;margin-top:4px}
+.calarrow{display:flex;align-items:center;justify-content:center;padding:0;border-radius:10px;border:1.5px solid rgba(94,176,255,.55);background:#182433;color:#e0f2fe;font-size:26px;font-weight:700;line-height:1;cursor:pointer;transition:background .12s ease,border-color .12s ease}
+.calarrow:hover:not(:disabled){background:rgba(94,176,255,.26);border-color:var(--ac);color:#ffffff}
+.calarrow:disabled{opacity:.25;cursor:not-allowed;border-color:var(--line)}
+@media (max-width:700px){.calstage{grid-template-columns:28px minmax(0,1fr) 28px;gap:5px}.calarrow{font-size:22px}}
+.calgrid3{display:grid;grid-template-columns:1fr;gap:12px}
 @media (min-width:960px){.calgrid3{grid-template-columns:repeat(3,minmax(0,1fr))}}
-.calmo{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px}
+.calmo{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px;min-width:0}
 .calmohd{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 .calmohd>b{font-size:14.5px;font-weight:800;color:var(--tx)}
 .calmostats{font-size:11.5px;color:var(--mut2)}
 .caldow{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-bottom:4px;text-align:center;font-size:10.5px;font-weight:700;color:var(--mut);text-transform:uppercase}
 .caldays{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
-.calday{min-height:42px;border-radius:6px;border:1px solid rgba(36,48,64,.85);background:rgba(11,15,20,.6);padding:3px 4px;display:flex;flex-direction:column;justify-content:space-between;position:relative}
+.calday{min-height:42px;border-radius:6px;border:1px solid #263447;background:#0c121a;padding:3px 4px;display:flex;flex-direction:column;justify-content:space-between;position:relative}
 .calday.empty{background:transparent;border-color:transparent}
-.calday.past{opacity:.42}
-.calday.today{box-shadow:0 0 0 1.5px var(--ac);border-color:var(--ac);opacity:1}
-.calday.st-booked.p-abnb{background:rgba(74,222,128,.16);border-color:rgba(74,222,128,.45)}
-.calday.st-booked.p-dir{background:rgba(94,176,255,.18);border-color:rgba(94,176,255,.48)}
-.calday.st-booked.p-vrbo{background:rgba(129,140,248,.18);border-color:rgba(129,140,248,.48)}
-.calday.st-owner{background:rgba(192,132,252,.16);border-color:rgba(192,132,252,.45)}
-.calday.st-blocked{background:repeating-linear-gradient(-45deg,rgba(148,163,184,.08),rgba(148,163,184,.08) 4px,rgba(15,23,42,.35) 4px,rgba(15,23,42,.35) 8px);border-color:rgba(148,163,184,.28)}
-.calday.st-window{background:rgba(148,163,184,.05);border-style:dashed;border-color:rgba(148,163,184,.26)}
-.calday.ci{border-left:3px solid var(--tx)}
-.calday.co::after{content:'';position:absolute;top:2px;right:2px;width:5px;height:5px;border-radius:50%;background:rgba(251,191,36,.85)}
-.calnum{font-size:11px;font-weight:750;color:var(--tx);display:flex;align-items:center;gap:3px;line-height:1}
-.calrt{font-size:10px;font-weight:650;color:var(--mut2);line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.calday.st-booked .calrt{color:var(--tx)}
-.calev{width:5px;height:5px;border-radius:50%;background:var(--w);display:inline-block}
+.calday.past{opacity:.48}
+.calday.today{box-shadow:0 0 0 2px #ffffff;border-color:#ffffff;opacity:1}
+/* Stark, high-contrast booking source colors across the color wheel */
+.calday.st-booked.p-abnb{background:rgba(255,56,92,.34);border:1.5px solid #ff4d6d}
+.calday.st-booked.p-dir{background:rgba(0,194,255,.32);border:1.5px solid #38bdf8}
+.calday.st-booked.p-vrbo{background:rgba(34,197,94,.32);border:1.5px solid #4ade80}
+.calday.st-booked.p-other{background:rgba(245,158,11,.34);border:1.5px solid #fbbf24}
+.calday.st-owner{background:rgba(168,85,247,.34);border:1.5px solid #c084fc}
+.calday.st-blocked{background:repeating-linear-gradient(-45deg,rgba(148,163,184,.22),rgba(148,163,184,.22) 4px,rgba(15,23,42,.55) 4px,rgba(15,23,42,.55) 8px);border:1.5px solid #64748b}
+.calday.st-window{background:rgba(148,163,184,.05);border:1px dashed rgba(148,163,184,.34)}
+.calday.ci{border-left:3.5px solid #ffffff}
+.calday.co::after{content:'';position:absolute;top:2px;right:2px;width:5px;height:5px;border-radius:50%;background:#fde047}
+.calnum{font-size:11px;font-weight:800;color:#ffffff;display:flex;align-items:center;gap:3px;line-height:1}
+.calrt{font-size:10px;font-weight:700;color:var(--mut2);line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.calday.st-booked .calrt,.calday.st-owner .calrt{color:#ffffff}
+.calev{width:5px;height:5px;border-radius:50%;background:#fde047;display:inline-block}
 .calleg{display:flex;flex-wrap:wrap;gap:10px 14px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:11.5px;color:var(--mut2)}
 .calleg span{display:inline-flex;align-items:center;gap:5px}
-.sw{display:inline-block;width:11px;height:11px;border-radius:3px;border:1px solid var(--line)}
-.sw.p-abnb{background:rgba(74,222,128,.28);border-color:rgba(74,222,128,.65)}
-.sw.p-dir{background:rgba(94,176,255,.30);border-color:rgba(94,176,255,.70)}
-.sw.p-vrbo{background:rgba(129,140,248,.30);border-color:rgba(129,140,248,.70)}
-.sw.st-owner{background:rgba(192,132,252,.28);border-color:rgba(192,132,252,.65)}
-.sw.st-blocked{background:rgba(148,163,184,.25);border-color:rgba(148,163,184,.55)}
-.sw.st-window{background:rgba(148,163,184,.08);border:1px dashed rgba(148,163,184,.5)}
-.sw.st-open{background:rgba(11,15,20,.75);border-color:rgba(36,48,64,.95)}
-.sw.sw-ev{border-radius:50%;width:7px;height:7px;background:var(--w);border-color:var(--w)}
-.sw.sw-td{background:transparent;border:1.5px solid var(--ac)}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;border:1.5px solid var(--line)}
+.sw.p-abnb{background:rgba(255,56,92,.55);border-color:#ff4d6d}
+.sw.p-dir{background:rgba(0,194,255,.52);border-color:#38bdf8}
+.sw.p-vrbo{background:rgba(34,197,94,.52);border-color:#4ade80}
+.sw.p-other{background:rgba(245,158,11,.55);border-color:#fbbf24}
+.sw.st-owner{background:rgba(168,85,247,.55);border-color:#c084fc}
+.sw.st-blocked{background:repeating-linear-gradient(-45deg,rgba(148,163,184,.45),rgba(148,163,184,.45) 3px,rgba(15,23,42,.65) 3px,rgba(15,23,42,.65) 6px);border-color:#94a3b8}
+.sw.st-window{background:rgba(148,163,184,.08);border:1px dashed rgba(148,163,184,.55)}
+.sw.st-open{background:#0c121a;border-color:#334155}
+.sw.sw-ev{border-radius:50%;width:7px;height:7px;background:#fde047;border-color:#fde047}
+.sw.sw-td{background:transparent;border:2px solid #ffffff}
 .calstays{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
 .caltbl td:first-child,.caltbl th:first-child{text-align:left}
-.calch{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:750}
-.calch.p-abnb{background:rgba(74,222,128,.16);color:var(--g)}
-.calch.p-dir{background:rgba(94,176,255,.16);color:var(--ac)}
-.calch.p-vrbo{background:rgba(129,140,248,.16);color:#c7d2fe}
-.calch.st-owner{background:rgba(192,132,252,.16);color:#e9d5ff}
+.calch{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;border:1px solid transparent}
+.calch.p-abnb{background:rgba(255,56,92,.26);border-color:rgba(255,77,109,.65);color:#ff8fa3}
+.calch.p-dir{background:rgba(0,194,255,.24);border-color:rgba(56,189,248,.65);color:#7dd3fc}
+.calch.p-vrbo{background:rgba(34,197,94,.24);border-color:rgba(74,222,128,.65);color:#86efac}
+.calch.p-other{background:rgba(245,158,11,.26);border-color:rgba(251,191,36,.65);color:#fde68a}
+.calch.st-owner{background:rgba(168,85,247,.26);border-color:rgba(192,132,252,.65);color:#e9d5ff}
 .rrow:last-child{border-bottom:0;padding-bottom:0}
 .goodmsg{font-size:12.5px;padding:6px 8px;background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.25);border-radius:8px}
 table.mini{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:8px}

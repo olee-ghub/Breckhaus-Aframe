@@ -5,9 +5,7 @@ export const SECRET_NAMES = [
 
 // Optional env names (not on the secure form). Jobs stub without them.
 const PROVIDER_SECRET = {
-  cursor: "STR_CURSOR_API_KEY",
-  grokbot: "GROKBOT_API_KEY",
-  gemini: "GEMINI_API_KEY",
+  grok: "XAI_API_KEY",
 };
 
 const OPTIONAL_CONNECTOR_SECRETS = [

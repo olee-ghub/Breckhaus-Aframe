@@ -63,9 +63,9 @@ export async function discoverMarket({ documents, env, fetchImpl, allowLive = fa
   }
   const sourceText = corpus.join("\n");
   const prompt = `${DISCOVERY_PROMPT}\n\nDocuments:\n${sourceText}`;
-  const call = await callProvider({ env, provider: "gemini", prompt, fetchImpl, allowLive });
+  const call = await callProvider({ env, provider: "grok", prompt, fetchImpl, allowLive });
   if (call.mode !== "live") {
-    return { provider: "gemini", mode: "stub", fields: localFields, events: localEvents };
+    return { provider: "grok", mode: "stub", fields: localFields, events: localEvents };
   }
   const parsed = extractJson(call.text);
   const modelFields = Array.isArray(parsed?.fields) ? parsed.fields : [];
@@ -74,7 +74,7 @@ export async function discoverMarket({ documents, env, fetchImpl, allowLive = fa
     return numbersAreAllowed(JSON.stringify(field), sourceText);
   });
   if (!safe.length) {
-    return { provider: "gemini", mode: "live_rejected", fields: localFields, events: localEvents };
+    return { provider: "grok", mode: "live_rejected", fields: localFields, events: localEvents };
   }
-  return { provider: "gemini", mode: "live", fields: safe, events: localEvents };
+  return { provider: "grok", mode: "live", fields: safe, events: localEvents };
 }

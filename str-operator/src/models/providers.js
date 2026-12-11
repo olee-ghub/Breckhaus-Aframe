@@ -19,11 +19,11 @@ Every field needs source, last_checked, and confidence.
 Do not invent tax rates, license fees, or event times that are not written in the documents.
 Return JSON: {"fields":[{"field_key":"","value":"","source":"","last_checked":"","confidence":""}],"events":[{"name":"","starts_on":"","ends_on":"","detail":"","source":"","last_checked":"","confidence":""}]}.`;
 
-const MODELS = {
-  cursor: "cursor-model",
-  grokbot: "grok-4.7",
-  gemini: "gemini-2.5-pro",
-};
+// xAI Grok is the only model this app may call. Cursor, Grokbot, OpenAI,
+// Anthropic, and Gemini stay off the network even if those keys are present.
+export const GROK_PROVIDER = "grok";
+const GROK_MODEL = "grok-4.7";
+const GROK_URL = "https://api.x.ai/v1/chat/completions";
 
 function numbersIn(value) {
   return [...String(value).matchAll(/\d+(?:\.\d+)?/g)].map((match) => match[0]);
@@ -35,80 +35,46 @@ export function numbersAreAllowed(text, allowedText) {
 }
 
 export async function callProvider({ env, provider, prompt, fetchImpl, allowLive = false }) {
-  const secretName = providerSecret(provider);
+  if (provider !== GROK_PROVIDER) {
+    logInfo(env, "model_call", { provider: GROK_PROVIDER, requested: provider, mode: "stub", reason: "grok_only" });
+    return { provider: GROK_PROVIDER, mode: "stub", text: null, refused: provider };
+  }
+  const secretName = providerSecret(GROK_PROVIDER);
   const secret = readSecret(env, secretName);
   if (!secret || !allowLive) {
-    logInfo(env, "model_call", { provider, mode: "stub" });
-    return { provider, mode: "stub", text: null };
+    logInfo(env, "model_call", { provider: GROK_PROVIDER, mode: "stub" });
+    return { provider: GROK_PROVIDER, mode: "stub", text: null };
   }
   const fetchFn = fetchImpl ?? fetch;
   try {
-    const response = await postProvider(fetchFn, provider, secret, prompt);
+    const response = await fetchFn(GROK_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${secret}`,
+      },
+      body: JSON.stringify({
+        model: GROK_MODEL,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
     const raw = await response.text();
-    logInfo(env, "model_call", { provider, mode: "live", status: response.status });
-    if (!response.ok) return { provider, mode: "live_error", text: null, status: response.status };
-    return { provider, mode: "live", text: modelText(provider, raw), status: response.status };
+    logInfo(env, "model_call", { provider: GROK_PROVIDER, mode: "live", status: response.status });
+    if (!response.ok) return { provider: GROK_PROVIDER, mode: "live_error", text: null, status: response.status };
+    return { provider: GROK_PROVIDER, mode: "live", text: grokText(raw), status: response.status };
   } catch (error) {
     logError(env, "model_call_failed", error);
-    return { provider, mode: "live_error", text: null };
+    return { provider: GROK_PROVIDER, mode: "live_error", text: null };
   }
 }
 
-function modelText(provider, raw) {
+function grokText(raw) {
   try {
     const body = JSON.parse(raw);
-    if (provider === "cursor" || provider === "grokbot") {
-      return body?.choices?.[0]?.message?.content || raw;
-    }
-    if (provider === "gemini") {
-      return body?.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("\n") || raw;
-    }
+    return body?.choices?.[0]?.message?.content || raw;
   } catch {
     return raw;
   }
-  return raw;
-}
-
-async function postProvider(fetchFn, provider, secret, prompt) {
-  if (provider === "cursor") {
-    // OpenAI-compatible chat shape; Cursor keys authenticate with Bearer.
-    return fetchFn("https://api.cursor.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${secret}`,
-      },
-      body: JSON.stringify({
-        model: MODELS.cursor,
-        messages: [{ role: "user", content: prompt }],
-      }),
-    });
-  }
-  if (provider === "grokbot") {
-    // Separate xAI chat API — not Cursor agent / Cursor Grokbot subscription access.
-    return fetchFn("https://api.x.ai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${secret}`,
-      },
-      body: JSON.stringify({
-        model: MODELS.grokbot,
-        messages: [{ role: "user", content: prompt }],
-      }),
-    });
-  }
-  return fetchFn(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODELS.gemini}:generateContent`,
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-goog-api-key": secret,
-      },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-    },
-  );
 }
 
 export function extractJson(text) {

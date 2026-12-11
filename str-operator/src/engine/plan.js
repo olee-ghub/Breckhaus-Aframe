@@ -313,7 +313,7 @@ export function buildDeterministicPlan({
     property_id: propertyId,
     week_start: weekStart,
     week_end: weekEnd,
-    provider: "cursor",
+    provider: "grok",
     mode: "stub",
     publish_allowed: false,
     price_changes_allowed: false,
@@ -421,7 +421,7 @@ export async function buildWeeklyPlan({
   });
   const call = await callProvider({
     env,
-    provider: "cursor",
+    provider: "grok",
     prompt: `${REASONING_PROMPT}\n\nPacket:\n${packet}`,
     fetchImpl,
     allowLive,

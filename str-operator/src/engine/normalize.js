@@ -63,13 +63,13 @@ export async function normalizeRecords({ input, env, fetchImpl, allowLive = fals
   const local = normalizeLocal(input);
   const packet = JSON.stringify(input);
   const prompt = `${NORMALIZE_PROMPT}\n\nInput:\n${packet}`;
-  const call = await callProvider({ env, provider: "grokbot", prompt, fetchImpl, allowLive });
-  if (call.mode !== "live") return { provider: "grokbot", mode: "stub", records: local };
+  const call = await callProvider({ env, provider: "grok", prompt, fetchImpl, allowLive });
+  if (call.mode !== "live") return { provider: "grok", mode: "stub", records: local };
   const parsed = extractJson(call.text);
   const records = Array.isArray(parsed?.records) ? parsed.records : [];
   const safe = records.filter((record) => numbersAreAllowed(JSON.stringify(record), packet));
   if (safe.length !== local.length) {
-    return { provider: "grokbot", mode: "live_rejected", records: local };
+    return { provider: "grok", mode: "live_rejected", records: local };
   }
-  return { provider: "grokbot", mode: "live", records: safe };
+  return { provider: "grok", mode: "live", records: safe };
 }

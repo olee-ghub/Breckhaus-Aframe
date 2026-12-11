@@ -132,7 +132,7 @@ export async function seed(store, samples, env = {}) {
       await store.run(
         `INSERT INTO setup_fields (
           id, market_id, field_key, value_json, source, last_checked, confidence, provider, mode
-        ) VALUES (?, 'summit-county', ?, ?, ?, ?, ?, 'gemini', ?)`,
+        ) VALUES (?, 'summit-county', ?, ?, ?, ?, ?, 'grok', ?)`,
         [
           `summit-county:${record.id}`,
           record.id,

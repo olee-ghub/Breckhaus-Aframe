@@ -1,0 +1,131 @@
+{
+  "data": {
+    "quote_id": "3e745c04-42ab-4009-80bf-312ff0090377",
+    "checkin": "2027-02-01",
+    "checkout": "2027-02-28",
+    "nights": 27,
+    "num_guests": {
+      "adults": 2,
+      "children": 0,
+      "infants": 0,
+      "pets": 0
+    },
+    "sub_total": {
+      "value": {
+        "currency": "USD",
+        "amount": "2445768",
+        "formatted_string": "$24,457.68",
+        "formatted_decimal": "24457.68"
+      },
+      "title": "$905.84 x 27 nights"
+    },
+    "nightly_breakdown": {
+      "2027-02-01": "702.00",
+      "2027-02-02": "702.00",
+      "2027-02-03": "702.00",
+      "2027-02-04": "826.80",
+      "2027-02-05": "962.00",
+      "2027-02-06": "962.00",
+      "2027-02-07": "722.80",
+      "2027-02-08": "722.80",
+      "2027-02-09": "722.80",
+      "2027-02-10": "722.80",
+      "2027-02-11": "930.80",
+      "2027-02-12": "1193.92",
+      "2027-02-13": "1201.20",
+      "2027-02-14": "1158.56",
+      "2027-02-15": "884.00",
+      "2027-02-16": "858.00",
+      "2027-02-17": "858.00",
+      "2027-02-18": "962.00",
+      "2027-02-19": "1138.80",
+      "2027-02-20": "1138.80",
+      "2027-02-21": "884.00",
+      "2027-02-22": "754.00",
+      "2027-02-23": "754.00",
+      "2027-02-24": "754.00",
+      "2027-02-25": "962.00",
+      "2027-02-26": "1138.80",
+      "2027-02-27": "1138.80"
+    },
+    "fees": {
+      "cleaning_fee": {
+        "value": {
+          "currency": "USD",
+          "amount": "45000",
+          "formatted_string": "$450.00",
+          "formatted_decimal": "450.00"
+        },
+        "title": "Cleaning fee"
+      }
+    },
+    "discounts": {
+      "weekly_discount": {
+        "value": {
+          "currency": "USD",
+          "amount": "122288",
+          "formatted_string": "$1,222.88",
+          "formatted_decimal": "1222.88"
+        },
+        "title": "Weekly discount"
+      }
+    },
+    "service_fee": {
+      "currency": "USD",
+      "amount": "94739",
+      "formatted_string": "$947.39",
+      "formatted_decimal": "947.39"
+    },
+    "taxes": [
+      {
+        "value": {
+          "currency": "USD",
+          "amount": "47370",
+          "formatted_string": "$473.70",
+          "formatted_decimal": "473.70"
+        },
+        "title": "County lodging tax"
+      },
+      {
+        "value": {
+          "currency": "USD",
+          "amount": "68686",
+          "formatted_string": "$686.86",
+          "formatted_decimal": "686.86"
+        },
+        "title": "State sales tax"
+      },
+      {
+        "value": {
+          "currency": "USD",
+          "amount": "47370",
+          "formatted_string": "$473.70",
+          "formatted_decimal": "473.70"
+        },
+        "title": "County sales tax"
+      },
+      {
+        "value": {
+          "currency": "USD",
+          "amount": "34938",
+          "formatted_string": "$349.38",
+          "formatted_decimal": "349.38"
+        },
+        "title": "Special sales tax"
+      }
+    ],
+    "products": [],
+    "total": {
+      "currency": "USD",
+      "amount": "2661583",
+      "formatted_string": "$26,615.83",
+      "formatted_decimal": "26615.83"
+    },
+    "security_deposit": {
+      "amount": {
+        "amount_in_cents": 100000,
+        "formatted_amount": "$1,000.00"
+      }
+    }
+  }
+}

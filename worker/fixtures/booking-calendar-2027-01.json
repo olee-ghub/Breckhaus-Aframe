@@ -1,0 +1,90 @@
+{
+  "2027-01-01T00:00": {
+    "price": 1508,
+    "currency": "USD",
+    "available": true,
+    "min_stay": 3,
+    "max_stay": 28,
+    "checkin": false,
+    "checkout": false,
+    "has_reservation": false,
+    "has_min_stay_restriction": false
+  },
+  "2027-01-02T00:00": {
+    "price": 1248,
+    "currency": "USD",
+    "available": true,
+    "min_stay": 3,
+    "max_stay": 28,
+    "checkin": true,
+    "checkout": true,
+    "has_reservation": false,
+    "has_min_stay_restriction": false
+  },
+  "2027-01-03T00:00": {
+    "price": 780,
+    "currency": "USD",
+    "available": true,
+    "min_stay": 2,
+    "max_stay": 28,
+    "checkin": true,
+    "checkout": true,
+    "has_reservation": false,
+    "has_min_stay_restriction": false
+  },
+  "2027-01-04T00:00": {
+    "price": 780,
+    "currency": "USD",
+    "available": true,
+    "min_stay": 2,
+    "max_stay": 28,
+    "checkin": true,
+    "checkout": true,
+    "has_reservation": false,
+    "has_min_stay_restriction": false
+  },
+  "2027-01-05T00:00": {
+    "price": 702,
+    "currency": "USD",
+    "available": true,
+    "min_stay": 2,
+    "max_stay": 28,
+    "checkin": true,
+    "checkout": true,
+    "has_reservation": false,
+    "has_min_stay_restriction": false
+  },
+  "2027-01-06T00:00": {
+    "price": 702,
+    "currency": "USD",
+    "available": true,
+    "min_stay": 2,
+    "max_stay": 28,
+    "checkin": true,
+    "checkout": true,
+    "has_reservation": false,
+    "has_min_stay_restriction": false
+  },
+  "2027-01-07T00:00": {
+    "price": 806,
+    "currency": "USD",
+    "available": true,
+    "min_stay": 2,
+    "max_stay": 28,
+    "checkin": true,
+    "checkout": true,
+    "has_reservation": false,
+    "has_min_stay_restriction": false
+  },
+  "2027-01-08T00:00": {
+    "price": 858,
+    "currency": "USD",
+    "available": false,
+    "min_stay": 2,
+    "max_stay": 28,
+    "checkin": true,
+    "checkout": true,
+    "has_reservation": true,
+    "has_min_stay_restriction": false
+  }
+}

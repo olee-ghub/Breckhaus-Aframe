@@ -32,13 +32,16 @@ function visibleReviews(source) {
 test("guest review schema matches the visible reviews and names nobody", () => {
   const data = reviewObject();
   const visible = visibleReviews(html);
+  const added = worker.match(/const ADDED_GUEST_REVIEW_LABELS = (\[[^\]]*\]);/);
+  assert.ok(added, "the worker's added review cards are missing");
+  const addedCount = JSON.parse(added[1]).length;
   assert.equal(visible.length, 6);
   assert.equal(data["@type"], "LodgingBusiness");
   assert.equal(data.aggregateRating.ratingValue, 5);
   assert.equal(data.aggregateRating.bestRating, 5);
-  assert.equal(data.aggregateRating.ratingCount, 6);
-  assert.equal(data.aggregateRating.reviewCount, 6);
-  assert.equal(data.review.length, visible.length);
+  assert.equal(data.aggregateRating.ratingCount, visible.length + addedCount);
+  assert.equal(data.aggregateRating.reviewCount, visible.length + addedCount);
+  assert.equal(data.review.length, visible.length + addedCount);
   visible.forEach((item, i) => {
     assert.equal(item.rating, 5);
     assert.equal(item.best, 5);

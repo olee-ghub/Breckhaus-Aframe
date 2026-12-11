@@ -1,7 +1,8 @@
 // Breckhaus owner dashboard: full-width cockpit layout, zero dead margins, live API feeds.
-// Order: 1 Today (KPIs + Daily Brief & Consolidated Alerts) · 2 Pricing Playbook · 3 Booking Pace & Health · 4 Market (10 Comps) · 5 Weather, Traffic & Ski · 6 Ideas.
+// Order: 1 Today (KPIs + Daily Brief & Consolidated Alerts) · 2 Calendar (Hospitable) · 3 Pricing Playbook · 4 Booking Pace & Health · 5 Market (10 Comps) · 6 Weather, Traffic & Ski · 7 Ideas.
 const SECS = [
   ['top', 'Today'],
+  ['calendar', 'Calendar'],
   ['pricing', 'Pricing Playbook'],
   ['pace', 'Pace & Health'],
   ['market', 'Market (10 Comps)'],
@@ -21,6 +22,7 @@ const md = (s) => { const m = /^\d{4}-(\d\d)-(\d\d)/.exec(s || ''); return m ? `
 const numK = (n) => (n == null ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n));
 let B = null;
 let MK_MODE = 'nightly'; // 'nightly' | 'allin3'
+let CAL_OFFSET = 0; // 0..(total_months - 3): default 0 = most recent 3 months
 
 async function api(path, opts) {
   const r = await fetch(path, { credentials: 'same-origin', ...opts, headers: { 'content-type': 'application/json', ...(opts && opts.headers) } });
@@ -239,6 +241,134 @@ const P = {
           ${open.length ? `<h3 class="subhd">PriceLabs &amp; pace alerts · ${open.length}</h3><ul class="flist">${open.map(flagRow).join('')}</ul>` : ''}
           <div class="note">Display only — each distinct alert appears once. Make any rate or min-stay changes directly in PriceLabs.</div></div>
       </div></section>`;
+  },
+
+  // Hospitable Reservations & Availability Calendar — 6-month total span, 3 months displayed in a row with carousel arrows
+  calendar() {
+    const hc = B.hospitable_calendar;
+    if (!hc || !Array.isArray(hc.months) || !hc.months.length) return '';
+    const months = hc.months;
+    const vis = 3;
+    const maxOff = Math.max(0, months.length - vis);
+    if (CAL_OFFSET < 0) CAL_OFFSET = 0;
+    if (CAL_OFFSET > maxOff) CAL_OFFSET = maxOff;
+    const shown = months.slice(CAL_OFFSET, CAL_OFFSET + vis);
+    const sum = hc.summary_6m || {};
+    const winLabel = shown.length
+      ? `${shown[0].label} – ${shown[shown.length - 1].label} · Months ${CAL_OFFSET + 1}–${CAL_OFFSET + shown.length} of ${months.length}`
+      : '';
+    const platName = (p) => {
+      const k = String(p || '').toLowerCase();
+      if (k === 'airbnb') return 'Airbnb';
+      if (k === 'vrbo' || k === 'homeaway') return 'Vrbo';
+      if (k === 'direct' || k === 'manual') return 'Direct';
+      if (k === 'hospitable') return 'Hospitable';
+      return k ? k[0].toUpperCase() + k.slice(1) : 'Booked';
+    };
+    const platCls = (p) => {
+      const k = String(p || '').toLowerCase();
+      if (k === 'airbnb') return 'p-abnb';
+      if (k === 'vrbo' || k === 'homeaway') return 'p-vrbo';
+      return 'p-dir';
+    };
+    const syncText = hc.has_hospitable_calendar
+      ? `Hospitable Calendar + Reservations API${hc.as_of ? ` · synced ${mt(hc.as_of)}` : ''}`
+      : `Hospitable Reservations${B.sources && B.sources.hospitable && B.sources.hospitable.synced ? ` · synced ${mt(B.sources.hospitable.synced)}` : ''} + PriceLabs rates`;
+
+    const leadLine = sum.booked_nights
+      ? `Across the next ${months.length} months, ${sum.booked_nights} nights are booked (${sum.occupancy_pct}% Occupancy · ${usd(sum.booked_rev)} on the books) and ${sum.open_nights} nights remain open — use the arrows to slide through all ${months.length} months.`
+      : `Showing ${months.length} months of live Hospitable availability — use the arrows to slide the 3-month window forward or back.`;
+
+    const renderMonth = (m) => {
+      const blanks = Array.from({ length: m.first_dow }, () => '<div class="calday empty" aria-hidden="true"></div>').join('');
+      const cells = (m.days || []).map((d) => {
+        const cls = ['calday', `st-${d.state}`];
+        if (d.state === 'booked' && d.platform) cls.push(platCls(d.platform));
+        if (d.is_past) cls.push('past');
+        if (d.is_today) cls.push('today');
+        if (d.is_checkin) cls.push('ci');
+        if (d.is_last_night) cls.push('ln');
+        if (d.has_checkout) cls.push('co');
+        const rateTxt = d.state === 'booked'
+          ? (d.nightly_rate ? `$${d.nightly_rate}` : 'Booked')
+          : d.state === 'owner'
+            ? 'Owner'
+            : d.state === 'blocked'
+              ? 'Blocked'
+              : (d.price ? `$${d.price}` : 'Open');
+        const evDot = d.event && d.event_tier !== 'mud' ? '<span class="calev" aria-hidden="true"></span>' : '';
+        const tipParts = [
+          d.date,
+          d.stay_label || (d.state === 'open' ? `Open${d.price ? ` · $${d.price}/nt` : ''}${d.min_stay ? ` · ${d.min_stay}n min` : ''}` : d.state),
+          d.event ? `Event: ${d.event}` : '',
+        ].filter(Boolean).join(' · ');
+        return `<div class="${cls.join(' ')}" title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`;
+      }).join('');
+      const ms = m.summary || {};
+      return `<div class="calmo">
+        <div class="calmohd">
+          <b>${esc(m.label)}</b>
+          <span class="calmostats"><b class="${ms.occupancy_pct >= 50 ? 'g' : ms.occupancy_pct >= 25 ? 'ac' : ''}">${ms.occupancy_pct}% Occupancy</b> · ${ms.booked_nights} bk · ${ms.open_nights} open${ms.blocked_nights + ms.owner_nights > 0 ? ` · ${ms.blocked_nights + ms.owner_nights} blk` : ''}</span>
+        </div>
+        <div class="caldow"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div>
+        <div class="caldays">${blanks}${cells}</div>
+      </div>`;
+    };
+
+    const upStays = (hc.upcoming_stays || []).slice(0, 12);
+    const staysHtml = upStays.length
+      ? `<div class="calstays">
+          <div class="spboxhd">Upcoming Hospitable Reservations <span class="lab">(${upStays.length} stays across ${months.length}-month range)</span></div>
+          <div class="tw"><table class="mini caltbl"><thead><tr><th>Dates</th><th>Nights</th><th>Channel</th><th>Avg / Night</th><th>Total Payout</th><th>Booked</th></tr></thead><tbody>${upStays.map((s) => {
+            const badge = s.owner_stay
+              ? '<span class="calch st-owner">Owner Stay</span>'
+              : `<span class="calch ${platCls(s.platform)}">${esc(platName(s.platform))}</span>`;
+            const liveTag = s.in_progress ? ' <span class="tag t-OK">In house</span>' : '';
+            return `<tr>
+              <td><b>${esc(md(s.arrive))} – ${esc(md(s.depart))}</b>${liveTag}</td>
+              <td>${s.nights}n</td>
+              <td>${badge}</td>
+              <td>${s.owner_stay ? '—' : usd(s.nightly_rate)}</td>
+              <td><b>${s.owner_stay ? '—' : usd(s.total_rev)}</b></td>
+              <td>${s.booked ? `${esc(md(s.booked))}${s.lead_days != null ? ` (${s.lead_days}d lead)` : ''}` : '—'}</td>
+            </tr>`;
+          }).join('')}</tbody></table></div>
+        </div>`
+      : '<div class="calstays"><div class="lab">No upcoming reservations in this 6-month window yet.</div></div>';
+
+    return `<section id="calendar">
+      <div class="sechd">
+        <h2>Hospitable Calendar · Reservations &amp; Availability</h2>
+        <div class="calnav" role="group" aria-label="Calendar 3-month carousel navigation">
+          <button type="button" class="btn calbtn" data-calnav="-1"${CAL_OFFSET <= 0 ? ' disabled' : ''} aria-label="Previous month">← Prev</button>
+          <span class="calwin">${esc(winLabel)}</span>
+          <button type="button" class="btn calbtn" data-calnav="1"${CAL_OFFSET >= maxOff ? ' disabled' : ''} aria-label="Next month">Next →</button>
+          <button type="button" class="btn calbtn" data-calnav="0"${CAL_OFFSET === 0 ? ' disabled' : ''}>Today</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="leadline">${esc(leadLine)}</div>
+        <div class="mgrid4">
+          <div class="mcell"><span>Booked (6 mo)</span><b class="g">${sum.booked_nights ?? 0}n</b><em>${sum.occupancy_pct ?? 0}% Occupancy · ${sum.upcoming_count ?? 0} stays</em></div>
+          <div class="mcell"><span>On the Books</span><b>${usd(sum.booked_rev)}</b><em>Next ${months.length} months paid</em></div>
+          <div class="mcell"><span>Open Nights</span><b class="ac">${sum.open_nights ?? 0}n</b><em>Available to price &amp; book</em></div>
+          <div class="mcell"><span>Blocked / Owner</span><b>${(sum.blocked_nights || 0) + (sum.owner_nights || 0)}n</b><em>${sum.owner_nights || 0} owner · ${sum.blocked_nights || 0} blocked</em></div>
+        </div>
+        <div class="calgrid3">${shown.map(renderMonth).join('')}</div>
+        <div class="calleg">
+          <span><i class="sw p-abnb"></i>Airbnb Booked</span>
+          <span><i class="sw p-dir"></i>Direct Booked</span>
+          <span><i class="sw p-vrbo"></i>Vrbo Booked</span>
+          <span><i class="sw st-owner"></i>Owner Stay</span>
+          <span><i class="sw st-blocked"></i>Blocked</span>
+          <span><i class="sw st-open"></i>Open + Nightly Rate</span>
+          <span><i class="sw sw-ev"></i>Peak / Festival Event</span>
+          <span><i class="sw sw-td"></i>Today</span>
+        </div>
+        ${staysHtml}
+        <div class="note">Pulled read-only from ${esc(syncText)}. Showing 3 months at a time across a 6-month horizon (${esc(hc.start_date)} to ${esc(hc.end_date)}). Hover any date for stay or min-stay details.</div>
+      </div>
+    </section>`;
   },
 
   // Stage 2: Pricing Playbook — Primary pricing decision first, then peak events, tactical plays, and strategy
@@ -818,7 +948,7 @@ function render() {
   if (!B) return; const ui = saveUI();
   P.header();
   renderAlertStrip();
-  $('#main').innerHTML = ['top', 'pricing', 'pace', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
+  $('#main').innerHTML = ['top', 'calendar', 'pricing', 'pace', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
   widths(); restoreUI(ui);
 }
 async function load() {
@@ -829,6 +959,16 @@ async function load() {
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('button'); if (!t) return;
   try {
+    if (t.dataset.calnav !== undefined) {
+      const step = Number(t.dataset.calnav);
+      const total = (B && B.hospitable_calendar && B.hospitable_calendar.months) ? B.hospitable_calendar.months.length : 6;
+      const maxOff = Math.max(0, total - 3);
+      CAL_OFFSET = step === 0 ? 0 : Math.max(0, Math.min(maxOff, CAL_OFFSET + step));
+      const sec = $('#calendar');
+      if (sec) sec.outerHTML = P.calendar();
+      else render();
+      return;
+    }
     if (t.dataset.mkmode) {
       MK_MODE = t.dataset.mkmode;
       render();

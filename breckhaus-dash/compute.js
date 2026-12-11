@@ -1846,3 +1846,225 @@ export function buildHistoricalCalibration({ today, idx, prices, lookbackDays = 
   return rows;
 }
 
+// ====================== Hospitable 6-Month Reservations & Availability Calendar ======================
+// Pure builder: joins Hospitable reservations + live Hospitable property calendar + PriceLabs price fallback + Summit events.
+
+export function hospitableCalendarRange(today, totalMonths = 6) {
+  const y0 = Number(String(today).slice(0, 4));
+  const m0 = Number(String(today).slice(5, 7)) - 1;
+  const startMonth = `${y0}-${String(m0 + 1).padStart(2, '0')}-01`;
+  const endY = y0 + Math.floor((m0 + totalMonths) / 12);
+  const endM = ((m0 + totalMonths) % 12 + 12) % 12;
+  const lastDayNum = toDay(`${endY}-${String(endM + 1).padStart(2, '0')}-01`) - 1;
+  return { startDate: startMonth, endDate: fromDay(lastDayNum), startDay: toDay(startMonth), endDay: lastDayNum };
+}
+
+export function buildHospitableCalendar({ today, reservations, hospCal, hospCalAsOf, prices, totalMonths = 6 }) {
+  const t = toDay(today);
+  const y0 = Number(String(today).slice(0, 4));
+  const m0 = Number(String(today).slice(5, 7)) - 1;
+  const range = hospitableCalendarRange(today, totalMonths);
+
+  // Index live Hospitable calendar days (availability, reason, price, min_stay)
+  const hByDate = new Map();
+  for (const d of (hospCal && Array.isArray(hospCal.days) ? hospCal.days : [])) {
+    if (d && d.date) hByDate.set(d.date, d);
+  }
+  // Index PriceLabs price_history fallback
+  const pByDate = new Map();
+  for (const p of prices || []) {
+    if (p && p.stay_date) pByDate.set(p.stay_date, p);
+  }
+
+  // Index accepted Hospitable reservations onto nights + checkout markers + upcoming list
+  const stayByDay = new Map();
+  const checkoutDays = new Set();
+  const upcomingStays = [];
+
+  for (const r of reservations || []) {
+    if (r.status !== 'accepted') continue;
+    const s = toDay(r.arrive), e = toDay(r.depart);
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s || e - s > 365) continue;
+    const nights = e - s;
+    const isOwner = Boolean(r.owner_stay) || !(r.revenue_cents > 0);
+    const totalRev = r.revenue_cents > 0 ? Math.round(r.revenue_cents / 100) : 0;
+    const nightlyRate = totalRev > 0 ? Math.round(totalRev / nights) : null;
+    const plat = String(r.platform || 'direct').toLowerCase();
+    const bkDay = r.booked ? toDay(r.booked) : NaN;
+    const leadDays = Number.isFinite(bkDay) ? Math.max(0, s - bkDay) : null;
+
+    if (e >= range.startDay && s <= range.endDay) {
+      checkoutDays.add(e);
+      for (let d = Math.max(s, range.startDay); d < Math.min(e, range.endDay + 1); d++) {
+        stayByDay.set(d, {
+          state: isOwner ? 'owner' : 'booked',
+          rid: r.rid,
+          platform: plat,
+          arrive: r.arrive,
+          depart: r.depart,
+          nights,
+          nightly_rate: nightlyRate,
+          total_rev: totalRev,
+          is_checkin: d === s,
+          is_last_night: d === e - 1,
+        });
+      }
+    }
+    // Include stays overlapping [today, range.endDay] in the upcoming stays list
+    if (e > t && s <= range.endDay) {
+      upcomingStays.push({
+        rid: r.rid,
+        arrive: r.arrive,
+        depart: r.depart,
+        nights,
+        platform: plat,
+        owner_stay: isOwner,
+        total_rev: totalRev,
+        nightly_rate: nightlyRate,
+        booked: r.booked || null,
+        lead_days: leadDays,
+        in_progress: s <= t && e > t,
+      });
+    }
+  }
+  upcomingStays.sort((a, b) => (a.arrive < b.arrive ? -1 : a.arrive > b.arrive ? 1 : 0));
+
+  const months = [];
+  let totDays = 0, totBooked = 0, totOwner = 0, totBlocked = 0, totOpen = 0, totRev = 0;
+
+  for (let i = 0; i < totalMonths; i++) {
+    const yy = y0 + Math.floor((m0 + i) / 12);
+    const mm = ((m0 + i) % 12 + 12) % 12;
+    const ym = `${yy}-${String(mm + 1).padStart(2, '0')}`;
+    const mStart = toDay(`${ym}-01`);
+    const nextY = yy + Math.floor((mm + 1) / 12);
+    const nextM = (mm + 1) % 12;
+    const mEnd = toDay(`${nextY}-${String(nextM + 1).padStart(2, '0')}-01`) - 1;
+    const daysInMonth = mEnd - mStart + 1;
+    const firstDow = new Date(mStart * DAY).getUTCDay();
+
+    let mBooked = 0, mOwner = 0, mBlocked = 0, mOpen = 0, mRev = 0;
+    const days = [];
+
+    for (let d = mStart; d <= mEnd; d++) {
+      const dateStr = fromDay(d);
+      const dayNum = Number(dateStr.slice(8, 10));
+      const dow = new Date(d * DAY).getUTCDay();
+      const stay = stayByDay.get(d) || null;
+      const hc = hByDate.get(dateStr) || null;
+      const pl = pByDate.get(dateStr) || null;
+      const ev = matchLocalEvent(dateStr);
+
+      let state = 'open';
+      let platform = null;
+      let nightlyRate = null;
+      let stayLabel = null;
+      let isCheckin = false;
+      let isLastNight = false;
+
+      if (stay) {
+        state = stay.state;
+        platform = stay.platform;
+        nightlyRate = stay.nightly_rate;
+        isCheckin = stay.is_checkin;
+        isLastNight = stay.is_last_night;
+        stayLabel = state === 'owner'
+          ? `Owner stay (${stay.arrive} to ${stay.depart}, ${stay.nights}n)`
+          : `${stay.platform} · ${stay.nights}n (${stay.arrive} to ${stay.depart}${stay.nightly_rate ? ` · $${stay.nightly_rate}/nt` : ''})`;
+      } else if (hc && hc.available === false) {
+        if (/RESERV/i.test(hc.reason || '')) {
+          state = 'booked';
+          platform = 'hospitable';
+          stayLabel = 'Reserved (Hospitable calendar)';
+        } else {
+          state = 'blocked';
+          stayLabel = hc.reason && hc.reason !== 'BLOCKED' ? `Blocked (${hc.reason.toLowerCase()})` : 'Blocked in Hospitable';
+        }
+      } else if (!hc && pl && pl.booked === 1 && d >= t) {
+        state = 'blocked';
+        stayLabel = 'Unavailable / blocked';
+      }
+
+      const askPrice = (hc && Number.isFinite(hc.price) && hc.price > 0)
+        ? Math.round(hc.price)
+        : (pl && Number.isFinite(Number(pl.price)) && Number(pl.price) > 0 ? Math.round(Number(pl.price)) : null);
+      const minStay = (hc && hc.min_stay) || (pl && Number(pl.min_stay) > 0 ? Number(pl.min_stay) : null);
+
+      if (state === 'booked') { mBooked++; if (nightlyRate) mRev += nightlyRate; }
+      else if (state === 'owner') mOwner++;
+      else if (state === 'blocked') mBlocked++;
+      else mOpen++;
+
+      days.push({
+        date: dateStr,
+        day_num: dayNum,
+        dow,
+        is_past: d < t,
+        is_today: d === t,
+        state,
+        platform,
+        nightly_rate: nightlyRate,
+        price: askPrice,
+        min_stay: minStay,
+        is_checkin: isCheckin,
+        is_last_night: isLastNight,
+        has_checkout: checkoutDays.has(d),
+        stay_label: stayLabel,
+        event: ev ? ev.name : null,
+        event_tier: ev ? ev.tier : null,
+      });
+    }
+
+    totDays += daysInMonth;
+    totBooked += mBooked;
+    totOwner += mOwner;
+    totBlocked += mBlocked;
+    totOpen += mOpen;
+    totRev += mRev;
+
+    months.push({
+      month: ym,
+      label: `${MONS[mm]} ${yy}`,
+      short_label: `${MONS[mm]} ’${String(yy).slice(2)}`,
+      year: yy,
+      month_num: mm + 1,
+      first_dow: firstDow,
+      days_in_month: daysInMonth,
+      summary: {
+        booked_nights: mBooked,
+        owner_nights: mOwner,
+        blocked_nights: mBlocked,
+        open_nights: mOpen,
+        occupancy_pct: Math.round((100 * mBooked) / daysInMonth),
+        booked_rev: Math.round(mRev),
+      },
+      days,
+    });
+  }
+
+  return {
+    today,
+    total_months: totalMonths,
+    visible_months: 3,
+    default_offset: 0,
+    start_date: range.startDate,
+    end_date: range.endDate,
+    has_hospitable_calendar: hByDate.size > 0,
+    hospitable_calendar_days: hByDate.size,
+    as_of: hospCalAsOf || (hospCal && hospCal.as_of) || null,
+    summary_6m: {
+      total_days: totDays,
+      booked_nights: totBooked,
+      owner_nights: totOwner,
+      blocked_nights: totBlocked,
+      open_nights: totOpen,
+      occupancy_pct: totDays ? Math.round((100 * totBooked) / totDays) : 0,
+      booked_rev: Math.round(totRev),
+      upcoming_count: upcomingStays.filter((s) => !s.owner_stay).length,
+    },
+    months,
+    upcoming_stays: upcomingStays,
+  };
+}
+
+

@@ -3,6 +3,7 @@ import {
   fetchWeather,
   mockWeather,
   fetchHospitableReservations,
+  fetchHospitableCalendar,
   fetchPriceLabsLive,
   fetchGoogleTrends,
   fetchApifyCompRates,
@@ -151,15 +152,36 @@ async function maybeRefreshHospitable(env, tenant, snap, force = false) {
   if (env.MOCK_UPSTREAM === '1' || !tenant.hospitable_secret_name || !tenant.hospitable_property_id) return { skipped: true };
   const token = env[tenant.hospitable_secret_name]; if (!token) return { skipped: true };
   const last = snap.hospitable_sync && Date.parse(snap.hospitable_sync.as_of);
-  if (!force && last && Date.now() - last < 3600e3) return { cached: true };
+  const calLast = snap.hospitable_calendar && Date.parse(snap.hospitable_calendar.as_of);
+  if (!force && last && Date.now() - last < 3600e3 && calLast && Date.now() - calLast < 3600e3) return { cached: true };
   return once(`hsync:${tenant.id}`, async () => {
-    const rows = await fetchHospitableReservations(token, tenant.hospitable_property_id);
-    const st = env.DB.prepare('INSERT OR REPLACE INTO reservations (tenant_id,rid,platform,booked,arrive,depart,nights,revenue_cents,status,owner_stay,source) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
-    const batch = rows.map((r) => st.bind(tenant.id, r.rid, r.platform, r.booked, r.arrive, r.depart, r.nights, r.revenue_cents, r.status, r.owner_stay, 'hospitable'));
-    batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'hospitable_sync', new Date().toISOString(), 'REAL', JSON.stringify({ rows: rows.length })));
+    const today = env.TODAY_OVERRIDE || C.todayDenver();
+    const calRange = C.hospitableCalendarRange(today, 6);
+    const [resR, calR] = await Promise.allSettled([
+      fetchHospitableReservations(token, tenant.hospitable_property_id),
+      fetchHospitableCalendar(token, tenant.hospitable_property_id, calRange.startDate, calRange.endDate),
+    ]);
+    const batch = [];
+    let rowsCount = 0;
+    let calDays = 0;
+    if (resR.status === 'fulfilled') {
+      const rows = resR.value;
+      rowsCount = rows.length;
+      const st = env.DB.prepare('INSERT OR REPLACE INTO reservations (tenant_id,rid,platform,booked,arrive,depart,nights,revenue_cents,status,owner_stay,source) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+      for (const r of rows) batch.push(st.bind(tenant.id, r.rid, r.platform, r.booked, r.arrive, r.depart, r.nights, r.revenue_cents, r.status, r.owner_stay, 'hospitable'));
+      batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'hospitable_sync', new Date().toISOString(), 'REAL', JSON.stringify({ rows: rows.length })));
+    }
+    if (calR.status === 'fulfilled' && calR.value && Array.isArray(calR.value.days) && calR.value.days.length) {
+      calDays = calR.value.days.length;
+      batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'hospitable_calendar', calR.value.as_of, 'REAL', JSON.stringify(calR.value)));
+    }
+    if (!batch.length) {
+      const errMsg = (resR.status === 'rejected' && resR.reason?.message) || (calR.status === 'rejected' && calR.reason?.message) || 'hospitable sync failed';
+      throw new Error(errMsg);
+    }
     for (let i = 0; i < batch.length; i += 100) await env.DB.batch(batch.slice(i, i + 100));
     cache.del(`t:${tenant.id}`); cache.del(`b:${tenant.id}`);
-    return { ok: true, rows: rows.length };
+    return { ok: true, rows: rowsCount, calendar_days: calDays };
   });
 }
 
@@ -389,6 +411,14 @@ async function bundle(env, s, ctx, url) {
         pl: pl ? { occ: pick(pl.listing.occupancy), stly: pick(pl.listing.stly_occupancy), mkt: pick(pl.market.occupancy), adr: pick(pl.listing.adr), mpi: pick(pl.listing.mpi), pickup30: pl.listing.booking_pickup['-30'], stly_pickup30: pl.listing.stly_booking_pickup['-30'] } : null,
         market: mk ? mk.data : null, rp: rp ? rp.data : null,
         calendar: T.prices.slice(0, 100), prices_as_of: T.pricesAsOf,
+        hospitable_calendar: C.buildHospitableCalendar({
+          today,
+          reservations: T.reservations,
+          hospCal: T.snap.hospitable_calendar ? T.snap.hospitable_calendar.data : null,
+          hospCalAsOf: T.snap.hospitable_calendar ? T.snap.hospitable_calendar.as_of : null,
+          prices: T.prices,
+          totalMonths: 6,
+        }),
         outlook: C.outlook(wx.om, wx.nws, peaks, today),
         weather_now: C.currentWeather(wx),
         traffic,

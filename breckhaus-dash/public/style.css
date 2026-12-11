@@ -219,6 +219,54 @@ table.mk.pln{min-width:560px;font-size:13px}
 .spfoot{margin-top:12px}
 .spbox{background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
 .spboxhd{font-size:12.5px;font-weight:750;margin-bottom:6px;color:var(--tx)}
+/* Hospitable 3-month carousel calendar */
+.mgrid4{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px}
+@media (min-width:760px){.mgrid4{grid-template-columns:repeat(4,1fr)}}
+.calnav{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.calbtn{padding:5px 10px;font-size:12.5px;font-weight:700}
+.calbtn:disabled{opacity:.38;cursor:not-allowed}
+.calwin{font-size:12.5px;color:var(--mut2);padding:0 6px;font-weight:650}
+.calgrid3{display:grid;grid-template-columns:1fr;gap:12px;margin-top:4px}
+@media (min-width:960px){.calgrid3{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.calmo{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px}
+.calmohd{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.calmohd>b{font-size:14.5px;font-weight:800;color:var(--tx)}
+.calmostats{font-size:11.5px;color:var(--mut2)}
+.caldow{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-bottom:4px;text-align:center;font-size:10.5px;font-weight:700;color:var(--mut);text-transform:uppercase}
+.caldays{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.calday{min-height:42px;border-radius:6px;border:1px solid rgba(36,48,64,.85);background:rgba(11,15,20,.6);padding:3px 4px;display:flex;flex-direction:column;justify-content:space-between;position:relative}
+.calday.empty{background:transparent;border-color:transparent}
+.calday.past{opacity:.42}
+.calday.today{box-shadow:0 0 0 1.5px var(--ac);border-color:var(--ac);opacity:1}
+.calday.st-booked.p-abnb{background:rgba(74,222,128,.16);border-color:rgba(74,222,128,.45)}
+.calday.st-booked.p-dir{background:rgba(94,176,255,.18);border-color:rgba(94,176,255,.48)}
+.calday.st-booked.p-vrbo{background:rgba(129,140,248,.18);border-color:rgba(129,140,248,.48)}
+.calday.st-owner{background:rgba(192,132,252,.16);border-color:rgba(192,132,252,.45)}
+.calday.st-blocked{background:repeating-linear-gradient(-45deg,rgba(148,163,184,.08),rgba(148,163,184,.08) 4px,rgba(15,23,42,.35) 4px,rgba(15,23,42,.35) 8px);border-color:rgba(148,163,184,.28)}
+.calday.ci{border-left:3px solid var(--tx)}
+.calday.co::after{content:'';position:absolute;top:2px;right:2px;width:5px;height:5px;border-radius:50%;background:rgba(251,191,36,.85)}
+.calnum{font-size:11px;font-weight:750;color:var(--tx);display:flex;align-items:center;gap:3px;line-height:1}
+.calrt{font-size:10px;font-weight:650;color:var(--mut2);line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.calday.st-booked .calrt{color:var(--tx)}
+.calev{width:5px;height:5px;border-radius:50%;background:var(--w);display:inline-block}
+.calleg{display:flex;flex-wrap:wrap;gap:10px 14px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:11.5px;color:var(--mut2)}
+.calleg span{display:inline-flex;align-items:center;gap:5px}
+.sw{display:inline-block;width:11px;height:11px;border-radius:3px;border:1px solid var(--line)}
+.sw.p-abnb{background:rgba(74,222,128,.28);border-color:rgba(74,222,128,.65)}
+.sw.p-dir{background:rgba(94,176,255,.30);border-color:rgba(94,176,255,.70)}
+.sw.p-vrbo{background:rgba(129,140,248,.30);border-color:rgba(129,140,248,.70)}
+.sw.st-owner{background:rgba(192,132,252,.28);border-color:rgba(192,132,252,.65)}
+.sw.st-blocked{background:rgba(148,163,184,.25);border-color:rgba(148,163,184,.55)}
+.sw.st-open{background:rgba(11,15,20,.75);border-color:rgba(36,48,64,.95)}
+.sw.sw-ev{border-radius:50%;width:7px;height:7px;background:var(--w);border-color:var(--w)}
+.sw.sw-td{background:transparent;border:1.5px solid var(--ac)}
+.calstays{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.caltbl td:first-child,.caltbl th:first-child{text-align:left}
+.calch{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:750}
+.calch.p-abnb{background:rgba(74,222,128,.16);color:var(--g)}
+.calch.p-dir{background:rgba(94,176,255,.16);color:var(--ac)}
+.calch.p-vrbo{background:rgba(129,140,248,.16);color:#c7d2fe}
+.calch.st-owner{background:rgba(192,132,252,.16);color:#e9d5ff}
 .rrow:last-child{border-bottom:0;padding-bottom:0}
 .goodmsg{font-size:12.5px;padding:6px 8px;background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.25);border-radius:8px}
 table.mini{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:8px}

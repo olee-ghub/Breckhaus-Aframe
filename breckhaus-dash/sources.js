@@ -150,6 +150,53 @@ export async function fetchHospitableReservations(token, propertyId) {
   return rows;
 }
 
+// Hospitable: GET /v2/properties/{uuid}/calendar (READ-ONLY availability, nightly price, min_stay; no PII).
+export async function fetchHospitableCalendar(token, propertyId, startDate, endDate) {
+  const u = `https://public.api.hospitable.com/v2/properties/${encodeURIComponent(propertyId)}/calendar?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`;
+  const d = await getJSON(u, { Authorization: `Bearer ${token}` }, 12000);
+  const rawDays = (d && d.data && Array.isArray(d.data.days))
+    ? d.data.days
+    : Array.isArray(d && d.days)
+      ? d.days
+      : Array.isArray(d && d.data)
+        ? d.data
+        : [];
+  const days = [];
+  for (const item of rawDays) {
+    const date = String(item.date || item.day || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const st = item.status && typeof item.status === 'object' ? item.status : {};
+    const available = typeof st.available === 'boolean'
+      ? st.available
+      : (typeof item.available === 'boolean' ? item.available : null);
+    const reason = String(st.reason || item.reason || (available === true ? 'AVAILABLE' : available === false ? 'BLOCKED' : '')).toUpperCase();
+    let price = null;
+    if (item.price && typeof item.price === 'object' && Number.isFinite(Number(item.price.amount))) {
+      const amt = Number(item.price.amount);
+      price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
+    } else if (Number.isFinite(Number(item.price))) {
+      const amt = Number(item.price);
+      price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
+    }
+    const minStay = Number.isFinite(Number(item.min_stay)) && Number(item.min_stay) > 0 ? Math.round(Number(item.min_stay)) : null;
+    days.push({
+      date,
+      available,
+      reason,
+      price,
+      min_stay: minStay,
+      closed_checkin: Boolean(item.closed_for_checkin),
+      closed_checkout: Boolean(item.closed_for_checkout),
+    });
+  }
+  return {
+    as_of: new Date().toISOString(),
+    start_date: startDate,
+    end_date: endDate,
+    days,
+  };
+}
+
 // PriceLabs Customer API v1 (READ-ONLY: neighborhood percentiles + listing price lookup; never modifies rates).
 function unwrapSeries(series) {
   if (!Array.isArray(series)) return [];

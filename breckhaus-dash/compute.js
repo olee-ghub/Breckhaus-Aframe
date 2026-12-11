@@ -2012,10 +2012,15 @@ function buildOneAnnualCycle({ startYear, today, reservations, hByDate, pByDate 
         stayLabel = 'Unavailable / blocked';
       }
 
-      const askPrice = d < t ? null : ((hc && Number.isFinite(hc.price) && hc.price > 0)
-        ? Math.round(hc.price)
-        : (pl && Number.isFinite(Number(pl.price)) && Number(pl.price) > 0 ? Math.round(Number(pl.price)) : null));
-      const minStay = d < t ? null : ((hc && hc.min_stay) || (pl && Number(pl.min_stay) > 0 ? Number(pl.min_stay) : null));
+      // Strict Hospitable checkout authority: open-night guest prices come ONLY from
+      // Hospitable's guest booking calendar (never management API base rate or PriceLabs).
+      const priceCents = (d >= t && state === 'open' && hc && hc.price_source === 'hospitable_guest_calendar' && Number.isFinite(hc.price_cents) && hc.price_cents >= 0)
+        ? Math.round(hc.price_cents)
+        : null;
+      const priceFormatted = priceCents != null ? (hc.price_formatted || formatUsdFromCents(priceCents)) : null;
+      const minStay = d < t ? null : ((hc && hc.min_stay) || null);
+      const closedCheckin = d < t ? true : Boolean(hc && hc.closed_checkin);
+      const closedCheckout = d < t ? true : Boolean(hc && hc.closed_checkout);
 
       if (state === 'booked') { mBooked++; if (nightlyRate) mRev += nightlyRate; }
       else if (state === 'owner') mOwner++;
@@ -2032,8 +2037,13 @@ function buildOneAnnualCycle({ startYear, today, reservations, hByDate, pByDate 
         state,
         platform,
         nightly_rate: nightlyRate,
-        price: askPrice,
+        price_cents: priceCents,
+        price_formatted: priceFormatted,
+        price: priceCents != null ? Number((priceCents / 100).toFixed(2)) : null,
         min_stay: minStay,
+        closed_checkin: closedCheckin,
+        closed_checkout: closedCheckout,
+        bookable: d >= t && state === 'open' && priceCents != null,
         is_checkin: isCheckin,
         is_last_night: isLastNight,
         has_checkout: checkoutDays.has(d),
@@ -2101,11 +2111,193 @@ function buildOneAnnualCycle({ startYear, today, reservations, hByDate, pByDate 
   };
 }
 
+export function formatUsdFromCents(cents) {
+  const n = Math.round(Number(cents));
+  if (!Number.isFinite(n)) return null;
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  const dollars = Math.floor(abs / 100);
+  const rem = abs % 100;
+  const grouped = String(dollars).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${sign}$${grouped}.${rem < 10 ? '0' : ''}${rem}`;
+}
+
+export function decimalToCents(text) {
+  const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(text == null ? '' : text).trim());
+  if (!m) return null;
+  const frac = `${m[2] || ''}00`;
+  return Number(m[1]) * 100 + Number(frac.slice(0, 2));
+}
+
+export function moneyNode(node) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.formatted_string != null && node.amount != null) {
+    if (!/^-?\d+$/.test(String(node.amount))) return null;
+    const cents = Number(node.amount);
+    const text = String(node.formatted_string).trim();
+    if (text !== formatUsdFromCents(cents)) return null;
+    return { cents, text };
+  }
+  if (node.value && typeof node.value === 'object') return moneyNode(node.value);
+  return null;
+}
+
+function listOf(value) {
+  if (Array.isArray(value)) return value;
+  if (value && typeof value === 'object') {
+    return Object.keys(value).map((k) => {
+      const item = value[k];
+      if (item && typeof item === 'object' && !item.title) return { title: k, ...item };
+      return item;
+    });
+  }
+  return [];
+}
+
+// Mirrors Hospitable checkout order to the exact cent (same authority & checks as worker/quote-view.js).
+export function hospitableQuoteView(json, expect) {
+  const data = json && json.data;
+  if (!data || typeof data.quote_id !== 'string' || !data.quote_id) return null;
+  if (expect) {
+    const guests = data.num_guests || {};
+    if (data.checkin !== expect.checkin || data.checkout !== expect.checkout) return null;
+    if (Number(guests.adults) !== expect.adults || Number(guests.children) !== expect.children) return null;
+  }
+
+  const rows = [];
+  let sum = 0;
+
+  const sub = data.sub_total;
+  const subMoney = moneyNode(sub);
+  if (!subMoney || !sub || typeof sub.title !== 'string' || !sub.title.trim()) return null;
+  rows.push({ label: sub.title.trim(), amount: subMoney.text, cents: subMoney.cents });
+  sum += subMoney.cents;
+
+  const nightly = [];
+  const breakdown = data.nightly_breakdown && typeof data.nightly_breakdown === 'object' ? data.nightly_breakdown : {};
+  const nightDates = Object.keys(breakdown).sort();
+  let nightSum = 0;
+  for (const nd of nightDates) {
+    const nc = decimalToCents(breakdown[nd]);
+    if (nc == null) return null;
+    nightSum += nc;
+    nightly.push({ date: nd, amount: formatUsdFromCents(nc), cents: nc });
+  }
+  if (!nightly.length || nightSum !== subMoney.cents) return null;
+  if (data.nights != null && Number(data.nights) !== nightly.length) return null;
+
+  for (const fee of listOf(data.fees)) {
+    const feeMoney = moneyNode(fee);
+    if (!feeMoney || !fee.title) return null;
+    if (feeMoney.cents === 0) continue;
+    rows.push({ label: String(fee.title), amount: feeMoney.text, cents: feeMoney.cents });
+    sum += feeMoney.cents;
+  }
+
+  for (const discount of listOf(data.discounts)) {
+    const discountMoney = moneyNode(discount);
+    if (!discountMoney || !discount.title) return null;
+    if (discountMoney.cents === 0) continue;
+    const off = -Math.abs(discountMoney.cents);
+    rows.push({ label: String(discount.title), amount: formatUsdFromCents(off), cents: off });
+    sum += off;
+  }
+
+  if (data.service_fee) {
+    const service = moneyNode(data.service_fee);
+    if (!service) return null;
+    if (service.cents !== 0) {
+      rows.push({ label: 'Service fee', amount: service.text, cents: service.cents });
+      sum += service.cents;
+    }
+  }
+
+  const taxes = listOf(data.taxes);
+  let taxCents = 0;
+  for (const tItem of taxes) {
+    const tax = moneyNode(tItem);
+    if (!tax) return null;
+    taxCents += tax.cents;
+  }
+  if (taxes.length) {
+    rows.push({ label: 'Estimated taxes', amount: formatUsdFromCents(taxCents), cents: taxCents });
+    sum += taxCents;
+  }
+
+  for (const product of listOf(data.products)) {
+    const productMoney = moneyNode(product && (product.value || product.price || product));
+    const productLabel = product && (product.title || product.name);
+    if (!productMoney || !productLabel) return null;
+    if (productMoney.cents === 0) continue;
+    rows.push({ label: String(productLabel), amount: productMoney.text, cents: productMoney.cents });
+    sum += productMoney.cents;
+  }
+
+  const total = moneyNode(data.total);
+  if (!total || sum !== total.cents) return null;
+
+  let deposit = null;
+  const dep = data.security_deposit && data.security_deposit.amount;
+  if (dep && dep.amount_in_cents != null) {
+    const depCents = Number(dep.amount_in_cents);
+    if (!Number.isFinite(depCents) || String(dep.formatted_amount || '').trim() !== formatUsdFromCents(depCents)) return null;
+    if (depCents > 0) deposit = { label: '+ Refundable security deposit', amount: formatUsdFromCents(depCents), cents: depCents };
+  }
+
+  return {
+    quote_id: data.quote_id,
+    checkin: data.checkin,
+    checkout: data.checkout,
+    nights: nightly.length,
+    adults: Number((data.num_guests || {}).adults),
+    children: Number((data.num_guests || {}).children),
+    nightly,
+    rows,
+    total: { label: 'Total', amount: total.text, cents: total.cents },
+    deposit,
+  };
+}
+
+export function quoteAddsUp(view) {
+  if (!view || !Array.isArray(view.rows) || !view.rows.length || !view.total) return false;
+  let sum = 0;
+  for (const row of view.rows) {
+    if (!row || typeof row.cents !== 'number' || row.amount !== formatUsdFromCents(row.cents)) return false;
+    sum += row.cents;
+  }
+  if (view.total.amount !== formatUsdFromCents(view.total.cents)) return false;
+  return sum === view.total.cents;
+}
+
+function findDefaultQuoteStay(months) {
+  const flat = [];
+  for (const m of months || []) for (const d of m.days || []) flat.push(d);
+  for (let i = 0; i < flat.length - 1; i++) {
+    const d0 = flat[i];
+    if (!d0 || !d0.bookable || d0.closed_checkin) continue;
+    const min = Math.max(2, d0.min_stay || 2);
+    if (i + min >= flat.length) break;
+    let ok = true;
+    for (let k = 0; k < min; k++) {
+      if (!flat[i + k] || !flat[i + k].bookable) { ok = false; break; }
+    }
+    const endDay = flat[i + min];
+    if (ok && endDay && !endDay.closed_checkout) {
+      return { checkin: d0.date, checkout: endDay.date, nights: min, adults: 2, children: 0 };
+    }
+  }
+  return null;
+}
+
 export function buildHospitableCalendar({ today, reservations, hospCal, hospCalAsOf, prices }) {
   const activeCyc = annualCycleForDate(today);
   const hByDate = new Map();
+  let guestPriceDays = 0;
   for (const d of (hospCal && Array.isArray(hospCal.days) ? hospCal.days : [])) {
-    if (d && d.date) hByDate.set(d.date, d);
+    if (d && d.date) {
+      hByDate.set(d.date, d);
+      if (d.price_source === 'hospitable_guest_calendar' && Number.isFinite(d.price_cents)) guestPriceDays++;
+    }
   }
   const pByDate = new Map();
   for (const p of prices || []) {
@@ -2120,6 +2312,7 @@ export function buildHospitableCalendar({ today, reservations, hospCal, hospCalA
   for (const sy of cycleYears) {
     cycles[String(sy)] = buildOneAnnualCycle({ startYear: sy, today, reservations, hByDate, pByDate });
   }
+  const activeMonths = cycles[String(curYear)] ? cycles[String(curYear)].months : [];
 
   return {
     today,
@@ -2127,7 +2320,11 @@ export function buildHospitableCalendar({ today, reservations, hospCal, hospCalA
     default_cycle: String(curYear),
     cycle_years: cycleYears.map(String),
     has_hospitable_calendar: hByDate.size > 0,
+    has_guest_prices: guestPriceDays > 0,
+    price_authority: 'hospitable_guest_calendar',
     hospitable_calendar_days: hByDate.size,
+    guest_price_days: guestPriceDays,
+    default_quote_stay: findDefaultQuoteStay(activeMonths),
     as_of: hospCalAsOf || (hospCal && hospCal.as_of) || null,
     cycles,
   };

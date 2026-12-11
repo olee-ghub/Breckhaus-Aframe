@@ -24,6 +24,160 @@ let B = null;
 let MK_MODE = 'nightly'; // 'nightly' | 'allin3'
 let CAL_CYCLE = null; // selected Oct–Sep annual cycle start year (null -> auto default_cycle)
 let CAL_OFFSET = null; // 0..9 within selected 12-month Oct–Sep cycle (null -> cycle default_offset)
+let CAL_STAY = { checkin: null, checkout: null, adults: 2, children: 0, msg: '', initialized: false };
+let CAL_QUOTE = { key: '', state: 'idle', quote: null, checkoutUrl: '', msg: '', seq: 0 };
+
+function fmtUsdCents(cents) {
+  const n = Math.round(Number(cents));
+  if (!Number.isFinite(n)) return null;
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  const dollars = Math.floor(abs / 100);
+  const rem = abs % 100;
+  return `${sign}$${String(dollars).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${rem < 10 ? '0' : ''}${rem}`;
+}
+
+function calQuoteAddsUp(view) {
+  if (!view || !Array.isArray(view.rows) || !view.rows.length || !view.total) return false;
+  let sum = 0;
+  for (const row of view.rows) {
+    if (!row || typeof row.cents !== 'number' || row.amount !== fmtUsdCents(row.cents)) return false;
+    sum += row.cents;
+  }
+  if (view.total.amount !== fmtUsdCents(view.total.cents)) return false;
+  return sum === view.total.cents;
+}
+
+function warmHospitableCheckout(url) {
+  if (!document.head) return;
+  if (!$('#bh-cal-pc')) {
+    const dp = document.createElement('link'); dp.id = 'bh-cal-dp'; dp.rel = 'dns-prefetch'; dp.href = 'https://booking.hospitable.com';
+    const pc = document.createElement('link'); pc.id = 'bh-cal-pc'; pc.rel = 'preconnect'; pc.href = 'https://booking.hospitable.com'; pc.crossOrigin = '';
+    document.head.appendChild(dp); document.head.appendChild(pc);
+  }
+  const prev = $('#bh-cal-pf');
+  if (!url) { if (prev && prev.parentNode) prev.parentNode.removeChild(prev); return; }
+  const pf = prev || Object.assign(document.createElement('link'), { id: 'bh-cal-pf', rel: 'prefetch', as: 'document' });
+  pf.href = url;
+  if (!prev) document.head.appendChild(pf);
+}
+
+function calDayMap() {
+  const map = new Map();
+  const hc = B && B.hospitable_calendar;
+  if (!hc || !hc.cycles) return map;
+  for (const cyc of Object.values(hc.cycles)) {
+    for (const m of (cyc && cyc.months) || []) {
+      for (const d of m.days || []) map.set(d.date, d);
+    }
+  }
+  return map;
+}
+
+function calStayKey() {
+  return (CAL_STAY.checkin && CAL_STAY.checkout && CAL_STAY.checkout > CAL_STAY.checkin)
+    ? `${CAL_STAY.checkin}|${CAL_STAY.checkout}|${CAL_STAY.adults}|${CAL_STAY.children}`
+    : '';
+}
+
+function redrawCalendar() {
+  const sec = $('#calendar');
+  if (sec) sec.outerHTML = P.calendar();
+}
+
+async function fetchCalQuote(force = false) {
+  const key = calStayKey();
+  if (!key) {
+    CAL_QUOTE = { key: '', state: 'idle', quote: null, checkoutUrl: '', msg: '', seq: CAL_QUOTE.seq + 1 };
+    warmHospitableCheckout('');
+    redrawCalendar();
+    return;
+  }
+  if (!force && CAL_QUOTE.key === key && (CAL_QUOTE.state === 'loading' || CAL_QUOTE.state === 'ready')) return;
+  const seq = ++CAL_QUOTE.seq;
+  CAL_QUOTE = { key, state: 'loading', quote: null, checkoutUrl: '', msg: '', seq };
+  warmHospitableCheckout('');
+  redrawCalendar();
+  const qUrl = `/api/quote?checkin=${encodeURIComponent(CAL_STAY.checkin)}&checkout=${encodeURIComponent(CAL_STAY.checkout)}&adults=${CAL_STAY.adults}&children=${CAL_STAY.children}`;
+  try {
+    const r = await fetch(qUrl, { method: 'GET', cache: 'no-store', credentials: 'same-origin', headers: { accept: 'application/json' } });
+    if (r.status === 401) { location.href = '/login'; return; }
+    const j = await r.json().catch(() => ({ ok: false }));
+    if (seq !== CAL_QUOTE.seq || key !== calStayKey()) return;
+    const q = j && j.ok === true ? j.quote : null;
+    if (q && q.checkin === CAL_STAY.checkin && q.checkout === CAL_STAY.checkout && Number(q.adults) === CAL_STAY.adults && Number(q.children) === CAL_STAY.children && calQuoteAddsUp(q)) {
+      CAL_QUOTE = { key, state: 'ready', quote: q, checkoutUrl: j.checkout_url || '', msg: '', seq };
+      warmHospitableCheckout(j.checkout_url || '');
+    } else {
+      CAL_QUOTE = {
+        key,
+        state: 'error',
+        quote: null,
+        checkoutUrl: '',
+        msg: (j && j.error === 'dates_unavailable' && j.message) ? j.message : 'Could not confirm the live Hospitable checkout price right now.',
+        seq,
+      };
+    }
+  } catch {
+    if (seq !== CAL_QUOTE.seq || key !== calStayKey()) return;
+    CAL_QUOTE = { key, state: 'error', quote: null, checkoutUrl: '', msg: 'Could not reach Hospitable live quote right now.', seq };
+  }
+  redrawCalendar();
+}
+
+function pickCalDay(dateStr) {
+  const days = calDayMap();
+  const info = days.get(dateStr);
+  if (!info || info.is_past) return;
+  CAL_STAY.msg = '';
+  const hasStart = CAL_STAY.checkin && !CAL_STAY.checkout;
+  if (hasStart && dateStr > CAL_STAY.checkin) {
+    const startInfo = days.get(CAL_STAY.checkin);
+    const sMs = Date.parse(`${CAL_STAY.checkin}T00:00:00Z`), eMs = Date.parse(`${dateStr}T00:00:00Z`);
+    const nights = Math.round((eMs - sMs) / 864e5);
+    const minNeed = (startInfo && startInfo.min_stay) || 2;
+    if (info.closed_checkout) {
+      CAL_STAY.msg = `Check-out not offered on ${md(dateStr)}. Pick another departure date.`;
+      redrawCalendar();
+      return;
+    }
+    let allOpen = nights > 0;
+    for (let k = 0; k < nights; k++) {
+      const ds = new Date(sMs + k * 864e5).toISOString().slice(0, 10);
+      const di = days.get(ds);
+      if (!di || di.state !== 'open') { allOpen = false; break; }
+    }
+    if (!allOpen) {
+      if (info.state === 'open' && !info.closed_checkin) {
+        CAL_STAY.checkin = dateStr; CAL_STAY.checkout = null;
+        CAL_STAY.msg = 'Stay range crossed a booked or blocked night — started new check-in instead.';
+      } else {
+        CAL_STAY.msg = 'Cannot select across booked or blocked nights.';
+      }
+      fetchCalQuote(true);
+      return;
+    }
+    if (nights < minNeed) {
+      CAL_STAY.msg = `${md(CAL_STAY.checkin)} requires a ${minNeed}-night minimum stay (${nights}n selected).`;
+      redrawCalendar();
+      return;
+    }
+    CAL_STAY.checkout = dateStr;
+    fetchCalQuote(true);
+    return;
+  }
+  if (info.state !== 'open') return;
+  if (info.closed_checkin) {
+    CAL_STAY.msg = `Check-in not offered on ${md(dateStr)}.`;
+    redrawCalendar();
+    return;
+  }
+  CAL_STAY.checkin = dateStr;
+  CAL_STAY.checkout = null;
+  CAL_QUOTE = { key: '', state: 'idle', quote: null, checkoutUrl: '', msg: '', seq: CAL_QUOTE.seq + 1 };
+  warmHospitableCheckout('');
+  redrawCalendar();
+}
 
 async function api(path, opts) {
   const r = await fetch(path, { credentials: 'same-origin', ...opts, headers: { 'content-type': 'application/json', ...(opts && opts.headers) } });
@@ -278,11 +432,18 @@ const P = {
       if (k === 'direct' || k === 'manual') return 'p-dir';
       return 'p-other';
     };
-    const syncText = hc.has_hospitable_calendar
-      ? `Hospitable Calendar + Reservations API${hc.as_of ? ` · synced ${mt(hc.as_of)}` : ''}`
-      : `Hospitable Reservations${B.sources && B.sources.hospitable && B.sources.hospitable.synced ? ` · synced ${mt(B.sources.hospitable.synced)}` : ''} + PriceLabs rates`;
+    const syncText = hc.has_guest_prices
+      ? `Hospitable Guest Booking Calendar + Live Checkout Quote API${hc.as_of ? ` · synced ${mt(hc.as_of)}` : ''}`
+      : hc.has_hospitable_calendar
+        ? `Hospitable Calendar + Reservations API${hc.as_of ? ` · synced ${mt(hc.as_of)}` : ''}`
+        : `Hospitable Reservations${B.sources && B.sources.hospitable && B.sources.hospitable.synced ? ` · synced ${mt(B.sources.hospitable.synced)}` : ''}`;
 
-    const leadLine = `${cyc.label} annual cycle (auto-rolls every Oct 1): ${sum.booked_nights ?? 0} nights booked (${sum.occupancy_pct ?? 0}% Occupancy · ${usd(sum.booked_rev)} across ${sum.stays_count ?? 0} paid stays) and ${sum.open_nights ?? 0} open nights — slide left or right through all 12 months.`;
+    const leadLine = `${cyc.label} annual cycle (auto-rolls every Oct 1): ${sum.booked_nights ?? 0} nights booked (${sum.occupancy_pct ?? 0}% Occupancy · ${usd(sum.booked_rev)} across ${sum.stays_count ?? 0} paid stays) and ${sum.open_nights ?? 0} open nights — open nights display Hospitable’s live guest checkout rate to the cent; click any open check-in & check-out dates for Hospitable’s exact checkout breakdown.`;
+
+    const quotedNightMap = new Map();
+    if (CAL_QUOTE.state === 'ready' && CAL_QUOTE.quote && CAL_QUOTE.key === calStayKey() && Array.isArray(CAL_QUOTE.quote.nightly)) {
+      for (const n of CAL_QUOTE.quote.nightly) quotedNightMap.set(n.date, n.amount);
+    }
 
     const renderMonth = (m) => {
       const blanks = Array.from({ length: m.first_dow }, () => '<div class="calday empty" aria-hidden="true"></div>').join('');
@@ -294,6 +455,17 @@ const P = {
         if (d.is_checkin) cls.push('ci');
         if (d.is_last_night) cls.push('ln');
         if (d.has_checkout) cls.push('co');
+        const isSelStart = CAL_STAY.checkin === d.date;
+        const isSelEnd = CAL_STAY.checkout === d.date;
+        const isSelIn = CAL_STAY.checkin && CAL_STAY.checkout && d.date > CAL_STAY.checkin && d.date < CAL_STAY.checkout;
+        if (isSelStart) cls.push('sel-s');
+        if (isSelEnd) cls.push('sel-e');
+        if (isSelIn) cls.push('sel-in');
+        const canPickCheckout = Boolean(CAL_STAY.checkin && !CAL_STAY.checkout && d.date > CAL_STAY.checkin && !d.is_past && !d.closed_checkout);
+        const pickable = (!d.is_past && d.state === 'open') || canPickCheckout;
+        if (pickable) cls.push('pickable');
+        const quotedAmt = quotedNightMap.get(d.date);
+        const guestRate = quotedAmt || d.price_formatted || null;
         const rateTxt = d.state === 'booked'
           ? (d.nightly_rate ? `$${d.nightly_rate}` : 'Booked')
           : d.state === 'owner'
@@ -302,14 +474,15 @@ const P = {
               ? 'Window'
               : d.state === 'blocked'
                 ? 'Blocked'
-                : (d.price ? `$${d.price}` : (d.is_past ? '—' : 'Open'));
+                : (guestRate || (d.is_past ? '—' : 'Open'));
         const evDot = d.event && d.event_tier !== 'mud' ? '<span class="calev" aria-hidden="true"></span>' : '';
         const tipParts = [
           d.date,
-          d.stay_label || (d.state === 'open' ? `Open${d.price ? ` · $${d.price}/nt` : ''}${d.min_stay ? ` · ${d.min_stay}n min` : ''}` : d.state),
+          d.stay_label || (d.state === 'open' ? `Open${guestRate ? ` · ${guestRate}/nt (Hospitable guest checkout rate)` : ''}${d.min_stay ? ` · ${d.min_stay}n min` : ''}` : d.state),
           d.event ? `Event: ${d.event}` : '',
         ].filter(Boolean).join(' · ');
-        return `<div class="${cls.join(' ')}" title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`;
+        const attr = pickable ? ` data-calday="${esc(d.date)}" role="button" tabindex="0"` : '';
+        return `<div class="${cls.join(' ')}"${attr} title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`;
       }).join('');
       const ms = m.summary || {};
       const blkCnt = (ms.blocked_nights || 0) + (ms.owner_nights || 0);
@@ -322,6 +495,50 @@ const P = {
         <div class="caldays">${blanks}${cells}</div>
       </div>`;
     };
+
+    const qView = (CAL_QUOTE.state === 'ready' && CAL_QUOTE.quote && CAL_QUOTE.key === calStayKey() && calQuoteAddsUp(CAL_QUOTE.quote))
+      ? CAL_QUOTE.quote
+      : null;
+    const stayLabel = CAL_STAY.checkin && CAL_STAY.checkout
+      ? `${md(CAL_STAY.checkin)} – ${md(CAL_STAY.checkout)} (${Math.round((Date.parse(`${CAL_STAY.checkout}T00:00:00Z`) - Date.parse(`${CAL_STAY.checkin}T00:00:00Z`)) / 864e5)} nights)`
+      : CAL_STAY.checkin
+        ? `Check-in ${md(CAL_STAY.checkin)} — click a check-out date`
+        : 'Click any open check-in & check-out dates on the calendar';
+    const totGuests = CAL_STAY.adults + CAL_STAY.children;
+    const quoteBody = qView
+      ? `<div class="calqgrid">
+          <div class="calqrows" aria-label="Hospitable checkout price breakdown">
+            ${qView.rows.map((r) => `<div class="calqrow${r.cents < 0 ? ' is-disc' : ''}"><span>${esc(r.label)}</span><span>${esc(r.amount)}</span></div>`).join('')}
+            <div class="calqrow is-total"><span>${esc(qView.total.label)}</span><span>${esc(qView.total.amount)}</span></div>
+            ${qView.deposit ? `<div class="calqrow is-dep"><span>${esc(qView.deposit.label)}</span><span>${esc(qView.deposit.amount)}</span></div>` : ''}
+          </div>
+          <div class="calqnights">
+            <div class="lab">Quoted nightly breakdown (verified to the cent · matches Hospitable checkout)</div>
+            <div class="calqnlist">${qView.nightly.map((n) => `<span class="calqchip">${esc(md(n.date))}<b>${esc(n.amount)}</b></span>`).join('')}</div>
+          </div>
+        </div>`
+      : CAL_QUOTE.state === 'loading'
+        ? '<div class="lab">Loading live Hospitable checkout quote…</div>'
+        : CAL_QUOTE.state === 'error'
+          ? `<div class="calqmsg">${esc(CAL_QUOTE.msg || 'Could not confirm live Hospitable checkout price right now.')}</div>`
+          : '<div class="lab">Select check-in and check-out dates above to inspect Hospitable’s live checkout breakdown (nightly subtotal, cleaning fee, discounts, service fee, estimated taxes, total, and refundable security deposit).</div>';
+
+    const checkoutMirrorHtml = `<div class="calqbox" id="cal-quote-box">
+      <div class="calqhd">
+        <div class="calqtitle">
+          <b>Hospitable Checkout Mirror</b>
+          <span class="lab">${esc(stayLabel)}</span>
+        </div>
+        <div class="calqctrls">
+          <span class="calqg">Adults <button type="button" data-calg="a" data-calv="-1"${CAL_STAY.adults <= 1 ? ' disabled' : ''} aria-label="Fewer adults">−</button><b>${CAL_STAY.adults}</b><button type="button" data-calg="a" data-calv="1"${totGuests >= 8 ? ' disabled' : ''} aria-label="More adults">+</button></span>
+          <span class="calqg">Children <button type="button" data-calg="c" data-calv="-1"${CAL_STAY.children <= 0 ? ' disabled' : ''} aria-label="Fewer children">−</button><b>${CAL_STAY.children}</b><button type="button" data-calg="c" data-calv="1"${totGuests >= 8 ? ' disabled' : ''} aria-label="More children">+</button></span>
+          ${CAL_STAY.checkin ? '<button type="button" class="btn calbtn" data-calclear="1">Clear</button>' : ''}
+          ${qView && CAL_QUOTE.checkoutUrl ? `<a class="calqcta" href="${esc(CAL_QUOTE.checkoutUrl)}" target="_blank" rel="noopener noreferrer">Open Hospitable Checkout →</a>` : ''}
+        </div>
+      </div>
+      ${CAL_STAY.msg ? `<div class="calqmsg">${esc(CAL_STAY.msg)}</div>` : ''}
+      ${quoteBody}
+    </div>`;
 
     const staysList = (cyc.stays || []).slice(0, 12);
     const staysHeading = cyc.stays_kind === 'upcoming'
@@ -387,10 +604,11 @@ const P = {
           <span><i class="sw st-owner"></i>Owner Stay</span>
           <span><i class="sw st-blocked"></i>Blocked</span>
           <span><i class="sw st-window"></i>Outside Window</span>
-          <span><i class="sw st-open"></i>Open + Rate</span>
+          <span><i class="sw st-open"></i>Open + Hospitable Rate</span>
           <span><i class="sw sw-ev"></i>Peak / Festival</span>
           <span><i class="sw sw-td"></i>Today</span>
         </div>
+        ${checkoutMirrorHtml}
         ${staysHtml}
         <div class="note">Pulled read-only from ${esc(syncText)}. Single annual cycle (${esc(cyc.label)}), automatically rolling forward every October 1. Hover any date for stay or min-stay details.</div>
       </div>
@@ -979,12 +1197,36 @@ function render() {
 }
 async function load() {
   try { B = await api('/api/bundle'); } catch (e) { if (e.message !== 'login') $('#main').innerHTML = `<div class="card err">Could not load: ${esc(e.message)}</div>`; return; }
+  if (!CAL_STAY.initialized && B && B.hospitable_calendar && B.hospitable_calendar.default_quote_stay) {
+    const def = B.hospitable_calendar.default_quote_stay;
+    CAL_STAY = { checkin: def.checkin, checkout: def.checkout, adults: def.adults || 2, children: def.children || 0, msg: '', initialized: true };
+  }
   render();
+  if (calStayKey()) fetchCalQuote(false);
 }
 
 document.addEventListener('click', async (e) => {
+  const dayEl = e.target.closest('[data-calday]');
+  if (dayEl) {
+    pickCalDay(dayEl.dataset.calday);
+    return;
+  }
   const t = e.target.closest('button'); if (!t) return;
   try {
+    if (t.dataset.calg) {
+      const delta = Number(t.dataset.calv);
+      if (t.dataset.calg === 'a') CAL_STAY.adults = Math.max(1, Math.min(8 - CAL_STAY.children, CAL_STAY.adults + delta));
+      if (t.dataset.calg === 'c') CAL_STAY.children = Math.max(0, Math.min(8 - CAL_STAY.adults, CAL_STAY.children + delta));
+      CAL_STAY.msg = '';
+      if (calStayKey()) fetchCalQuote(true);
+      else redrawCalendar();
+      return;
+    }
+    if (t.dataset.calclear) {
+      CAL_STAY.checkin = null; CAL_STAY.checkout = null; CAL_STAY.msg = '';
+      fetchCalQuote(true);
+      return;
+    }
     if (t.dataset.calcycle) {
       const hc = B && B.hospitable_calendar;
       CAL_CYCLE = t.dataset.calcycle;
@@ -1031,6 +1273,13 @@ document.addEventListener('click', async (e) => {
     if (t.id === 'refreshBtn') { t.textContent = 'Refresh page'; t.disabled = false; }
     if (er.message !== 'login') console.error(er.message);
   }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const dayEl = e.target && e.target.closest && e.target.closest('[data-calday]');
+  if (!dayEl) return;
+  e.preventDefault();
+  pickCalDay(dayEl.dataset.calday);
 });
 document.addEventListener('submit', async (e) => {
   if (e.target.id === 'addidea') { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await api('/api/ideas', { method: 'POST', body: JSON.stringify(f) }); await load(); }

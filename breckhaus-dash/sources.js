@@ -150,8 +150,89 @@ export async function fetchHospitableReservations(token, propertyId) {
   return rows;
 }
 
-// Hospitable: GET /v2/properties/{uuid}/calendar (READ-ONLY availability, nightly price, min_stay; no PII).
-// Chunks ranges > 180 days into parallel requests so full Oct–Sep annual cycles never hit per-call day limits.
+function fmtUsdCents(cents) {
+  const n = Math.round(Number(cents));
+  if (!Number.isFinite(n)) return null;
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  const dollars = Math.floor(abs / 100);
+  const rem = abs % 100;
+  return `${sign}$${String(dollars).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${rem < 10 ? '0' : ''}${rem}`;
+}
+
+// Hospitable Guest Booking Calendar: exact checkout nightly prices, min_stay, check-in/check-out rules.
+export async function fetchHospitableGuestCalendar(propertyId, startDate, endDate) {
+  const DAY = 864e5;
+  const sMs = Date.parse(`${startDate}T00:00:00Z`), eMs = Date.parse(`${endDate}T00:00:00Z`);
+  const chunks = [];
+  if (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs >= sMs) {
+    let cur = sMs;
+    while (cur <= eMs) {
+      const to = Math.min(eMs, cur + 179 * DAY);
+      chunks.push([new Date(cur).toISOString().slice(0, 10), new Date(to).toISOString().slice(0, 10)]);
+      cur = to + DAY;
+    }
+  } else {
+    chunks.push([startDate, endDate]);
+  }
+  const results = await Promise.all(chunks.map(([a, b]) => {
+    const u = `https://api.hospitable.com/bookings/api/widget/properties/${encodeURIComponent(propertyId)}/calendar?start_date=${encodeURIComponent(a)}&end_date=${encodeURIComponent(b)}`;
+    return getJSON(u, {}, 12000);
+  }));
+  const byDate = new Map();
+  for (const raw of results) {
+    if (!raw || typeof raw !== 'object') continue;
+    for (const [k, d] of Object.entries(raw)) {
+      if (!/^\d{4}-\d{2}-\d{2}T00:00$/.test(k) || !d || typeof d !== 'object') continue;
+      const date = k.slice(0, 10);
+      const available = d.available === true;
+      const cents = (typeof d.price === 'number' && Number.isFinite(d.price) && d.price >= 0) ? Math.round(d.price * 100) : null;
+      const minStay = (typeof d.min_stay === 'number' && Number.isFinite(d.min_stay) && d.min_stay > 0) ? Math.round(d.min_stay) : null;
+      byDate.set(date, {
+        date,
+        available,
+        min_stay: minStay,
+        closed_checkin: d.checkin !== true,
+        closed_checkout: d.checkout !== true,
+        price_cents: available && cents != null ? cents : null,
+        price_formatted: available && cents != null ? fmtUsdCents(cents) : null,
+      });
+    }
+  }
+  return byDate;
+}
+
+// Hospitable Live Checkout Quote (no cache; exact checkout authority for subtotal, fees, discounts, taxes, total, deposit).
+export async function fetchHospitableLiveQuote({ checkin, checkout, adults, children, listingId = '1419246' }) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), 9000);
+  try {
+    const r = await fetch(`https://api.hospitable.com/bookings/api/properties/${encodeURIComponent(listingId)}/quote`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'user-agent': 'breckhaus-dash/1.0',
+      },
+      body: JSON.stringify({
+        checkin,
+        checkout,
+        num_guests: { adults, children, infants: 0 },
+        pets: 0,
+      }),
+      signal: ac.signal,
+    });
+    const text = await r.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch {}
+    return { ok: r.ok, status: r.status, body };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+// Hospitable Calendar: combines Guest Booking Calendar (exact checkout nightly prices, min_stay, checkin/checkout)
+// with Management API calendar (availability/blocked/window/reservation reasons ONLY — NEVER used for guest prices).
 export async function fetchHospitableCalendar(token, propertyId, startDate, endDate) {
   const DAY = 864e5;
   const sMs = Date.parse(`${startDate}T00:00:00Z`), eMs = Date.parse(`${endDate}T00:00:00Z`);
@@ -167,13 +248,22 @@ export async function fetchHospitableCalendar(token, propertyId, startDate, endD
     chunks.push([startDate, endDate]);
   }
 
-  const results = await Promise.all(chunks.map(([a, b]) => {
-    const u = `https://public.api.hospitable.com/v2/properties/${encodeURIComponent(propertyId)}/calendar?start_date=${encodeURIComponent(a)}&end_date=${encodeURIComponent(b)}`;
-    return getJSON(u, { Authorization: `Bearer ${token}` }, 12000);
-  }));
+  // Only query guest booking calendar from today onward (it serves future bookable dates).
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const guestStart = startDate > todayUtc ? startDate : todayUtc;
+  const [mgmtRes, guestRes] = await Promise.allSettled([
+    Promise.all(chunks.map(([a, b]) => {
+      const u = `https://public.api.hospitable.com/v2/properties/${encodeURIComponent(propertyId)}/calendar?start_date=${encodeURIComponent(a)}&end_date=${encodeURIComponent(b)}`;
+      return getJSON(u, { Authorization: `Bearer ${token}` }, 12000);
+    })),
+    guestStart <= endDate ? fetchHospitableGuestCalendar(propertyId, guestStart, endDate) : Promise.resolve(new Map()),
+  ]);
+
+  const mgmtResults = mgmtRes.status === 'fulfilled' ? mgmtRes.value : [];
+  const guestByDate = guestRes.status === 'fulfilled' ? guestRes.value : new Map();
 
   const byDate = new Map();
-  for (const d of results) {
+  for (const d of mgmtResults) {
     const rawDays = (d && d.data && Array.isArray(d.data.days))
       ? d.data.days
       : Array.isArray(d && d.days)
@@ -190,32 +280,46 @@ export async function fetchHospitableCalendar(token, propertyId, startDate, endD
         : (typeof item.available === 'boolean' ? item.available : null);
       const reason = String(st.reason || item.reason || (available === true ? 'AVAILABLE' : available === false ? 'BLOCKED' : '')).toUpperCase();
       const sourceType = st.source_type ? String(st.source_type).toUpperCase() : null;
-      let price = null;
-      if (item.price && typeof item.price === 'object' && Number.isFinite(Number(item.price.amount))) {
-        const amt = Number(item.price.amount);
-        price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
-      } else if (Number.isFinite(Number(item.price))) {
-        const amt = Number(item.price);
-        price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
-      }
       const minStay = Number.isFinite(Number(item.min_stay)) && Number(item.min_stay) > 0 ? Math.round(Number(item.min_stay)) : null;
       byDate.set(date, {
         date,
         available,
         reason,
         source_type: sourceType,
-        price,
+        price_cents: null,
+        price_formatted: null,
+        price_source: null,
         min_stay: minStay,
         closed_checkin: Boolean(item.closed_for_checkin),
         closed_checkout: Boolean(item.closed_for_checkout),
       });
     }
   }
+
+  // Overlay exact Hospitable guest booking calendar prices & stay rules (the sole price authority).
+  for (const [date, g] of guestByDate.entries()) {
+    const prev = byDate.get(date);
+    byDate.set(date, {
+      date,
+      available: g.available,
+      reason: prev ? prev.reason : (g.available ? 'AVAILABLE' : 'UNAVAILABLE'),
+      source_type: prev ? prev.source_type : null,
+      price_cents: g.price_cents,
+      price_formatted: g.price_formatted,
+      price_source: g.price_cents != null ? 'hospitable_guest_calendar' : null,
+      min_stay: g.min_stay ?? (prev ? prev.min_stay : null),
+      closed_checkin: g.closed_checkin,
+      closed_checkout: g.closed_checkout,
+    });
+  }
+
   const days = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
   return {
     as_of: new Date().toISOString(),
     start_date: startDate,
     end_date: endDate,
+    guest_calendar_synced: guestByDate.size > 0,
+    guest_calendar_days: guestByDate.size,
     days,
   };
 }

@@ -125,3 +125,13 @@ test("Reserve dialog keeps text at 14px or larger", () => {
   assert.ok(sizes.length > 5);
   for (const px of sizes) assert.ok(px >= 14, "font-size " + px + "px is below 14px");
 });
+
+test("Reserve dialog preconnects and prefetches the prepared Hospitable checkout URL", () => {
+  assert.match(inject, /rel='preconnect'.*https:\/\/booking\.hospitable\.com/);
+  assert.match(inject, /rel='dns-prefetch'.*https:\/\/booking\.hospitable\.com/);
+  assert.match(inject, /rel='prefetch'.*as='document'/);
+  assert.match(inject, /type='speculationrules'/);
+  assert.match(inject, /refreshQuote\(false, true\)/);
+  assert.match(inject, /clearPreparedCheckout\(\)/);
+  assert.match(inject, /if\(quote\.timer && quote\.key===key\)/);
+});

@@ -105,9 +105,9 @@ async function loadTenant(env, tid, ctx) {
   const key = `t:${tid}`; const hit = cache.get(key); if (hit) return hit;
   return once(key, async () => {
     const DB = env.DB;
-    const tenant = await DB.prepare('SELECT * FROM tenants WHERE id=?').bind(tid).first();
-    if (!tenant) return null;
-    const [res, snaps, asofs, comps, excludedComps, compSnaps] = await Promise.all([
+    // Hop 1: run all independent tenant tables in a single parallel batch.
+    const [tenant, res, snaps, asofs, comps, excludedComps, compSnaps, plFeed] = await Promise.all([
+      DB.prepare('SELECT * FROM tenants WHERE id=?').bind(tid).first(),
       DB.prepare('SELECT platform,booked,arrive,depart,nights,revenue_cents,status,owner_stay FROM reservations WHERE tenant_id=?').bind(tid).all(),
       DB.prepare('SELECT source,as_of,label,json FROM snapshots WHERE tenant_id=?').bind(tid).all(),
       DB.prepare('SELECT DISTINCT as_of FROM price_history WHERE tenant_id=? ORDER BY as_of DESC LIMIT 2').bind(tid).all(),
@@ -115,28 +115,30 @@ async function loadTenant(env, tid, ctx) {
       DB.prepare("SELECT comp_id,name,area,airbnb_url,beds,baths,sleeps,status FROM market_comps WHERE tenant_id=? AND status='active' ORDER BY sort, name LIMIT 12").bind(tid).all().then((r) => r.results).catch(() => []),
       DB.prepare("SELECT comp_id,name,area,beds,baths,sleeps,status FROM market_comps WHERE tenant_id=? AND status='excluded' ORDER BY sort, name LIMIT 12").bind(tid).all().then((r) => r.results).catch(() => []),
       DB.prepare("SELECT comp_id,as_of,weekend_rate,avg30,avg60,booked_next30 FROM market_comp_snapshots WHERE tenant_id=? AND as_of >= date('now','-45 days') ORDER BY as_of DESC LIMIT 1200").bind(tid).all().then((r) => r.results).catch(() => []),
+      DB.prepare('SELECT as_of,source,listing_id,notes FROM pricelabs_market_feed WHERE tenant_id=? ORDER BY as_of DESC LIMIT 1').bind(tid).first().catch(() => null),
     ]);
+    if (!tenant) return null;
     const snap = {}; for (const s of snaps.results) snap[s.source] = { as_of: s.as_of, label: s.label, data: JSON.parse(s.json) };
     const pq = (a) => DB.prepare('SELECT stay_date,price,booked,min_stay,demand FROM price_history WHERE tenant_id=? AND as_of=? ORDER BY stay_date LIMIT 1000').bind(tid, a).all().then((r) => r.results);
-    const prices = asofs.results[0] ? await pq(asofs.results[0].as_of) : [];
-    const prevPrices = asofs.results[1] ? await pq(asofs.results[1].as_of) : null;
-    // Breckhaus' own "change since last week": the newest price snapshot at least 7 days older than the latest one.
+    const a0 = asofs.results[0] && asofs.results[0].as_of;
+    const a1 = asofs.results[1] && asofs.results[1].as_of;
+    const cut = a0 ? C.fromDay(C.toDay(a0) - 7) : null;
+    // Hop 2: fetch latest prices, prior prices, 7-day-old cutoff date, and PriceLabs market nights in parallel.
+    const [prices, prevPrices, oldAsOfRow, plFeedNights] = await Promise.all([
+      a0 ? pq(a0) : Promise.resolve([]),
+      a1 ? pq(a1) : Promise.resolve(null),
+      cut ? DB.prepare('SELECT MAX(as_of) a FROM price_history WHERE tenant_id=? AND as_of<=?').bind(tid, cut).first().catch(() => null) : Promise.resolve(null),
+      plFeed
+        ? DB.prepare('SELECT stay_date,bedroom_set,median,p75,p90,n,breckhaus_list,breckhaus_open FROM pricelabs_market_feed_nights WHERE tenant_id=? AND as_of=? ORDER BY stay_date, bedroom_set').bind(tid, plFeed.as_of).all().then((r) => r.results || []).catch(() => [])
+        : Promise.resolve([]),
+    ]);
     let oldAsOf = null, oldPrices = null;
-    if (asofs.results[0]) {
-      const cut = C.fromDay(C.toDay(asofs.results[0].as_of) - 7);
-      const o = await DB.prepare('SELECT MAX(as_of) a FROM price_history WHERE tenant_id=? AND as_of<=?').bind(tid, cut).first().catch(() => null);
-      if (o && o.a) { oldAsOf = o.a; oldPrices = await pq(o.a); }
+    if (oldAsOfRow && oldAsOfRow.a) {
+      oldAsOf = oldAsOfRow.a;
+      oldPrices = oldAsOf === a1 ? prevPrices : (oldAsOf === a0 ? prices : await pq(oldAsOf));
     }
     const idx = C.buildNightIndex(res.results);
-    let plFeed = null, plFeedNights = [];
-    try {
-      plFeed = await DB.prepare('SELECT as_of,source,listing_id,notes FROM pricelabs_market_feed WHERE tenant_id=? ORDER BY as_of DESC LIMIT 1').bind(tid).first();
-      if (plFeed) {
-        const nr = await DB.prepare('SELECT stay_date,bedroom_set,median,p75,p90,n,breckhaus_list,breckhaus_open FROM pricelabs_market_feed_nights WHERE tenant_id=? AND as_of=? ORDER BY stay_date, bedroom_set').bind(tid, plFeed.as_of).all();
-        plFeedNights = nr.results || [];
-      }
-    } catch { plFeed = null; plFeedNights = []; }
-    const val = { tenant, reservations: res.results, idx, comps, excludedComps, compSnaps, oldAsOf, oldPrices, resCount: res.results.length, platforms: countBy(res.results), snap, prices, prevPrices, pricesAsOf: asofs.results[0] && asofs.results[0].as_of, plFeed, plFeedNights };
+    const val = { tenant, reservations: res.results, idx, comps, excludedComps, compSnaps, oldAsOf, oldPrices, resCount: res.results.length, platforms: countBy(res.results), snap, prices, prevPrices, pricesAsOf: a0, plFeed, plFeedNights };
     cache.set(key, val, 60e3);
     if (ctx) {
       const today = env.TODAY_OVERRIDE || C.todayDenver();
@@ -240,62 +242,106 @@ async function maybeRefreshApifyComps(env, tenant, comps, snap, today, force = f
   });
 }
 
-async function getTrends(env, tenant, snap, force = false) {
+async function getTrends(env, tenant, snap, force = false, ctx = null) {
   if (env.MOCK_UPSTREAM === '1' || !env.SERPAPI_API_KEY) return snap.demand_trends ? snap.demand_trends.data : null;
   const cached = snap.demand_trends;
   const last = cached && Date.parse(cached.as_of);
   if (!force && last && Date.now() - last < 24 * 3600e3) return cached.data;
-  return once(`trends:${tenant.id}`, async () => {
+  const run = () => once(`trends:${tenant.id}`, async () => {
     try {
       const data = await fetchGoogleTrends(env.SERPAPI_API_KEY);
       await env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'demand_trends', data.as_of, 'REAL', JSON.stringify(data)).run();
+      cache.del(`t:${tenant.id}`); cache.del(`b:${tenant.id}`);
       return data;
     } catch {
       return cached ? cached.data : null;
     }
   });
+  if (!force && cached && cached.data && ctx) { ctx.waitUntil(run().catch(() => {})); return cached.data; }
+  return run();
 }
 
-async function getDemandPublic(env, tenant, snap, today, force = false) {
+async function getDemandPublic(env, tenant, snap, today, force = false, ctx = null) {
   if (env.MOCK_UPSTREAM === '1') return null;
   const cached = snap.demand_public;
   const last = cached && Date.parse(cached.as_of);
   if (!force && last && Date.now() - last < 12 * 3600e3) return cached.data;
-  return once(`dempub:${tenant.id}`, async () => {
+  const run = () => once(`dempub:${tenant.id}`, async () => {
     try {
       const data = await fetchDemandPublic(today);
       await env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'demand_public', data.as_of, 'REAL', JSON.stringify(data)).run();
+      cache.del(`t:${tenant.id}`); cache.del(`b:${tenant.id}`);
       return data;
     } catch {
       return cached ? cached.data : null;
     }
   });
+  if (!force && cached && cached.data && ctx) { ctx.waitUntil(run().catch(() => {})); return cached.data; }
+  return run();
 }
 
-async function getTraffic(env, tenant, snap, force = false) {
+async function getTraffic(env, tenant, snap, force = false, ctx = null) {
   if (env.MOCK_UPSTREAM === '1') return null;
   const key = `traf:${tenant.id}`;
   const hit = !force && cache.get(key);
   if (hit) return hit;
-  return once(key, async () => {
+  const cached = snap && snap.traffic_corridors;
+  const last = cached && Date.parse(cached.as_of);
+  if (!force && cached && cached.data && last && Date.now() - last < 15 * 60e3) {
+    cache.set(key, cached.data, 10 * 60e3);
+    return cached.data;
+  }
+  const run = () => once(key, async () => {
     try {
       const data = await fetchColoradoTraffic(env.CDOT_COTRIP_API_KEY);
       cache.set(key, data, 10 * 60e3);
       await env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'traffic_corridors', data.as_of, 'REAL', JSON.stringify(data)).run().catch(() => {});
       return data;
     } catch {
-      return snap.traffic_corridors ? snap.traffic_corridors.data : null;
+      return cached ? cached.data : null;
     }
   });
+  if (!force && cached && cached.data && ctx) {
+    cache.set(key, cached.data, 2 * 60e3);
+    ctx.waitUntil(run().catch(() => {}));
+    return cached.data;
+  }
+  return run();
 }
 
-async function getWeather(env, today) {
+async function getWeather(env, today, tenant = null, snap = null, force = false, ctx = null) {
   if (env.MOCK_UPSTREAM === '1') return mockWeather(today);
-  const key = `wx:${today}`; const hit = cache.get(key); if (hit) return hit;
-  return once(key, async () => {
-    try { const w = await fetchWeather(); cache.set(key, w, 30 * 60e3); return w; }
-    catch { const w = { ...mockWeather(today), label: 'EXAMPLE', note: 'weather sources unreachable' }; cache.set(key, w, 5 * 60e3); return w; }
+  const key = `wx:${today}`;
+  const hit = !force && cache.get(key);
+  if (hit) return hit;
+  const cached = snap && snap.weather_live;
+  const last = cached && Date.parse(cached.as_of);
+  if (!force && cached && cached.data && last && Date.now() - last < 30 * 60e3) {
+    cache.set(key, cached.data, 30 * 60e3);
+    return cached.data;
+  }
+  const run = () => once(key, async () => {
+    try {
+      const w = await fetchWeather();
+      cache.set(key, w, 30 * 60e3);
+      if (tenant && env.DB) {
+        await env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)')
+          .bind(tenant.id, 'weather_live', new Date().toISOString(), w.label || 'REAL', JSON.stringify(w)).run().catch(() => {});
+      }
+      return w;
+    } catch {
+      if (cached && cached.data) return cached.data;
+      const w = { ...mockWeather(today), label: 'EXAMPLE', note: 'weather sources unreachable' };
+      cache.set(key, w, 5 * 60e3);
+      return w;
+    }
   });
+  if (!force && cached && cached.data && ctx) {
+    cache.set(key, cached.data, 5 * 60e3);
+    ctx.waitUntil(run().catch(() => {}));
+    return cached.data;
+  }
+  return run();
 }
 
 async function decisionsMap(env, tid) {
@@ -389,10 +435,10 @@ async function bundle(env, s, ctx, url) {
       const ds = T.snap.daily_alerts ? { date: T.snap.daily_alerts.data.date, as_of: T.snap.daily_alerts.as_of, stale: !da, pace: T.snap.daily_alerts.data.pace || null } : null;
       const peaks = mk ? mk.data.occ_peaks.map((p) => ({ date: p.date, what: `market occupancy ${p.occupancy}%` })) : [];
       const [wx, traffic, trends, demandPublic] = await Promise.all([
-        getWeather(env, today),
-        getTraffic(env, T.tenant, T.snap),
-        getTrends(env, T.tenant, T.snap),
-        getDemandPublic(env, T.tenant, T.snap, today),
+        getWeather(env, today, T.tenant, T.snap, false, ctx),
+        getTraffic(env, T.tenant, T.snap, false, ctx),
+        getTrends(env, T.tenant, T.snap, false, ctx),
+        getDemandPublic(env, T.tenant, T.snap, today, false, ctx),
       ]);
       const plAsOf = T.snap.pricelabs_api_sync?.as_of || T.snap.pricelabs_metrics?.as_of || null;
       const out = {
@@ -450,7 +496,7 @@ async function bundle(env, s, ctx, url) {
       };
       out.revops.snow_pricing = C.snowpackDynamicPricing({ ski: out.demand.ski, outlook: out.outlook, traffic: out.traffic, prices: T.prices, plFeedNights: T.plFeedNights, today });
       out.business.conversion = C.conversionHealth(pl, out.rp, out.market_table);
-      out.surgical_pricing = await syncPricingLearningLoop(env, { tid, today, T, out }).catch(() => null);
+      out.surgical_pricing = await syncPricingLearningLoop(env, { tid, today, T, out, ctx }).catch(() => null);
       const mp = flags.find((f) => /^minprice/.test(f.id)), mm = mp && /(\d+)% of the next (\d+) nights/.exec(mp.title || '');
       out.strategy = C.strategy({ pace: ds && !ds.stale ? ds.pace : null, floorShare: mm ? Number(mm[1]) : null, gaps: out.gaps, channels: out.channels, rp: out.rp, today });
       cache.set(key, out, 60e3); return out;
@@ -500,14 +546,26 @@ async function ensurePricingTables(env) {
   _pricingTablesReady = true;
 }
 
-async function syncPricingLearningLoop(env, { tid, today, T, out }) {
+async function syncPricingLearningLoop(env, { tid, today, T, out, ctx = null }) {
   await ensurePricingTables(env);
   const nowIso = new Date().toISOString();
 
-  // 1. Bootstrap Day-1 historical calibration from real past Hospitable nights if zero scored rows exist yet
-  const scoredCnt = await env.DB.prepare('SELECT COUNT(*) c FROM pricing_recommendations WHERE tenant_id=? AND scored_at IS NOT NULL').bind(tid).first();
+  // Parallel single-hop read of unscored, scored, weights count, and total count.
+  const [unscoredR, allScoredR, existingW, totalLoggedRow] = await Promise.all([
+    env.DB.prepare('SELECT run_date, stay_date, strategy_tag, action, current_rate, suggested_rate, floor_rate FROM pricing_recommendations WHERE tenant_id=? AND stay_date < ? AND scored_at IS NULL LIMIT 200').bind(tid, today).all(),
+    env.DB.prepare(`SELECT stay_date, run_date, strategy_tag, action, current_rate, suggested_rate, actual_booked, actual_rate,
+            counterfactual_rate, revenue_delta, outcome_score, outcome_label, outcome_note, event_signal
+     FROM pricing_recommendations WHERE tenant_id=? AND scored_at IS NOT NULL ORDER BY stay_date DESC LIMIT 365`).bind(tid).all(),
+    env.DB.prepare('SELECT COUNT(*) c FROM learning_weights WHERE tenant_id=?').bind(tid).first(),
+    env.DB.prepare('SELECT COUNT(*) c FROM pricing_recommendations WHERE tenant_id=?').bind(tid).first(),
+  ]);
+
+  let scoredRows = allScoredR.results || [];
   let weightsDirty = false;
-  if (!scoredCnt || !scoredCnt.c) {
+  const bgBatches = [];
+
+  // 1. Bootstrap Day-1 historical calibration only if zero scored rows exist yet
+  if (!scoredRows.length) {
     const calRows = C.buildHistoricalCalibration({ today, idx: T.idx, prices: T.prices, lookbackDays: 30 });
     if (calRows.length) {
       const insCal = env.DB.prepare(`INSERT OR IGNORE INTO pricing_recommendations (
@@ -515,49 +573,44 @@ async function syncPricingLearningLoop(env, { tid, today, T, out }) {
         delta_pct, floor_rate, priority_score, confidence, event_signal, weather_signal, reasoning, inputs_json,
         scored_at, actual_booked, actual_rate, counterfactual_rate, revenue_delta, outcome_score, outcome_label, outcome_note
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-      await env.DB.batch(calRows.map((r) => insCal.bind(
+      bgBatches.push(calRows.map((r) => insCal.bind(
         r.id, tid, nowIso, r.run_date, r.stay_date, r.strategy_tag, r.action, r.current_rate, r.suggested_rate,
         r.delta_pct, r.floor_rate, r.priority_score, r.confidence, r.event_signal, r.weather_signal, r.reasoning, r.inputs_json,
         nowIso, r.actual_booked, r.actual_rate, r.counterfactual_rate, r.revenue_delta, r.outcome_score, r.outcome_label, r.outcome_note
       )));
+      scoredRows = calRows.map((r) => ({ ...r, stay_date: r.stay_date, run_date: r.run_date }));
       weightsDirty = true;
     }
   }
 
   // 2. Auto-score any past logged recommendations whose stay_date has now passed (< today)
-  const unscored = await env.DB.prepare(
-    'SELECT run_date, stay_date, strategy_tag, action, current_rate, suggested_rate, floor_rate FROM pricing_recommendations WHERE tenant_id=? AND stay_date < ? AND scored_at IS NULL LIMIT 200'
-  ).bind(tid, today).all();
-  if (unscored.results && unscored.results.length) {
+  const unscored = unscoredR.results || [];
+  if (unscored.length) {
     const upd = env.DB.prepare(`UPDATE pricing_recommendations SET
       scored_at=?, actual_booked=?, actual_rate=?, counterfactual_rate=?, revenue_delta=?, outcome_score=?, outcome_label=?, outcome_note=?
       WHERE tenant_id=? AND run_date=? AND stay_date=?`);
-    const stmts = unscored.results.map((rec) => {
+    const stmts = [];
+    const newlyScored = [];
+    for (const rec of unscored) {
       const sc = C.scoreRecommendation(rec, T.idx);
-      return upd.bind(
+      stmts.push(upd.bind(
         nowIso, sc.actual_booked, sc.actual_rate, sc.counterfactual_rate, sc.revenue_delta,
         sc.outcome_score, sc.outcome_label, sc.outcome_note, tid, rec.run_date, rec.stay_date
-      );
-    });
-    await env.DB.batch(stmts);
+      ));
+      newlyScored.push({ ...rec, ...sc });
+    }
+    bgBatches.push(stmts);
+    scoredRows = [...newlyScored, ...scoredRows];
     weightsDirty = true;
   }
 
-  // 3. Recompute & persist recursive learning weights from all scored outcomes
-  const allScored = await env.DB.prepare(
-    `SELECT stay_date, run_date, strategy_tag, action, current_rate, suggested_rate, actual_booked, actual_rate,
-            counterfactual_rate, revenue_delta, outcome_score, outcome_label, outcome_note, event_signal
-     FROM pricing_recommendations WHERE tenant_id=? AND scored_at IS NOT NULL ORDER BY stay_date DESC LIMIT 365`
-  ).bind(tid).all();
-  const scoredRows = allScored.results || [];
+  // 3. Recompute learning weights in memory; persist in background when weights changed
   const weightsMap = C.computeLearningWeights(scoredRows);
-
-  const existingW = await env.DB.prepare('SELECT COUNT(*) c FROM learning_weights WHERE tenant_id=?').bind(tid).first();
   if (weightsDirty || !existingW || !existingW.c) {
     const upW = env.DB.prepare(`INSERT OR REPLACE INTO learning_weights (
       tenant_id, strategy_tag, label, scored_count, wins, misses, avg_score, hit_rate_pct, weight_multiplier, total_rev_delta, updated_at
     ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
-    await env.DB.batch(Object.values(weightsMap).map((w) => upW.bind(
+    bgBatches.push(Object.values(weightsMap).map((w) => upW.bind(
       tid, w.strategy_tag, w.label, w.scored_count, w.wins, w.misses, w.avg_score, w.hit_rate_pct, w.weight_multiplier, w.total_rev_delta, nowIso
     )));
   }
@@ -577,7 +630,7 @@ async function syncPricingLearningLoop(env, { tid, today, T, out }) {
     horizonDays: 45,
   });
 
-  // 5. Log today's ranked recommendations into D1 (deduped per tenant/run_date/stay_date so refreshes never duplicate)
+  // 5. Log today's ranked recommendations into D1 (deferred off critical read path via ctx.waitUntil)
   const toLog = plan.recommendations.slice(0, 15);
   if (toLog.length) {
     const logStmt = env.DB.prepare(`INSERT INTO pricing_recommendations (
@@ -590,14 +643,19 @@ async function syncPricingLearningLoop(env, { tid, today, T, out }) {
       priority_score=excluded.priority_score, confidence=excluded.confidence, event_signal=excluded.event_signal,
       weather_signal=excluded.weather_signal, reasoning=excluded.reasoning, inputs_json=excluded.inputs_json
     WHERE scored_at IS NULL`);
-    await env.DB.batch(toLog.map((r) => logStmt.bind(
+    bgBatches.push(toLog.map((r) => logStmt.bind(
       `rec-${today}-${r.stay_date}`, tid, nowIso, today, r.stay_date, r.strategy_tag, r.action,
       r.current_rate, r.suggested_rate, r.delta_pct, r.floor_rate, r.priority_score, r.confidence,
       r.event_signal, r.weather_signal, r.reasoning, JSON.stringify(r.inputs)
     )));
   }
 
-  const totalLoggedRow = await env.DB.prepare('SELECT COUNT(*) c FROM pricing_recommendations WHERE tenant_id=?').bind(tid).first();
+  if (bgBatches.length) {
+    const flushWrites = async () => { for (const stmts of bgBatches) if (stmts.length) await env.DB.batch(stmts); };
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(flushWrites().catch(() => {}));
+    else await flushWrites();
+  }
+
   const totalScored = scoredRows.length;
   const wins = scoredRows.filter((r) => r.outcome_label === 'win').length;
   const misses = scoredRows.filter((r) => r.outcome_label === 'miss').length;
@@ -637,7 +695,11 @@ async function body(req) { const t = await req.text(); if (t.length > 4000) thro
 
 async function api(req, env, ctx, url, s) {
   const p = url.pathname, m = req.method, tid = s.tenant;
-  if (p === '/api/bundle' && m === 'GET') { const b = await bundle(env, s, ctx, url); return b ? json(b) : err(404, 'tenant not found'); }
+  if (p === '/api/bundle' && m === 'GET') {
+    const t0 = Date.now();
+    const b = await bundle(env, s, ctx, url);
+    return b ? json(b, 200, { 'server-timing': `bundle;dur=${Date.now() - t0}` }) : err(404, 'tenant not found');
+  }
   if (p === '/api/quote' && m === 'GET') {
     const checkin = url.searchParams.get('checkin') || '';
     const checkout = url.searchParams.get('checkout') || '';
@@ -938,8 +1000,13 @@ export default {
       const s = await readSession(env, req);
       if (url.pathname.startsWith('/api/')) return secure(s ? await api(req, env, ctx, url, s) : err(401, 'login required'));
       if (!s) return secure(Response.redirect(`${url.origin}/login`, 302));
+      const secMatch = /^\/(top|calendar|pricing|pace|market|outlook|ideas)\/?$/.exec(url.pathname);
+      if (secMatch) return secure(Response.redirect(`${url.origin}/#${secMatch[1]}`, 302));
       const res = await env.ASSETS.fetch(req);
-      const r = new Response(res.body, res); r.headers.set('cache-control', 'no-store'); return secure(r);
+      if (res.status === 304) return secure(res);
+      const r = new Response(res.body, res);
+      if (!r.headers.get('cache-control')) r.headers.set('cache-control', 'no-store');
+      return secure(r);
     } catch (e) {
       return secure(err(e.status || 500, e.status ? e.message : 'server error'));
     }
@@ -967,7 +1034,7 @@ export default {
           const freshT = await loadTenant(env, row.id, null);
           if (!freshT) return { ok: false };
           const [wx, traffic, demandPublic] = await Promise.all([
-            getWeather(env, today),
+            getWeather(env, today, freshT.tenant, freshT.snap, true),
             getTraffic(env, freshT.tenant, freshT.snap),
             getDemandPublic(env, freshT.tenant, freshT.snap, today),
           ]);

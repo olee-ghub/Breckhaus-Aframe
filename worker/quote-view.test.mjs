@@ -141,3 +141,18 @@ test("Reserve dialog preconnects and prefetches the prepared Hospitable checkout
   assert.match(inject, /if\(quote\.timer && quote\.key===key\)/);
   assert.equal(/Getting the live price/i.test(inject), false, "quote fetch should run silently with no loading copy");
 });
+
+test("Reserve dialog and dashboard show a subtle aria-busy progress bar with zero loading text", () => {
+  const legible = JSON.parse(worker.match(/const V308_RESERVE_LEGIBLE = ("(?:\\.|[^"\\])*");/)[1]);
+  assert.match(legible, /@keyframes bh302-qbar/);
+  assert.match(legible, /\.bh302-quote\[aria-busy="true"\]::before/);
+  assert.match(inject, /el\.hidden=false;\s*el\.setAttribute\('aria-busy','true'\)/);
+  assert.equal(/Getting the live price/i.test(inject), false);
+
+  const dashCss = fs.readFileSync(new URL("../breckhaus-dash/public/style.css", import.meta.url), "utf8");
+  const dashJs = fs.readFileSync(new URL("../breckhaus-dash/public/app.js", import.meta.url), "utf8");
+  assert.match(dashCss, /@keyframes calqbar/);
+  assert.match(dashCss, /\.calqbox\[aria-busy="true"\]::before/);
+  assert.match(dashJs, /id="cal-quote-box"\$\{CAL_QUOTE\.state === 'loading' \? ' aria-busy="true"' : ''\}/);
+  assert.equal(/Loading live Hospitable checkout quote/i.test(dashJs), false);
+});

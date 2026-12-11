@@ -4,6 +4,7 @@ import {
   mockWeather,
   fetchHospitableReservations,
   fetchHospitableCalendar,
+  fetchHospitableLiveQuote,
   fetchPriceLabsLive,
   fetchGoogleTrends,
   fetchApifyCompRates,
@@ -153,7 +154,8 @@ async function maybeRefreshHospitable(env, tenant, snap, force = false) {
   const token = env[tenant.hospitable_secret_name]; if (!token) return { skipped: true };
   const last = snap.hospitable_sync && Date.parse(snap.hospitable_sync.as_of);
   const calLast = snap.hospitable_calendar && Date.parse(snap.hospitable_calendar.as_of);
-  if (!force && last && Date.now() - last < 3600e3 && calLast && Date.now() - calLast < 3600e3) return { cached: true };
+  const hasGuestCal = Boolean(snap.hospitable_calendar && snap.hospitable_calendar.data && snap.hospitable_calendar.data.guest_calendar_synced);
+  if (!force && hasGuestCal && last && Date.now() - last < 3600e3 && calLast && Date.now() - calLast < 3600e3) return { cached: true };
   return once(`hsync:${tenant.id}`, async () => {
     const today = env.TODAY_OVERRIDE || C.todayDenver();
     const calRange = C.hospitableCalendarRange(today);
@@ -636,6 +638,35 @@ async function body(req) { const t = await req.text(); if (t.length > 4000) thro
 async function api(req, env, ctx, url, s) {
   const p = url.pathname, m = req.method, tid = s.tenant;
   if (p === '/api/bundle' && m === 'GET') { const b = await bundle(env, s, ctx, url); return b ? json(b) : err(404, 'tenant not found'); }
+  if (p === '/api/quote' && m === 'GET') {
+    const checkin = url.searchParams.get('checkin') || '';
+    const checkout = url.searchParams.get('checkout') || '';
+    const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
+    const readGuest = (name, fb) => {
+      const raw = url.searchParams.get(name);
+      if (raw == null || raw === '' || !Number.isFinite(Number(raw))) return fb;
+      return Math.max(0, Math.floor(Number(raw)));
+    };
+    const adults = readGuest('adults', 2);
+    const children = readGuest('children', 0);
+    if (!ymdRe.test(checkin) || !ymdRe.test(checkout) || checkout <= checkin) return json({ ok: false, error: 'invalid_dates' }, 400);
+    if (adults < 1 || children < 0 || adults + children > 8) return json({ ok: false, error: 'invalid_guests' }, 400);
+    let res;
+    try {
+      res = await fetchHospitableLiveQuote({ checkin, checkout, adults, children });
+    } catch {
+      return json({ ok: false, error: 'quote_unavailable' }, 503);
+    }
+    if (!res.ok || !res.body) {
+      const unavail = res.status === 400 || res.status === 409 || res.status === 422;
+      const msg = (res.body && (res.body.message || (res.body.errors && res.body.errors[0] && res.body.errors[0].message))) || '';
+      return json({ ok: false, error: unavail ? 'dates_unavailable' : 'quote_unavailable', message: msg }, unavail ? 409 : 503);
+    }
+    const view = C.hospitableQuoteView(res.body, { checkin, checkout, adults, children });
+    if (!view || !C.quoteAddsUp(view)) return json({ ok: false, error: 'quote_mismatch' }, 502);
+    const checkoutUrl = `https://booking.hospitable.com/book/74e2ebe3/1419246/${encodeURIComponent(view.quote_id)}?theme=boutique`;
+    return json({ ok: true, quote: view, checkout_url: checkoutUrl }, 200);
+  }
   if (p === '/api/pricing-log' && m === 'GET') {
     await ensurePricingTables(env);
     const [recs, weights] = await Promise.all([

@@ -259,9 +259,9 @@ table.mk.pln{min-width:560px;font-size:13px}
 .calday.sel-s,.calday.sel-e{background:rgba(251,191,36,.28);border:1.5px solid #fbbf24;box-shadow:0 0 0 1px rgba(251,191,36,.35)}
 .calday.sel-in{background:rgba(251,191,36,.13);border-color:rgba(251,191,36,.55)}
 .calday.sel-s .calrt,.calday.sel-in .calrt,.calday.sel-e .calrt{color:#fef08a}
-@keyframes calqbar{0%{background-position:200% 0}100%{background-position:-200% 0}}
+@keyframes calqbar{0%{background-position:100% 0}100%{background-position:-100% 0}}
 .calqbox{position:relative;overflow:hidden;margin-top:12px;padding:12px 14px;background:var(--card2);border:1px solid var(--line);border-radius:10px}
-.calqbox[aria-busy="true"]::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,rgba(56,189,248,.12) 0%,var(--ac) 50%,rgba(56,189,248,.12) 100%);background-size:200% 100%;animation:calqbar 1.1s ease-in-out infinite;pointer-events:none}
+.calqbox[aria-busy="true"]::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,rgba(56,189,248,.12) 0%,var(--ac) 50%,rgba(56,189,248,.12) 100%);background-size:200% 100%;animation:calqbar 2.4s linear infinite;pointer-events:none}
 @media (prefers-reduced-motion:reduce){.calqbox[aria-busy="true"]::before{animation:none;background:var(--ac);opacity:.7}}
 .calqhd{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .calqtitle{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

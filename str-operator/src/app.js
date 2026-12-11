@@ -99,9 +99,7 @@ function statusOf(env, extras = {}) {
     connectors: connectorStatus(env, extras),
     feedback: feedbackStatus(extras.learning ?? null),
     providers: {
-      cursor: "weekly plan prompt; deterministic stub by default (no Cursor API key required)",
-      grokbot: "normalization prompt; local stub by default (Cursor Grokbot subscription is not this key)",
-      gemini: "discovery uses local sample docs; Gemini key not required",
+      grok: "weekly plan, normalization, and discovery prompts. Live calls use XAI_API_KEY only. OpenAI, Anthropic, Gemini, Cursor, and Grokbot are not called.",
     },
   };
 }

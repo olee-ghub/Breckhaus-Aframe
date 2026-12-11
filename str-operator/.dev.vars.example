@@ -26,6 +26,4 @@ PRICELABS_API_KEY=
 #
 # === Optional / not on the secure form (jobs stub without these) ===
 # TOUCHSTAY_API_KEY=      # empty connector; guidebook not pulled
-# GROKBOT_API_KEY=        # xAI API for live normalize only; Cursor Grokbot ≠ this
-# GEMINI_API_KEY=
-# STR_CURSOR_API_KEY=
+# XAI_API_KEY=            # Grok only. OpenAI, Anthropic, Gemini, Cursor, and Grokbot keys are ignored.

@@ -74,7 +74,7 @@ test("sample documents become setup fields with source, date, and confidence", a
   assert.equal(/\d+(\.\d+)?%/.test(tax.value), false);
   const discovered = await discoverMarket({ documents: samples.documents, env: {}, allowLive: true });
   assert.equal(discovered.mode, "stub");
-  assert.equal(discovered.provider, "gemini");
+  assert.equal(discovered.provider, "grok");
 });
 
 test("prompts stay in code and name their jobs", () => {
@@ -145,7 +145,7 @@ test("the seeded week has one move and one unpublishable draft per slow date", a
   const client = await app();
   const response = await client.get("/api/week");
   const plan = await response.json();
-  assert.equal(plan.provider, "cursor");
+  assert.equal(plan.provider, "grok");
   assert.equal(plan.mode, "stub");
   assert.equal(plan.publish_allowed, false);
   assert.equal(plan.price_changes_allowed, false);
@@ -217,6 +217,7 @@ test("secrets are reported as present or absent and never echoed", async () => {
   assert.equal(status.secrets.find((item) => item.name === "HOSPITABLE_API_KEY").configured, true);
   assert.equal(status.secrets.find((item) => item.name === "PRICELABS_API_KEY").configured, false);
   assert.equal(status.secrets.length, 2);
+  assert.equal(status.secrets.some((item) => item.name === "XAI_API_KEY"), false);
   assert.equal(status.secrets.some((item) => item.name === "GROKBOT_API_KEY"), false);
   assert.equal(status.secrets.some((item) => item.name === "TOUCHSTAY_API_KEY"), false);
   assert.equal(status.secrets.some((item) => item.name === "GEMINI_API_KEY"), false);
@@ -227,19 +228,22 @@ test("secrets are reported as present or absent and never echoed", async () => {
   assert.equal(redact({ HOSPITABLE_API_KEY: secret }, `header ${secret}`), "header [redacted]");
 });
 
-test("a live model call happens only when a secret exists and live use is allowed", async () => {
+test("a live model call happens only for Grok when XAI_API_KEY exists and live use is allowed", async () => {
   let calls = 0;
   const fetchImpl = async (url, options) => {
     calls += 1;
+    assert.equal(String(url), "https://api.x.ai/v1/chat/completions");
     assert.equal(String(url).includes("sk-live-test-987654"), false);
     assert.equal(options.headers.authorization, "Bearer sk-live-test-987654");
+    const body = JSON.parse(options.body);
+    assert.equal(body.model, "grok-4.7");
     return new Response(JSON.stringify({
       choices: [{ message: { content: JSON.stringify({ moves: [] }) } }],
     }), { status: 200 });
   };
   const skipped = await callProvider({
     env: {},
-    provider: "cursor",
+    provider: "grok",
     prompt: REASONING_PROMPT,
     fetchImpl,
     allowLive: true,
@@ -247,22 +251,42 @@ test("a live model call happens only when a secret exists and live use is allowe
   assert.equal(skipped.mode, "stub");
   assert.equal(calls, 0);
   const called = await callProvider({
-    env: { STR_CURSOR_API_KEY: "sk-live-test-987654" },
-    provider: "cursor",
+    env: { XAI_API_KEY: "sk-live-test-987654" },
+    provider: "grok",
     prompt: REASONING_PROMPT,
     fetchImpl,
     allowLive: true,
   });
   assert.equal(called.mode, "live");
+  assert.equal(called.provider, "grok");
   assert.equal(calls, 1);
   const held = await callProvider({
-    env: { STR_CURSOR_API_KEY: "sk-live-test-987654" },
-    provider: "cursor",
+    env: { XAI_API_KEY: "sk-live-test-987654" },
+    provider: "grok",
     prompt: REASONING_PROMPT,
     fetchImpl,
     allowLive: false,
   });
   assert.equal(held.mode, "stub");
+  assert.equal(calls, 1);
+  for (const provider of ["cursor", "grokbot", "gemini", "openai", "anthropic"]) {
+    const refused = await callProvider({
+      env: {
+        XAI_API_KEY: "sk-live-test-987654",
+        OPENAI_API_KEY: "sk-live-test-987654",
+        ANTHROPIC_API_KEY: "sk-live-test-987654",
+        GEMINI_API_KEY: "sk-live-test-987654",
+        STR_CURSOR_API_KEY: "sk-live-test-987654",
+        GROKBOT_API_KEY: "sk-live-test-987654",
+      },
+      provider,
+      prompt: REASONING_PROMPT,
+      fetchImpl,
+      allowLive: true,
+    });
+    assert.equal(refused.mode, "stub");
+    assert.equal(refused.provider, "grok");
+  }
   assert.equal(calls, 1);
 });
 
@@ -284,7 +308,7 @@ test("invented model rates are rejected and the deterministic move stays", async
     nights: state.nights,
     competitors: state.competitors,
     events: state.events,
-    env: { STR_CURSOR_API_KEY: "sk-live-test-987654" },
+    env: { XAI_API_KEY: "sk-live-test-987654" },
     fetchImpl,
     allowLive: true,
   });

@@ -156,7 +156,7 @@ async function maybeRefreshHospitable(env, tenant, snap, force = false) {
   if (!force && last && Date.now() - last < 3600e3 && calLast && Date.now() - calLast < 3600e3) return { cached: true };
   return once(`hsync:${tenant.id}`, async () => {
     const today = env.TODAY_OVERRIDE || C.todayDenver();
-    const calRange = C.hospitableCalendarRange(today, 6);
+    const calRange = C.hospitableCalendarRange(today);
     const [resR, calR] = await Promise.allSettled([
       fetchHospitableReservations(token, tenant.hospitable_property_id),
       fetchHospitableCalendar(token, tenant.hospitable_property_id, calRange.startDate, calRange.endDate),
@@ -417,7 +417,6 @@ async function bundle(env, s, ctx, url) {
           hospCal: T.snap.hospitable_calendar ? T.snap.hospitable_calendar.data : null,
           hospCalAsOf: T.snap.hospitable_calendar ? T.snap.hospitable_calendar.as_of : null,
           prices: T.prices,
-          totalMonths: 6,
         }),
         outlook: C.outlook(wx.om, wx.nws, peaks, today),
         weather_now: C.currentWeather(wx),

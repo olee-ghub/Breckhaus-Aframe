@@ -1846,45 +1846,62 @@ export function buildHistoricalCalibration({ today, idx, prices, lookbackDays = 
   return rows;
 }
 
-// ====================== Hospitable 6-Month Reservations & Availability Calendar ======================
-// Pure builder: joins Hospitable reservations + live Hospitable property calendar + PriceLabs price fallback + Summit events.
+// ====================== Hospitable Annual Cycle (Oct 1 – Sep 30) Calendar ======================
+// Auto-rolls over every October 1: Oct 1 Y – Sep 30 Y+1. Pure builder joining reservations + live Hospitable calendar + PriceLabs rates.
 
-export function hospitableCalendarRange(today, totalMonths = 6) {
-  const y0 = Number(String(today).slice(0, 4));
-  const m0 = Number(String(today).slice(5, 7)) - 1;
-  const startMonth = `${y0}-${String(m0 + 1).padStart(2, '0')}-01`;
-  const endY = y0 + Math.floor((m0 + totalMonths) / 12);
-  const endM = ((m0 + totalMonths) % 12 + 12) % 12;
-  const lastDayNum = toDay(`${endY}-${String(endM + 1).padStart(2, '0')}-01`) - 1;
-  return { startDate: startMonth, endDate: fromDay(lastDayNum), startDay: toDay(startMonth), endDay: lastDayNum };
+export function annualCycleForDate(today) {
+  const y = Number(String(today).slice(0, 4));
+  const m = Number(String(today).slice(5, 7));
+  const startYear = m >= 10 ? y : y - 1;
+  return annualCycleByStartYear(startYear);
 }
 
-export function buildHospitableCalendar({ today, reservations, hospCal, hospCalAsOf, prices, totalMonths = 6 }) {
+export function annualCycleByStartYear(startYear) {
+  const sy = Number(startYear);
+  const ey = sy + 1;
+  const startDate = `${sy}-10-01`;
+  const endDate = `${ey}-09-30`;
+  return {
+    start_year: sy,
+    end_year: ey,
+    key: `${sy}-${ey}`,
+    startDate,
+    endDate,
+    startDay: toDay(startDate),
+    endDay: toDay(endDate),
+    label: `Oct 1, ${sy} – Sep 30, ${ey}`,
+    short_label: `Oct ’${String(sy).slice(2)}–Sep ’${String(ey).slice(2)}`,
+  };
+}
+
+// Live Hospitable /calendar API fetch span for the active Oct–Sep cycle (from today through Sep 30 of the cycle)
+export function hospitableCalendarRange(today) {
+  const cyc = annualCycleForDate(today);
   const t = toDay(today);
-  const y0 = Number(String(today).slice(0, 4));
-  const m0 = Number(String(today).slice(5, 7)) - 1;
-  const range = hospitableCalendarRange(today, totalMonths);
+  const fetchStart = Math.max(cyc.startDay, t);
+  return {
+    startDate: fromDay(fetchStart),
+    endDate: cyc.endDate,
+    startDay: fetchStart,
+    endDay: cyc.endDay,
+    cycle: cyc,
+  };
+}
 
-  // Index live Hospitable calendar days (availability, reason, price, min_stay)
-  const hByDate = new Map();
-  for (const d of (hospCal && Array.isArray(hospCal.days) ? hospCal.days : [])) {
-    if (d && d.date) hByDate.set(d.date, d);
-  }
-  // Index PriceLabs price_history fallback
-  const pByDate = new Map();
-  for (const p of prices || []) {
-    if (p && p.stay_date) pByDate.set(p.stay_date, p);
-  }
+function buildOneAnnualCycle({ startYear, today, reservations, hByDate, pByDate }) {
+  const t = toDay(today);
+  const cyc = annualCycleByStartYear(startYear);
 
-  // Index accepted Hospitable reservations onto nights + checkout markers + upcoming list
   const stayByDay = new Map();
   const checkoutDays = new Set();
-  const upcomingStays = [];
+  const cycleStays = [];
 
   for (const r of reservations || []) {
     if (r.status !== 'accepted') continue;
     const s = toDay(r.arrive), e = toDay(r.depart);
     if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s || e - s > 365) continue;
+    if (e <= cyc.startDay || s > cyc.endDay) continue;
+
     const nights = e - s;
     const isOwner = Boolean(r.owner_stay) || !(r.revenue_cents > 0);
     const totalRev = r.revenue_cents > 0 ? Math.round(r.revenue_cents / 100) : 0;
@@ -1893,48 +1910,51 @@ export function buildHospitableCalendar({ today, reservations, hospCal, hospCalA
     const bkDay = r.booked ? toDay(r.booked) : NaN;
     const leadDays = Number.isFinite(bkDay) ? Math.max(0, s - bkDay) : null;
 
-    if (e >= range.startDay && s <= range.endDay) {
-      checkoutDays.add(e);
-      for (let d = Math.max(s, range.startDay); d < Math.min(e, range.endDay + 1); d++) {
-        stayByDay.set(d, {
-          state: isOwner ? 'owner' : 'booked',
-          rid: r.rid,
-          platform: plat,
-          arrive: r.arrive,
-          depart: r.depart,
-          nights,
-          nightly_rate: nightlyRate,
-          total_rev: totalRev,
-          is_checkin: d === s,
-          is_last_night: d === e - 1,
-        });
-      }
-    }
-    // Include stays overlapping [today, range.endDay] in the upcoming stays list
-    if (e > t && s <= range.endDay) {
-      upcomingStays.push({
+    checkoutDays.add(e);
+    for (let d = Math.max(s, cyc.startDay); d < Math.min(e, cyc.endDay + 1); d++) {
+      stayByDay.set(d, {
+        state: isOwner ? 'owner' : 'booked',
         rid: r.rid,
+        platform: plat,
         arrive: r.arrive,
         depart: r.depart,
         nights,
-        platform: plat,
-        owner_stay: isOwner,
-        total_rev: totalRev,
         nightly_rate: nightlyRate,
-        booked: r.booked || null,
-        lead_days: leadDays,
-        in_progress: s <= t && e > t,
+        total_rev: totalRev,
+        is_checkin: d === s,
+        is_last_night: d === e - 1,
       });
     }
+
+    const nightsInCycle = Math.min(e, cyc.endDay + 1) - Math.max(s, cyc.startDay);
+    const revInCycle = nightlyRate ? Math.round(nightlyRate * nightsInCycle) : 0;
+    cycleStays.push({
+      rid: r.rid,
+      arrive: r.arrive,
+      depart: r.depart,
+      nights,
+      nights_in_cycle: nightsInCycle,
+      platform: plat,
+      owner_stay: isOwner,
+      total_rev: totalRev,
+      cycle_rev: revInCycle,
+      nightly_rate: nightlyRate,
+      booked: r.booked || null,
+      lead_days: leadDays,
+      in_progress: s <= t && e > t,
+      is_upcoming: e > t,
+    });
   }
-  upcomingStays.sort((a, b) => (a.arrive < b.arrive ? -1 : a.arrive > b.arrive ? 1 : 0));
+  cycleStays.sort((a, b) => (a.arrive < b.arrive ? -1 : a.arrive > b.arrive ? 1 : 0));
 
   const months = [];
-  let totDays = 0, totBooked = 0, totOwner = 0, totBlocked = 0, totOpen = 0, totRev = 0;
+  let totDays = 0, totBooked = 0, totOwner = 0, totBlocked = 0, totWindow = 0, totOpen = 0, totRev = 0;
+  let todayMonthIdx = -1;
 
-  for (let i = 0; i < totalMonths; i++) {
-    const yy = y0 + Math.floor((m0 + i) / 12);
-    const mm = ((m0 + i) % 12 + 12) % 12;
+  for (let i = 0; i < 12; i++) {
+    const absM = 9 + i; // 9 = Oct (0-indexed)
+    const yy = cyc.start_year + Math.floor(absM / 12);
+    const mm = absM % 12;
     const ym = `${yy}-${String(mm + 1).padStart(2, '0')}`;
     const mStart = toDay(`${ym}-01`);
     const nextY = yy + Math.floor((mm + 1) / 12);
@@ -1942,8 +1962,9 @@ export function buildHospitableCalendar({ today, reservations, hospCal, hospCalA
     const mEnd = toDay(`${nextY}-${String(nextM + 1).padStart(2, '0')}-01`) - 1;
     const daysInMonth = mEnd - mStart + 1;
     const firstDow = new Date(mStart * DAY).getUTCDay();
+    if (t >= mStart && t <= mEnd) todayMonthIdx = i;
 
-    let mBooked = 0, mOwner = 0, mBlocked = 0, mOpen = 0, mRev = 0;
+    let mBooked = 0, mOwner = 0, mBlocked = 0, mWindow = 0, mOpen = 0, mRev = 0;
     const days = [];
 
     for (let d = mStart; d <= mEnd; d++) {
@@ -1971,27 +1992,34 @@ export function buildHospitableCalendar({ today, reservations, hospCal, hospCalA
         stayLabel = state === 'owner'
           ? `Owner stay (${stay.arrive} to ${stay.depart}, ${stay.nights}n)`
           : `${stay.platform} · ${stay.nights}n (${stay.arrive} to ${stay.depart}${stay.nightly_rate ? ` · $${stay.nightly_rate}/nt` : ''})`;
+      } else if (d < t) {
+        state = 'open';
+        stayLabel = 'Unbooked (past)';
       } else if (hc && hc.available === false) {
         if (/RESERV/i.test(hc.reason || '')) {
           state = 'booked';
           platform = 'hospitable';
           stayLabel = 'Reserved (Hospitable calendar)';
+        } else if (hc.source_type === 'AVAILABILITY_WINDOW') {
+          state = 'window';
+          stayLabel = 'Outside channel rolling booking window';
         } else {
           state = 'blocked';
-          stayLabel = hc.reason && hc.reason !== 'BLOCKED' ? `Blocked (${hc.reason.toLowerCase()})` : 'Blocked in Hospitable';
+          stayLabel = hc.source_type ? `Blocked (${hc.source_type.toLowerCase().replace(/_/g, ' ')})` : 'Blocked in Hospitable';
         }
-      } else if (!hc && pl && pl.booked === 1 && d >= t) {
+      } else if (!hc && pl && pl.booked === 1) {
         state = 'blocked';
         stayLabel = 'Unavailable / blocked';
       }
 
-      const askPrice = (hc && Number.isFinite(hc.price) && hc.price > 0)
+      const askPrice = d < t ? null : ((hc && Number.isFinite(hc.price) && hc.price > 0)
         ? Math.round(hc.price)
-        : (pl && Number.isFinite(Number(pl.price)) && Number(pl.price) > 0 ? Math.round(Number(pl.price)) : null);
-      const minStay = (hc && hc.min_stay) || (pl && Number(pl.min_stay) > 0 ? Number(pl.min_stay) : null);
+        : (pl && Number.isFinite(Number(pl.price)) && Number(pl.price) > 0 ? Math.round(Number(pl.price)) : null));
+      const minStay = d < t ? null : ((hc && hc.min_stay) || (pl && Number(pl.min_stay) > 0 ? Number(pl.min_stay) : null));
 
       if (state === 'booked') { mBooked++; if (nightlyRate) mRev += nightlyRate; }
       else if (state === 'owner') mOwner++;
+      else if (state === 'window') mWindow++;
       else if (state === 'blocked') mBlocked++;
       else mOpen++;
 
@@ -2019,6 +2047,7 @@ export function buildHospitableCalendar({ today, reservations, hospCal, hospCalA
     totBooked += mBooked;
     totOwner += mOwner;
     totBlocked += mBlocked;
+    totWindow += mWindow;
     totOpen += mOpen;
     totRev += mRev;
 
@@ -2034,6 +2063,7 @@ export function buildHospitableCalendar({ today, reservations, hospCal, hospCalA
         booked_nights: mBooked,
         owner_nights: mOwner,
         blocked_nights: mBlocked,
+        window_nights: mWindow,
         open_nights: mOpen,
         occupancy_pct: Math.round((100 * mBooked) / daysInMonth),
         booked_rev: Math.round(mRev),
@@ -2042,28 +2072,64 @@ export function buildHospitableCalendar({ today, reservations, hospCal, hospCalA
     });
   }
 
+  // Default 3-month carousel window: inside the active cycle, open on the near-term 3 months containing today; for a past cycle, open on Oct–Dec (0).
+  const defaultOffset = todayMonthIdx >= 0 ? Math.min(9, todayMonthIdx) : 0;
+  const paidStays = cycleStays.filter((s) => !s.owner_stay);
+  const upcomingStays = cycleStays.filter((s) => s.is_upcoming);
+
   return {
-    today,
-    total_months: totalMonths,
+    ...cyc,
+    is_current: todayMonthIdx >= 0,
+    total_months: 12,
     visible_months: 3,
-    default_offset: 0,
-    start_date: range.startDate,
-    end_date: range.endDate,
-    has_hospitable_calendar: hByDate.size > 0,
-    hospitable_calendar_days: hByDate.size,
-    as_of: hospCalAsOf || (hospCal && hospCal.as_of) || null,
-    summary_6m: {
+    default_offset: defaultOffset,
+    summary: {
       total_days: totDays,
       booked_nights: totBooked,
       owner_nights: totOwner,
       blocked_nights: totBlocked,
+      window_nights: totWindow,
       open_nights: totOpen,
       occupancy_pct: totDays ? Math.round((100 * totBooked) / totDays) : 0,
       booked_rev: Math.round(totRev),
+      stays_count: paidStays.length,
       upcoming_count: upcomingStays.filter((s) => !s.owner_stay).length,
     },
     months,
-    upcoming_stays: upcomingStays,
+    stays: upcomingStays.length ? upcomingStays : cycleStays.slice(-12).reverse(),
+    stays_kind: upcomingStays.length ? 'upcoming' : 'completed',
+  };
+}
+
+export function buildHospitableCalendar({ today, reservations, hospCal, hospCalAsOf, prices }) {
+  const activeCyc = annualCycleForDate(today);
+  const hByDate = new Map();
+  for (const d of (hospCal && Array.isArray(hospCal.days) ? hospCal.days : [])) {
+    if (d && d.date) hByDate.set(d.date, d);
+  }
+  const pByDate = new Map();
+  for (const p of prices || []) {
+    if (p && p.stay_date) pByDate.set(p.stay_date, p);
+  }
+
+  // Always offer the automatically rolled-over current Oct–Sep cycle + the immediately prior Oct–Sep cycle
+  const prevYear = activeCyc.start_year - 1;
+  const curYear = activeCyc.start_year;
+  const cycleYears = [prevYear, curYear];
+  const cycles = {};
+  for (const sy of cycleYears) {
+    cycles[String(sy)] = buildOneAnnualCycle({ startYear: sy, today, reservations, hByDate, pByDate });
+  }
+
+  return {
+    today,
+    auto_rollover: 'October 1',
+    default_cycle: String(curYear),
+    cycle_years: cycleYears.map(String),
+    has_hospitable_calendar: hByDate.size > 0,
+    hospitable_calendar_days: hByDate.size,
+    as_of: hospCalAsOf || (hospCal && hospCal.as_of) || null,
+    cycles,
   };
 }
 

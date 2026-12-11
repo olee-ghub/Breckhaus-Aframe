@@ -22,7 +22,8 @@ const md = (s) => { const m = /^\d{4}-(\d\d)-(\d\d)/.exec(s || ''); return m ? `
 const numK = (n) => (n == null ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n));
 let B = null;
 let MK_MODE = 'nightly'; // 'nightly' | 'allin3'
-let CAL_OFFSET = 0; // 0..(total_months - 3): default 0 = most recent 3 months
+let CAL_CYCLE = null; // selected Oct–Sep annual cycle start year (null -> auto default_cycle)
+let CAL_OFFSET = null; // 0..9 within selected 12-month Oct–Sep cycle (null -> cycle default_offset)
 
 async function api(path, opts) {
   const r = await fetch(path, { credentials: 'same-origin', ...opts, headers: { 'content-type': 'application/json', ...(opts && opts.headers) } });
@@ -243,19 +244,24 @@ const P = {
       </div></section>`;
   },
 
-  // Hospitable Reservations & Availability Calendar — 6-month total span, 3 months displayed in a row with carousel arrows
+  // Hospitable Annual Cycle (Oct 1 – Sep 30) Calendar — auto-rolls Oct 1, 3 months displayed in a row with carousel + inline cycle selector
   calendar() {
     const hc = B.hospitable_calendar;
-    if (!hc || !Array.isArray(hc.months) || !hc.months.length) return '';
-    const months = hc.months;
+    if (!hc || !hc.cycles) return '';
+    const cycleYears = hc.cycle_years || Object.keys(hc.cycles);
+    if (!CAL_CYCLE || !hc.cycles[CAL_CYCLE]) CAL_CYCLE = hc.default_cycle || cycleYears[cycleYears.length - 1];
+    const cyc = hc.cycles[CAL_CYCLE];
+    if (!cyc || !Array.isArray(cyc.months) || !cyc.months.length) return '';
+    const months = cyc.months;
     const vis = 3;
     const maxOff = Math.max(0, months.length - vis);
+    if (CAL_OFFSET == null) CAL_OFFSET = cyc.default_offset ?? 0;
     if (CAL_OFFSET < 0) CAL_OFFSET = 0;
     if (CAL_OFFSET > maxOff) CAL_OFFSET = maxOff;
     const shown = months.slice(CAL_OFFSET, CAL_OFFSET + vis);
-    const sum = hc.summary_6m || {};
+    const sum = cyc.summary || {};
     const winLabel = shown.length
-      ? `${shown[0].label} – ${shown[shown.length - 1].label} · Months ${CAL_OFFSET + 1}–${CAL_OFFSET + shown.length} of ${months.length}`
+      ? `${shown[0].short_label} – ${shown[shown.length - 1].short_label} (${CAL_OFFSET + 1}–${CAL_OFFSET + shown.length}/12)`
       : '';
     const platName = (p) => {
       const k = String(p || '').toLowerCase();
@@ -275,9 +281,7 @@ const P = {
       ? `Hospitable Calendar + Reservations API${hc.as_of ? ` · synced ${mt(hc.as_of)}` : ''}`
       : `Hospitable Reservations${B.sources && B.sources.hospitable && B.sources.hospitable.synced ? ` · synced ${mt(B.sources.hospitable.synced)}` : ''} + PriceLabs rates`;
 
-    const leadLine = sum.booked_nights
-      ? `Across the next ${months.length} months, ${sum.booked_nights} nights are booked (${sum.occupancy_pct}% Occupancy · ${usd(sum.booked_rev)} on the books) and ${sum.open_nights} nights remain open — use the arrows to slide through all ${months.length} months.`
-      : `Showing ${months.length} months of live Hospitable availability — use the arrows to slide the 3-month window forward or back.`;
+    const leadLine = `${cyc.label} annual cycle (auto-rolls every Oct 1): ${sum.booked_nights ?? 0} nights booked (${sum.occupancy_pct ?? 0}% Occupancy · ${usd(sum.booked_rev)} across ${sum.stays_count ?? 0} paid stays) and ${sum.open_nights ?? 0} open nights — slide left or right through all 12 months.`;
 
     const renderMonth = (m) => {
       const blanks = Array.from({ length: m.first_dow }, () => '<div class="calday empty" aria-hidden="true"></div>').join('');
@@ -293,9 +297,11 @@ const P = {
           ? (d.nightly_rate ? `$${d.nightly_rate}` : 'Booked')
           : d.state === 'owner'
             ? 'Owner'
-            : d.state === 'blocked'
-              ? 'Blocked'
-              : (d.price ? `$${d.price}` : 'Open');
+            : d.state === 'window'
+              ? 'Window'
+              : d.state === 'blocked'
+                ? 'Blocked'
+                : (d.price ? `$${d.price}` : (d.is_past ? '—' : 'Open'));
         const evDot = d.event && d.event_tier !== 'mud' ? '<span class="calev" aria-hidden="true"></span>' : '';
         const tipParts = [
           d.date,
@@ -305,21 +311,25 @@ const P = {
         return `<div class="${cls.join(' ')}" title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`;
       }).join('');
       const ms = m.summary || {};
+      const blkCnt = (ms.blocked_nights || 0) + (ms.owner_nights || 0);
       return `<div class="calmo">
         <div class="calmohd">
           <b>${esc(m.label)}</b>
-          <span class="calmostats"><b class="${ms.occupancy_pct >= 50 ? 'g' : ms.occupancy_pct >= 25 ? 'ac' : ''}">${ms.occupancy_pct}% Occupancy</b> · ${ms.booked_nights} bk · ${ms.open_nights} open${ms.blocked_nights + ms.owner_nights > 0 ? ` · ${ms.blocked_nights + ms.owner_nights} blk` : ''}</span>
+          <span class="calmostats"><b class="${ms.occupancy_pct >= 50 ? 'g' : ms.occupancy_pct >= 25 ? 'ac' : ''}">${ms.occupancy_pct}% Occupancy</b> · ${ms.booked_nights} bk · ${ms.open_nights} open${blkCnt > 0 ? ` · ${blkCnt} blk` : ''}</span>
         </div>
         <div class="caldow"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div>
         <div class="caldays">${blanks}${cells}</div>
       </div>`;
     };
 
-    const upStays = (hc.upcoming_stays || []).slice(0, 12);
-    const staysHtml = upStays.length
+    const staysList = (cyc.stays || []).slice(0, 12);
+    const staysHeading = cyc.stays_kind === 'upcoming'
+      ? `Upcoming Hospitable Reservations <span class="lab">(${staysList.length} upcoming in ${esc(cyc.short_label)})</span>`
+      : `Hospitable Reservations in Cycle <span class="lab">(latest ${staysList.length} of ${sum.stays_count ?? staysList.length} paid stays in ${esc(cyc.short_label)})</span>`;
+    const staysHtml = staysList.length
       ? `<div class="calstays">
-          <div class="spboxhd">Upcoming Hospitable Reservations <span class="lab">(${upStays.length} stays across ${months.length}-month range)</span></div>
-          <div class="tw"><table class="mini caltbl"><thead><tr><th>Dates</th><th>Nights</th><th>Channel</th><th>Avg / Night</th><th>Total Payout</th><th>Booked</th></tr></thead><tbody>${upStays.map((s) => {
+          <div class="spboxhd">${staysHeading}</div>
+          <div class="tw"><table class="mini caltbl"><thead><tr><th>Dates</th><th>Nights</th><th>Channel</th><th>Avg / Night</th><th>Total Payout</th><th>Booked</th></tr></thead><tbody>${staysList.map((s) => {
             const badge = s.owner_stay
               ? '<span class="calch st-owner">Owner Stay</span>'
               : `<span class="calch ${platCls(s.platform)}">${esc(platName(s.platform))}</span>`;
@@ -334,25 +344,34 @@ const P = {
             </tr>`;
           }).join('')}</tbody></table></div>
         </div>`
-      : '<div class="calstays"><div class="lab">No upcoming reservations in this 6-month window yet.</div></div>';
+      : `<div class="calstays"><div class="lab">No reservations recorded in ${esc(cyc.label)}.</div></div>`;
+
+    const cycleBox = `<div class="seg calseg" role="group" aria-label="Annual October-to-September cycle">${cycleYears.map((yr) => {
+      const c = hc.cycles[yr];
+      return `<button type="button" data-calcycle="${esc(yr)}" class="${yr === CAL_CYCLE ? 'on' : ''}">${esc(c ? c.short_label : yr)}</button>`;
+    }).join('')}</div>`;
+
+    const isDefaultPos = CAL_OFFSET === (cyc.default_offset ?? 0);
+    const resetLabel = cyc.is_current ? 'Today' : 'Oct';
 
     return `<section id="calendar">
       <div class="sechd">
-        <h2>Hospitable Calendar · Reservations &amp; Availability</h2>
-        <div class="calnav" role="group" aria-label="Calendar 3-month carousel navigation">
-          <button type="button" class="btn calbtn" data-calnav="-1"${CAL_OFFSET <= 0 ? ' disabled' : ''} aria-label="Previous month">← Prev</button>
+        <h2>Hospitable Calendar · ${esc(cyc.short_label)}</h2>
+        <div class="calnav" role="group" aria-label="Calendar cycle and 3-month carousel navigation">
+          ${cycleBox}
+          <button type="button" class="btn calbtn" data-calnav="-1"${CAL_OFFSET <= 0 ? ' disabled' : ''} aria-label="Previous month">←</button>
           <span class="calwin">${esc(winLabel)}</span>
-          <button type="button" class="btn calbtn" data-calnav="1"${CAL_OFFSET >= maxOff ? ' disabled' : ''} aria-label="Next month">Next →</button>
-          <button type="button" class="btn calbtn" data-calnav="0"${CAL_OFFSET === 0 ? ' disabled' : ''}>Today</button>
+          <button type="button" class="btn calbtn" data-calnav="1"${CAL_OFFSET >= maxOff ? ' disabled' : ''} aria-label="Next month">→</button>
+          <button type="button" class="btn calbtn" data-calnav="reset"${isDefaultPos ? ' disabled' : ''}>${resetLabel}</button>
         </div>
       </div>
       <div class="card">
         <div class="leadline">${esc(leadLine)}</div>
         <div class="mgrid4">
-          <div class="mcell"><span>Booked (6 mo)</span><b class="g">${sum.booked_nights ?? 0}n</b><em>${sum.occupancy_pct ?? 0}% Occupancy · ${sum.upcoming_count ?? 0} stays</em></div>
-          <div class="mcell"><span>On the Books</span><b>${usd(sum.booked_rev)}</b><em>Next ${months.length} months paid</em></div>
-          <div class="mcell"><span>Open Nights</span><b class="ac">${sum.open_nights ?? 0}n</b><em>Available to price &amp; book</em></div>
-          <div class="mcell"><span>Blocked / Owner</span><b>${(sum.blocked_nights || 0) + (sum.owner_nights || 0)}n</b><em>${sum.owner_nights || 0} owner · ${sum.blocked_nights || 0} blocked</em></div>
+          <div class="mcell"><span>Cycle Booked</span><b class="g">${sum.booked_nights ?? 0}n</b><em>${sum.occupancy_pct ?? 0}% Occupancy · ${sum.stays_count ?? 0} stays</em></div>
+          <div class="mcell"><span>Cycle Revenue</span><b>${usd(sum.booked_rev)}</b><em>${esc(cyc.label)}</em></div>
+          <div class="mcell"><span>Open Nights</span><b class="ac">${sum.open_nights ?? 0}n</b><em>${cyc.is_current ? 'Available / unbooked in cycle' : 'Unbooked in cycle'}</em></div>
+          <div class="mcell"><span>Blocked / Owner</span><b>${(sum.blocked_nights || 0) + (sum.owner_nights || 0)}n</b><em>${sum.owner_nights || 0} owner · ${sum.blocked_nights || 0} blk${sum.window_nights ? ` · ${sum.window_nights} window` : ''}</em></div>
         </div>
         <div class="calgrid3">${shown.map(renderMonth).join('')}</div>
         <div class="calleg">
@@ -361,12 +380,13 @@ const P = {
           <span><i class="sw p-vrbo"></i>Vrbo Booked</span>
           <span><i class="sw st-owner"></i>Owner Stay</span>
           <span><i class="sw st-blocked"></i>Blocked</span>
+          <span><i class="sw st-window"></i>Outside Channel Window</span>
           <span><i class="sw st-open"></i>Open + Nightly Rate</span>
           <span><i class="sw sw-ev"></i>Peak / Festival Event</span>
           <span><i class="sw sw-td"></i>Today</span>
         </div>
         ${staysHtml}
-        <div class="note">Pulled read-only from ${esc(syncText)}. Showing 3 months at a time across a 6-month horizon (${esc(hc.start_date)} to ${esc(hc.end_date)}). Hover any date for stay or min-stay details.</div>
+        <div class="note">Pulled read-only from ${esc(syncText)}. Single annual cycle (${esc(cyc.label)}), automatically rolling forward every October 1. Hover any date for stay or min-stay details.</div>
       </div>
     </section>`;
   },
@@ -959,11 +979,26 @@ async function load() {
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('button'); if (!t) return;
   try {
+    if (t.dataset.calcycle) {
+      CAL_CYCLE = t.dataset.calcycle;
+      const cyc = B && B.hospitable_calendar && B.hospitable_calendar.cycles && B.hospitable_calendar.cycles[CAL_CYCLE];
+      CAL_OFFSET = cyc ? (cyc.default_offset ?? 0) : 0;
+      const sec = $('#calendar');
+      if (sec) sec.outerHTML = P.calendar();
+      else render();
+      return;
+    }
     if (t.dataset.calnav !== undefined) {
-      const step = Number(t.dataset.calnav);
-      const total = (B && B.hospitable_calendar && B.hospitable_calendar.months) ? B.hospitable_calendar.months.length : 6;
+      const cyc = B && B.hospitable_calendar && B.hospitable_calendar.cycles && B.hospitable_calendar.cycles[CAL_CYCLE];
+      const total = cyc && cyc.months ? cyc.months.length : 12;
       const maxOff = Math.max(0, total - 3);
-      CAL_OFFSET = step === 0 ? 0 : Math.max(0, Math.min(maxOff, CAL_OFFSET + step));
+      if (t.dataset.calnav === 'reset') {
+        CAL_OFFSET = cyc ? (cyc.default_offset ?? 0) : 0;
+      } else {
+        const step = Number(t.dataset.calnav);
+        const cur = CAL_OFFSET == null ? (cyc ? (cyc.default_offset ?? 0) : 0) : CAL_OFFSET;
+        CAL_OFFSET = Math.max(0, Math.min(maxOff, cur + step));
+      }
       const sec = $('#calendar');
       if (sec) sec.outerHTML = P.calendar();
       else render();

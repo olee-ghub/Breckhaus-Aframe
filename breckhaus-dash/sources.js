@@ -151,44 +151,67 @@ export async function fetchHospitableReservations(token, propertyId) {
 }
 
 // Hospitable: GET /v2/properties/{uuid}/calendar (READ-ONLY availability, nightly price, min_stay; no PII).
+// Chunks ranges > 180 days into parallel requests so full Oct–Sep annual cycles never hit per-call day limits.
 export async function fetchHospitableCalendar(token, propertyId, startDate, endDate) {
-  const u = `https://public.api.hospitable.com/v2/properties/${encodeURIComponent(propertyId)}/calendar?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`;
-  const d = await getJSON(u, { Authorization: `Bearer ${token}` }, 12000);
-  const rawDays = (d && d.data && Array.isArray(d.data.days))
-    ? d.data.days
-    : Array.isArray(d && d.days)
-      ? d.days
-      : Array.isArray(d && d.data)
-        ? d.data
-        : [];
-  const days = [];
-  for (const item of rawDays) {
-    const date = String(item.date || item.day || '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    const st = item.status && typeof item.status === 'object' ? item.status : {};
-    const available = typeof st.available === 'boolean'
-      ? st.available
-      : (typeof item.available === 'boolean' ? item.available : null);
-    const reason = String(st.reason || item.reason || (available === true ? 'AVAILABLE' : available === false ? 'BLOCKED' : '')).toUpperCase();
-    let price = null;
-    if (item.price && typeof item.price === 'object' && Number.isFinite(Number(item.price.amount))) {
-      const amt = Number(item.price.amount);
-      price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
-    } else if (Number.isFinite(Number(item.price))) {
-      const amt = Number(item.price);
-      price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
+  const DAY = 864e5;
+  const sMs = Date.parse(`${startDate}T00:00:00Z`), eMs = Date.parse(`${endDate}T00:00:00Z`);
+  const chunks = [];
+  if (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs >= sMs) {
+    let cur = sMs;
+    while (cur <= eMs) {
+      const to = Math.min(eMs, cur + 179 * DAY);
+      chunks.push([new Date(cur).toISOString().slice(0, 10), new Date(to).toISOString().slice(0, 10)]);
+      cur = to + DAY;
     }
-    const minStay = Number.isFinite(Number(item.min_stay)) && Number(item.min_stay) > 0 ? Math.round(Number(item.min_stay)) : null;
-    days.push({
-      date,
-      available,
-      reason,
-      price,
-      min_stay: minStay,
-      closed_checkin: Boolean(item.closed_for_checkin),
-      closed_checkout: Boolean(item.closed_for_checkout),
-    });
+  } else {
+    chunks.push([startDate, endDate]);
   }
+
+  const results = await Promise.all(chunks.map(([a, b]) => {
+    const u = `https://public.api.hospitable.com/v2/properties/${encodeURIComponent(propertyId)}/calendar?start_date=${encodeURIComponent(a)}&end_date=${encodeURIComponent(b)}`;
+    return getJSON(u, { Authorization: `Bearer ${token}` }, 12000);
+  }));
+
+  const byDate = new Map();
+  for (const d of results) {
+    const rawDays = (d && d.data && Array.isArray(d.data.days))
+      ? d.data.days
+      : Array.isArray(d && d.days)
+        ? d.days
+        : Array.isArray(d && d.data)
+          ? d.data
+          : [];
+    for (const item of rawDays) {
+      const date = String(item.date || item.day || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      const st = item.status && typeof item.status === 'object' ? item.status : {};
+      const available = typeof st.available === 'boolean'
+        ? st.available
+        : (typeof item.available === 'boolean' ? item.available : null);
+      const reason = String(st.reason || item.reason || (available === true ? 'AVAILABLE' : available === false ? 'BLOCKED' : '')).toUpperCase();
+      const sourceType = st.source_type ? String(st.source_type).toUpperCase() : null;
+      let price = null;
+      if (item.price && typeof item.price === 'object' && Number.isFinite(Number(item.price.amount))) {
+        const amt = Number(item.price.amount);
+        price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
+      } else if (Number.isFinite(Number(item.price))) {
+        const amt = Number(item.price);
+        price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
+      }
+      const minStay = Number.isFinite(Number(item.min_stay)) && Number(item.min_stay) > 0 ? Math.round(Number(item.min_stay)) : null;
+      byDate.set(date, {
+        date,
+        available,
+        reason,
+        source_type: sourceType,
+        price,
+        min_stay: minStay,
+        closed_checkin: Boolean(item.closed_for_checkin),
+        closed_checkout: Boolean(item.closed_for_checkout),
+      });
+    }
+  }
+  const days = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
   return {
     as_of: new Date().toISOString(),
     start_date: startDate,

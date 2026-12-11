@@ -211,7 +211,7 @@ const P = {
     const feedPill = delayed.length === 0
       ? `<span class="sdot ok">${liveCount}/${feeds.length} feeds live</span>`
       : `<span class="sdot warn">${liveCount}/${feeds.length} live · delayed: ${esc(delayed.join(', '))}</span>`;
-    $('#tname').textContent = B.tenant.name;
+    $('#tname').textContent = String(B.tenant.name || 'Breckhaus A-Frame').replace(/\s*[·,–—-]\s*Breckenridge\b/i, '').trim();
     $('#asof').innerHTML = `${feedPill}
       <span class="gold">Page last updated ${esc(mt(new Date().toISOString()))}</span>
       ${ds ? `<span>Sync <b class="${ds.stale ? 'r' : 'g'}">${esc(ds.date)}</b></span>` : ''}`;

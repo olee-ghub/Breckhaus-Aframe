@@ -6,8 +6,8 @@ body{padding:env(safe-area-inset-top) 0 0}
 a{color:var(--ac)}
 header.topbar{position:sticky;top:0;z-index:6;background:rgba(11,15,20,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);margin:0}
 .topbar-in{max-width:1760px;width:100%;margin:0 auto;padding:8px 22px;display:flex;align-items:center;justify-content:space-between;gap:10px 20px;flex-wrap:wrap}
-.brand{min-width:0;display:flex;flex-direction:column;gap:3px}
-h1{font-size:19px;font-weight:800;letter-spacing:-.45px;line-height:1.1;white-space:nowrap}
+.brand{min-width:0;display:flex;flex-direction:row;align-items:center;gap:6px 14px;flex-wrap:wrap}
+h1{font-size:21.85px;font-weight:800;letter-spacing:-.45px;line-height:1.1;white-space:nowrap}
 h2{font-size:18.5px;font-weight:750;letter-spacing:-.25px;margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 h3{font-size:12px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.6px;margin:0 0 8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 section{margin-bottom:var(--sec-gap);scroll-margin-top:96px}
@@ -18,7 +18,7 @@ section{margin-bottom:var(--sec-gap);scroll-margin-top:96px}
 .aitem:before{content:"";width:6px;height:6px;border-radius:50%;flex:none}
 .aitem.amber{background:rgba(251,191,36,.10);border-color:rgba(251,191,36,.35);color:#fde68a}.aitem.amber:before{background:var(--w)}
 .aitem.red{background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.42);color:#fecaca}.aitem.red:before{background:var(--r)}
-#asof{display:flex;flex-wrap:wrap;gap:3px 10px;color:var(--mut);font-size:11.5px;line-height:1.25;align-items:center}#asof span{white-space:nowrap}
+#asof{display:flex;flex-wrap:wrap;gap:3px 10px;color:var(--mut);font-size:11.5px;line-height:1.25;align-items:center;border-left:1px solid var(--line);padding-left:12px}#asof span{white-space:nowrap}
 .sdot{display:inline-flex;align-items:center;gap:4px;color:var(--tx);font-weight:550}
 .sdot:before{content:"";width:6px;height:6px;border-radius:50%;display:inline-block;background:var(--mut)}
 .sdot.ok:before{background:var(--g);box-shadow:0 0 6px rgba(74,222,128,.55)}
@@ -327,6 +327,7 @@ label{font-size:12.5px;color:var(--mut);display:block;margin-bottom:3px}
 @media (max-width:700px){
   .wrap{padding:12px 12px 54px}
   .topbar-in{padding:8px 12px}
+  #asof{border-left:0;padding-left:0}
   .astrip-in{padding:7px 12px}
   .aitem{white-space:normal}
   nav{margin-left:0}

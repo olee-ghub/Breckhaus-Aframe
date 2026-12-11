@@ -3,6 +3,7 @@ import {
   fetchWeather,
   mockWeather,
   fetchHospitableReservations,
+  fetchHospitableCalendar,
   fetchPriceLabsLive,
   fetchGoogleTrends,
   fetchApifyCompRates,
@@ -151,15 +152,36 @@ async function maybeRefreshHospitable(env, tenant, snap, force = false) {
   if (env.MOCK_UPSTREAM === '1' || !tenant.hospitable_secret_name || !tenant.hospitable_property_id) return { skipped: true };
   const token = env[tenant.hospitable_secret_name]; if (!token) return { skipped: true };
   const last = snap.hospitable_sync && Date.parse(snap.hospitable_sync.as_of);
-  if (!force && last && Date.now() - last < 3600e3) return { cached: true };
+  const calLast = snap.hospitable_calendar && Date.parse(snap.hospitable_calendar.as_of);
+  if (!force && last && Date.now() - last < 3600e3 && calLast && Date.now() - calLast < 3600e3) return { cached: true };
   return once(`hsync:${tenant.id}`, async () => {
-    const rows = await fetchHospitableReservations(token, tenant.hospitable_property_id);
-    const st = env.DB.prepare('INSERT OR REPLACE INTO reservations (tenant_id,rid,platform,booked,arrive,depart,nights,revenue_cents,status,owner_stay,source) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
-    const batch = rows.map((r) => st.bind(tenant.id, r.rid, r.platform, r.booked, r.arrive, r.depart, r.nights, r.revenue_cents, r.status, r.owner_stay, 'hospitable'));
-    batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'hospitable_sync', new Date().toISOString(), 'REAL', JSON.stringify({ rows: rows.length })));
+    const today = env.TODAY_OVERRIDE || C.todayDenver();
+    const calRange = C.hospitableCalendarRange(today);
+    const [resR, calR] = await Promise.allSettled([
+      fetchHospitableReservations(token, tenant.hospitable_property_id),
+      fetchHospitableCalendar(token, tenant.hospitable_property_id, calRange.startDate, calRange.endDate),
+    ]);
+    const batch = [];
+    let rowsCount = 0;
+    let calDays = 0;
+    if (resR.status === 'fulfilled') {
+      const rows = resR.value;
+      rowsCount = rows.length;
+      const st = env.DB.prepare('INSERT OR REPLACE INTO reservations (tenant_id,rid,platform,booked,arrive,depart,nights,revenue_cents,status,owner_stay,source) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+      for (const r of rows) batch.push(st.bind(tenant.id, r.rid, r.platform, r.booked, r.arrive, r.depart, r.nights, r.revenue_cents, r.status, r.owner_stay, 'hospitable'));
+      batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'hospitable_sync', new Date().toISOString(), 'REAL', JSON.stringify({ rows: rows.length })));
+    }
+    if (calR.status === 'fulfilled' && calR.value && Array.isArray(calR.value.days) && calR.value.days.length) {
+      calDays = calR.value.days.length;
+      batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'hospitable_calendar', calR.value.as_of, 'REAL', JSON.stringify(calR.value)));
+    }
+    if (!batch.length) {
+      const errMsg = (resR.status === 'rejected' && resR.reason?.message) || (calR.status === 'rejected' && calR.reason?.message) || 'hospitable sync failed';
+      throw new Error(errMsg);
+    }
     for (let i = 0; i < batch.length; i += 100) await env.DB.batch(batch.slice(i, i + 100));
     cache.del(`t:${tenant.id}`); cache.del(`b:${tenant.id}`);
-    return { ok: true, rows: rows.length };
+    return { ok: true, rows: rowsCount, calendar_days: calDays };
   });
 }
 
@@ -198,15 +220,17 @@ async function maybeRefreshApifyComps(env, tenant, comps, snap, today, force = f
     const items = Array.isArray(res) ? res : (res.items || []);
     const diag = Array.isArray(res) ? null : (res.diag || null);
     const batch = [];
-    const st = env.DB.prepare('INSERT INTO market_comp_snapshots (tenant_id,comp_id,as_of,weekend_rate,avg30,avg60,booked_next30) VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,comp_id,as_of) DO UPDATE SET weekend_rate = COALESCE(excluded.weekend_rate, market_comp_snapshots.weekend_rate)');
-    let priced = 0;
+    const st = env.DB.prepare('INSERT INTO market_comp_snapshots (tenant_id,comp_id,as_of,weekend_rate,avg30,avg60,booked_next30) VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,comp_id,as_of) DO UPDATE SET weekend_rate = COALESCE(excluded.weekend_rate, market_comp_snapshots.weekend_rate), avg30 = COALESCE(excluded.avg30, market_comp_snapshots.avg30), avg60 = COALESCE(excluded.avg60, market_comp_snapshots.avg60), booked_next30 = COALESCE(excluded.booked_next30, market_comp_snapshots.booked_next30)');
+    let priced = 0, calendars = 0;
     for (const it of items) {
-      if (it.weekend_rate != null) {
-        priced++;
-        batch.push(st.bind(tenant.id, it.comp_id, it.as_of, it.weekend_rate, null, null, null));
+      const hasAny = it.weekend_rate != null || it.avg30 != null || it.avg60 != null || it.booked_next30 != null;
+      if (it.weekend_rate != null) priced++;
+      if (it.booked_next30 != null) calendars++;
+      if (hasAny) {
+        batch.push(st.bind(tenant.id, it.comp_id, it.as_of, it.weekend_rate ?? null, it.avg30 ?? null, it.avg60 ?? null, it.booked_next30 ?? null));
       }
     }
-    const meta = { checked: items.length, priced, ...(diag || {}) };
+    const meta = { checked: items.length, priced, calendars, ...(diag || {}) };
     batch.push(env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)').bind(tenant.id, 'apify_comps_sync', new Date().toISOString(), 'REAL', JSON.stringify(meta)));
     for (let i = 0; i < batch.length; i += 100) await env.DB.batch(batch.slice(i, i + 100));
     cache.del(`t:${tenant.id}`); cache.del(`b:${tenant.id}`);
@@ -304,12 +328,64 @@ async function bundle(env, s, ctx, url) {
       const da = dyd('daily_alerts');
       if (da && Array.isArray(da.flags)) {
         const have = new Set(flags.map((f) => f.id));
-        const extra = da.flags.filter((f) => f && typeof f.id === 'string' && /^[a-z0-9-]{1,60}$/.test(f.id) && !have.has(f.id) && !/^pace-ly-\d+$/.test(f.id));
-        flags = [...flags, ...extra.map((f) => ({ id: f.id, kind: f.kind, sev: f.sev, label: f.label, title: f.title, why: f.why, suggest: '' }))].slice(0, 25);
+        const coveredDropDates = new Set();
+        for (const f of flags) {
+          const dm = /^drop-(\d{4}-\d{2}-\d{2})(?:-(\d+)n)?$/.exec(f.id || '');
+          if (dm) {
+            const start = C.toDay(dm[1]), cnt = dm[2] ? Number(dm[2]) : 1;
+            for (let i = 0; i < cnt; i++) coveredDropDates.add(C.fromDay(start + i));
+          }
+        }
+        const hasPaceFlag = flags.some((f) => f.kind === 'pace');
+        const extra = da.flags.filter((f) => {
+          if (!f || typeof f.id !== 'string' || !/^[a-z0-9-]{1,60}$/.test(f.id)) return false;
+          if (have.has(f.id) || /^pace-ly-\d+$/.test(f.id)) return false;
+          if (f.kind === 'pace' && hasPaceFlag) return false;
+          const dm = /^drop-(\d{4}-\d{2}-\d{2})$/.exec(f.id);
+          if (dm && coveredDropDates.has(dm[1])) return false;
+          return true;
+        });
+        // Group consecutive single-date rate_drop alerts from daily_alerts so they never spam or duplicate grouped ranges
+        const nonDrops = extra.filter((f) => f.kind !== 'rate_drop' || !/^drop-\d{4}-\d{2}-\d{2}$/.test(f.id));
+        const rawDrops = extra
+          .filter((f) => f.kind === 'rate_drop' && /^drop-\d{4}-\d{2}-\d{2}$/.test(f.id))
+          .map((f) => {
+            const d = f.id.slice(5);
+            const pm = /\$(\d[\d,]*)\s*(?:→|->)\s*\$(\d[\d,]*)/.exec(f.title || '');
+            return { f, d, day: C.toDay(d), o: pm ? pm[1] : null, n: pm ? pm[2] : null };
+          })
+          .sort((a, b) => a.day - b.day);
+        const groupedDrops = [];
+        for (const x of rawDrops) {
+          const last = groupedDrops[groupedDrops.length - 1];
+          if (last && x.o && x.n && x.day === last.endDay + 1 && x.o === last.o && x.n === last.n) {
+            last.end = x.d; last.endDay = x.day; last.count++;
+          } else {
+            groupedDrops.push({ start: x.d, end: x.d, startDay: x.day, endDay: x.day, o: x.o, n: x.n, count: 1, f: x.f });
+          }
+        }
+        const mergedDrops = groupedDrops.map((g) => {
+          if (g.count === 1 || !g.o || !g.n) return { id: g.f.id, kind: g.f.kind, sev: g.f.sev, label: g.f.label, title: g.f.title, why: g.f.why, suggest: '' };
+          const oNum = Number(g.o.replace(/,/g, '')), nNum = Number(g.n.replace(/,/g, ''));
+          const pctDrop = oNum ? Math.round(100 - (100 * nNum) / oNum) : 0;
+          const span = g.start.slice(0, 7) === g.end.slice(0, 7)
+            ? `${C.dlabel(g.startDay)}–${Number(g.end.slice(8, 10))} (${g.count} nts)`
+            : `${C.dlabel(g.startDay)}–${C.dlabel(g.endDay)} (${g.count} nts)`;
+          return {
+            id: `drop-${g.start}-${g.count}n`,
+            kind: 'rate_drop',
+            sev: pctDrop >= 15 ? 'high' : 'med',
+            label: g.f.label || 'REAL',
+            title: `${span}: $${g.o} → $${g.n}${pctDrop ? ` (−${pctDrop}%)` : ''}`,
+            why: g.f.why || 'Down vs prior snapshot.',
+            suggest: '',
+          };
+        });
+        flags = [...flags, ...nonDrops.map((f) => ({ id: f.id, kind: f.kind, sev: f.sev, label: f.label, title: f.title, why: f.why, suggest: '' })), ...mergedDrops].slice(0, 25);
       }
       const dm = dyd('daily_moves'), bi = dyd('borrowed_ideas');
       const ds = T.snap.daily_alerts ? { date: T.snap.daily_alerts.data.date, as_of: T.snap.daily_alerts.as_of, stale: !da, pace: T.snap.daily_alerts.data.pace || null } : null;
-      const peaks = mk ? mk.data.occ_peaks.map((p) => ({ date: p.date, what: `market occ ${p.occupancy}%` })) : [];
+      const peaks = mk ? mk.data.occ_peaks.map((p) => ({ date: p.date, what: `market occupancy ${p.occupancy}%` })) : [];
       const [wx, traffic, trends, demandPublic] = await Promise.all([
         getWeather(env, today),
         getTraffic(env, T.tenant, T.snap),
@@ -325,7 +401,7 @@ async function bundle(env, s, ctx, url) {
           apify: T.snap.apify_comps_sync ? { label: 'REAL', as_of: T.snap.apify_comps_sync.as_of, ...T.snap.apify_comps_sync.data } : (env.APIFY_API_TOKEN ? { label: 'REAL', pending: true } : null),
           serpapi: trends ? { label: 'REAL', as_of: trends.as_of } : (env.SERPAPI_API_KEY ? { label: 'REAL', pending: true } : null),
           traffic: traffic ? { label: 'REAL', as_of: traffic.as_of, cotrip_live: traffic.cotrip_live, sources: traffic.sources } : null,
-          revenue_pulse: rp ? { label: 'SNAPSHOT', as_of: rp.as_of } : null,
+          revenue_pulse: rp ? { label: rp.label || 'SNAPSHOT', as_of: rp.as_of } : null,
           weather: { label: wx.label, sources: wx.sources },
           daily_sync: ds,
         },
@@ -335,6 +411,13 @@ async function bundle(env, s, ctx, url) {
         pl: pl ? { occ: pick(pl.listing.occupancy), stly: pick(pl.listing.stly_occupancy), mkt: pick(pl.market.occupancy), adr: pick(pl.listing.adr), mpi: pick(pl.listing.mpi), pickup30: pl.listing.booking_pickup['-30'], stly_pickup30: pl.listing.stly_booking_pickup['-30'] } : null,
         market: mk ? mk.data : null, rp: rp ? rp.data : null,
         calendar: T.prices.slice(0, 100), prices_as_of: T.pricesAsOf,
+        hospitable_calendar: C.buildHospitableCalendar({
+          today,
+          reservations: T.reservations,
+          hospCal: T.snap.hospitable_calendar ? T.snap.hospitable_calendar.data : null,
+          hospCalAsOf: T.snap.hospitable_calendar ? T.snap.hospitable_calendar.as_of : null,
+          prices: T.prices,
+        }),
         outlook: C.outlook(wx.om, wx.nws, peaks, today),
         weather_now: C.currentWeather(wx),
         traffic,
@@ -342,12 +425,30 @@ async function bundle(env, s, ctx, url) {
           trends,
           wiki: demandPublic ? demandPublic.wiki : null,
           tunnel: demandPublic ? demandPublic.tunnel : null,
+          ski: demandPublic ? demandPublic.ski : null,
         },
         market_table: C.marketTable({ today, prices: T.prices, pricesAsOf: T.pricesAsOf, oldPrices: T.oldPrices, oldAsOf: T.oldAsOf, idx: T.idx, comps: T.comps, snaps: T.compSnaps }),
         excluded_comps: T.excludedComps || [],
         market_percentiles: C.marketPercentiles(T.plFeed, T.plFeedNights),
         channels: C.channelMix(T.idx, today), gaps: C.openGaps(T.prices, today),
+        revops: {
+          pickup: C.pickupVelocity(T.reservations, today),
+          wknd_mid: C.weekendMidweekSplit(T.reservations, T.idx, T.prices, today, T.tenant.listing_start),
+          gap_risk: C.gapRevenueAtRisk(T.prices, today),
+          events: C.peakEventScorecard(T.idx, T.prices, T.plFeedNights, today),
+          snow_pricing: null,
+          midweek_filler: C.midweekFillerProgram({ prices: T.prices, today }),
+          fees: { cleaning: 450, host_only: true, tax_pct: 12.275, comp_est_cleaning: 375, comp_est_guest_fee_pct: 14.2 },
+        },
+        business: {
+          cancels: C.cancellationStats(T.reservations, T.idx, today),
+          conversion: null,
+        },
+        pnl: C.pricingStrategyPnL({ idx: T.idx, prices: T.prices, today, listingStart: T.tenant.listing_start }),
       };
+      out.revops.snow_pricing = C.snowpackDynamicPricing({ ski: out.demand.ski, outlook: out.outlook, traffic: out.traffic, prices: T.prices, plFeedNights: T.plFeedNights, today });
+      out.business.conversion = C.conversionHealth(pl, out.rp, out.market_table);
+      out.surgical_pricing = await syncPricingLearningLoop(env, { tid, today, T, out }).catch(() => null);
       const mp = flags.find((f) => /^minprice/.test(f.id)), mm = mp && /(\d+)% of the next (\d+) nights/.exec(mp.title || '');
       out.strategy = C.strategy({ pace: ds && !ds.stale ? ds.pace : null, floorShare: mm ? Number(mm[1]) : null, gaps: out.gaps, channels: out.channels, rp: out.rp, today });
       cache.set(key, out, 60e3); return out;
@@ -371,12 +472,178 @@ async function bundle(env, s, ctx, url) {
 }
 const pick = (o) => ({ 7: o['7'], 30: o['30'], 60: o['60'], 90: o['90'], ly: o['-360'], all: o['-999'] });
 
+// ---------- self-recursive pricing ledger & learning loop ----------
+let _pricingTablesReady = false;
+async function ensurePricingTables(env) {
+  if (_pricingTablesReady) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS pricing_recommendations (
+      id TEXT NOT NULL, tenant_id TEXT NOT NULL, created_at TEXT NOT NULL, run_date TEXT NOT NULL, stay_date TEXT NOT NULL,
+      strategy_tag TEXT NOT NULL, action TEXT NOT NULL, current_rate INTEGER NOT NULL, suggested_rate INTEGER NOT NULL,
+      delta_pct REAL NOT NULL, floor_rate INTEGER NOT NULL, priority_score REAL NOT NULL, confidence REAL NOT NULL,
+      event_signal TEXT, weather_signal TEXT, reasoning TEXT NOT NULL, inputs_json TEXT NOT NULL,
+      scored_at TEXT, actual_booked INTEGER, actual_rate INTEGER, counterfactual_rate INTEGER,
+      revenue_delta INTEGER, outcome_score REAL, outcome_label TEXT, outcome_note TEXT,
+      PRIMARY KEY (tenant_id, run_date, stay_date)
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_pr_tenant_stay ON pricing_recommendations (tenant_id, stay_date, scored_at)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS learning_weights (
+      tenant_id TEXT NOT NULL, strategy_tag TEXT NOT NULL, label TEXT NOT NULL,
+      scored_count INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0,
+      avg_score REAL NOT NULL DEFAULT 0, hit_rate_pct REAL NOT NULL DEFAULT 50, weight_multiplier REAL NOT NULL DEFAULT 1.0,
+      total_rev_delta INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, strategy_tag)
+    )`),
+  ]);
+  _pricingTablesReady = true;
+}
+
+async function syncPricingLearningLoop(env, { tid, today, T, out }) {
+  await ensurePricingTables(env);
+  const nowIso = new Date().toISOString();
+
+  // 1. Bootstrap Day-1 historical calibration from real past Hospitable nights if zero scored rows exist yet
+  const scoredCnt = await env.DB.prepare('SELECT COUNT(*) c FROM pricing_recommendations WHERE tenant_id=? AND scored_at IS NOT NULL').bind(tid).first();
+  let weightsDirty = false;
+  if (!scoredCnt || !scoredCnt.c) {
+    const calRows = C.buildHistoricalCalibration({ today, idx: T.idx, prices: T.prices, lookbackDays: 30 });
+    if (calRows.length) {
+      const insCal = env.DB.prepare(`INSERT OR IGNORE INTO pricing_recommendations (
+        id, tenant_id, created_at, run_date, stay_date, strategy_tag, action, current_rate, suggested_rate,
+        delta_pct, floor_rate, priority_score, confidence, event_signal, weather_signal, reasoning, inputs_json,
+        scored_at, actual_booked, actual_rate, counterfactual_rate, revenue_delta, outcome_score, outcome_label, outcome_note
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      await env.DB.batch(calRows.map((r) => insCal.bind(
+        r.id, tid, nowIso, r.run_date, r.stay_date, r.strategy_tag, r.action, r.current_rate, r.suggested_rate,
+        r.delta_pct, r.floor_rate, r.priority_score, r.confidence, r.event_signal, r.weather_signal, r.reasoning, r.inputs_json,
+        nowIso, r.actual_booked, r.actual_rate, r.counterfactual_rate, r.revenue_delta, r.outcome_score, r.outcome_label, r.outcome_note
+      )));
+      weightsDirty = true;
+    }
+  }
+
+  // 2. Auto-score any past logged recommendations whose stay_date has now passed (< today)
+  const unscored = await env.DB.prepare(
+    'SELECT run_date, stay_date, strategy_tag, action, current_rate, suggested_rate, floor_rate FROM pricing_recommendations WHERE tenant_id=? AND stay_date < ? AND scored_at IS NULL LIMIT 200'
+  ).bind(tid, today).all();
+  if (unscored.results && unscored.results.length) {
+    const upd = env.DB.prepare(`UPDATE pricing_recommendations SET
+      scored_at=?, actual_booked=?, actual_rate=?, counterfactual_rate=?, revenue_delta=?, outcome_score=?, outcome_label=?, outcome_note=?
+      WHERE tenant_id=? AND run_date=? AND stay_date=?`);
+    const stmts = unscored.results.map((rec) => {
+      const sc = C.scoreRecommendation(rec, T.idx);
+      return upd.bind(
+        nowIso, sc.actual_booked, sc.actual_rate, sc.counterfactual_rate, sc.revenue_delta,
+        sc.outcome_score, sc.outcome_label, sc.outcome_note, tid, rec.run_date, rec.stay_date
+      );
+    });
+    await env.DB.batch(stmts);
+    weightsDirty = true;
+  }
+
+  // 3. Recompute & persist recursive learning weights from all scored outcomes
+  const allScored = await env.DB.prepare(
+    `SELECT stay_date, run_date, strategy_tag, action, current_rate, suggested_rate, actual_booked, actual_rate,
+            counterfactual_rate, revenue_delta, outcome_score, outcome_label, outcome_note, event_signal
+     FROM pricing_recommendations WHERE tenant_id=? AND scored_at IS NOT NULL ORDER BY stay_date DESC LIMIT 365`
+  ).bind(tid).all();
+  const scoredRows = allScored.results || [];
+  const weightsMap = C.computeLearningWeights(scoredRows);
+
+  const existingW = await env.DB.prepare('SELECT COUNT(*) c FROM learning_weights WHERE tenant_id=?').bind(tid).first();
+  if (weightsDirty || !existingW || !existingW.c) {
+    const upW = env.DB.prepare(`INSERT OR REPLACE INTO learning_weights (
+      tenant_id, strategy_tag, label, scored_count, wins, misses, avg_score, hit_rate_pct, weight_multiplier, total_rev_delta, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+    await env.DB.batch(Object.values(weightsMap).map((w) => upW.bind(
+      tid, w.strategy_tag, w.label, w.scored_count, w.wins, w.misses, w.avg_score, w.hit_rate_pct, w.weight_multiplier, w.total_rev_delta, nowIso
+    )));
+  }
+
+  // 4. Run surgical forward-looking pricing engine weighted by live learned weights (ZERO RevenuePulse input)
+  const plan = C.surgicalPricingEngine({
+    today,
+    reservations: T.reservations,
+    idx: T.idx,
+    prices: T.prices,
+    plFeedNights: T.plFeedNights,
+    marketTable: out.market_table,
+    outlook: out.outlook,
+    ski: out.demand ? out.demand.ski : null,
+    traffic: out.traffic,
+    learnedWeights: weightsMap,
+    horizonDays: 45,
+  });
+
+  // 5. Log today's ranked recommendations into D1 (deduped per tenant/run_date/stay_date so refreshes never duplicate)
+  const toLog = plan.recommendations.slice(0, 15);
+  if (toLog.length) {
+    const logStmt = env.DB.prepare(`INSERT INTO pricing_recommendations (
+      id, tenant_id, created_at, run_date, stay_date, strategy_tag, action, current_rate, suggested_rate,
+      delta_pct, floor_rate, priority_score, confidence, event_signal, weather_signal, reasoning, inputs_json
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(tenant_id, run_date, stay_date) DO UPDATE SET
+      created_at=excluded.created_at, strategy_tag=excluded.strategy_tag, action=excluded.action,
+      current_rate=excluded.current_rate, suggested_rate=excluded.suggested_rate, delta_pct=excluded.delta_pct,
+      priority_score=excluded.priority_score, confidence=excluded.confidence, event_signal=excluded.event_signal,
+      weather_signal=excluded.weather_signal, reasoning=excluded.reasoning, inputs_json=excluded.inputs_json
+    WHERE scored_at IS NULL`);
+    await env.DB.batch(toLog.map((r) => logStmt.bind(
+      `rec-${today}-${r.stay_date}`, tid, nowIso, today, r.stay_date, r.strategy_tag, r.action,
+      r.current_rate, r.suggested_rate, r.delta_pct, r.floor_rate, r.priority_score, r.confidence,
+      r.event_signal, r.weather_signal, r.reasoning, JSON.stringify(r.inputs)
+    )));
+  }
+
+  const totalLoggedRow = await env.DB.prepare('SELECT COUNT(*) c FROM pricing_recommendations WHERE tenant_id=?').bind(tid).first();
+  const totalScored = scoredRows.length;
+  const wins = scoredRows.filter((r) => r.outcome_label === 'win').length;
+  const misses = scoredRows.filter((r) => r.outcome_label === 'miss').length;
+  const partials = totalScored - wins - misses;
+  const overallHitPct = totalScored ? Math.round(100 * (wins + 0.5 * partials) / totalScored) : null;
+  const totalRevDelta = scoredRows.reduce((s, r) => s + Math.round(Number(r.revenue_delta || 0)), 0);
+
+  return {
+    plan: {
+      today: plan.today,
+      floor: plan.floor,
+      horizon_days: plan.horizon_days,
+      open_nights_scanned: plan.open_nights_scanned,
+      actionable_count: plan.actionable_count,
+      raise_count: plan.raise_count,
+      lower_count: plan.lower_count,
+      lead_profile: plan.lead_profile,
+      active_drivers: plan.active_drivers,
+      top_moves: plan.top_moves,
+    },
+    learning: {
+      total_logged: totalLoggedRow ? totalLoggedRow.c : toLog.length,
+      total_scored: totalScored,
+      wins,
+      partials,
+      misses,
+      overall_hit_rate_pct: overallHitPct,
+      total_rev_delta: totalRevDelta,
+      weights: Object.values(weightsMap).sort((a, b) => b.weight_multiplier - a.weight_multiplier || b.scored_count - a.scored_count),
+      recent_scored: scoredRows.slice(0, 6),
+    },
+  };
+}
+
 // ---------- router ----------
 async function body(req) { const t = await req.text(); if (t.length > 4000) throw Object.assign(new Error('too large'), { status: 413 }); try { return JSON.parse(t || '{}'); } catch { throw Object.assign(new Error('bad json'), { status: 400 }); } }
 
 async function api(req, env, ctx, url, s) {
   const p = url.pathname, m = req.method, tid = s.tenant;
   if (p === '/api/bundle' && m === 'GET') { const b = await bundle(env, s, ctx, url); return b ? json(b) : err(404, 'tenant not found'); }
+  if (p === '/api/pricing-log' && m === 'GET') {
+    await ensurePricingTables(env);
+    const [recs, weights] = await Promise.all([
+      env.DB.prepare('SELECT id,created_at,run_date,stay_date,strategy_tag,action,current_rate,suggested_rate,delta_pct,priority_score,confidence,event_signal,weather_signal,reasoning,scored_at,actual_booked,actual_rate,counterfactual_rate,revenue_delta,outcome_score,outcome_label,outcome_note FROM pricing_recommendations WHERE tenant_id=? ORDER BY stay_date DESC, run_date DESC LIMIT 120').bind(tid).all(),
+      env.DB.prepare('SELECT strategy_tag,label,scored_count,wins,misses,avg_score,hit_rate_pct,weight_multiplier,total_rev_delta,updated_at FROM learning_weights WHERE tenant_id=? ORDER BY weight_multiplier DESC').bind(tid).all(),
+    ]);
+    return json({ ok: true, tenant: tid, weights: weights.results || [], recommendations: recs.results || [] });
+  }
   if (p === '/api/refresh' && m === 'POST') {
     if (!writeAllowed(tid)) return err(429, 'too many refreshes; wait a minute');
     const b = await body(req);
@@ -507,6 +774,121 @@ async function setupPassword(req, env) {
   return json({ ok: true }, 200, await OK_COOKIE(env, t.id));
 }
 
+function bearerToken(req) {
+  const h = req.headers.get('authorization') || '';
+  const m = h.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : null;
+}
+
+function mergeNumMap(prev, incoming, fallbackKey = 'me') {
+  const base = prev && typeof prev === 'object' && !Array.isArray(prev) ? { ...prev } : {};
+  if (typeof incoming === 'number' && Number.isFinite(incoming)) {
+    base[fallbackKey] = incoming;
+    return base;
+  }
+  if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+    for (const [k, v] of Object.entries(incoming)) {
+      if (typeof v === 'number' && Number.isFinite(v)) base[k] = v;
+      else if (typeof v === 'string' && v.trim() && v.length <= 60) base[k] = v.trim();
+    }
+    return base;
+  }
+  return base;
+}
+
+async function botIngest(req, env) {
+  const tok = bearerToken(req);
+  if (!tok || !env.BOT_INGEST_TOKEN || !safeEq(tok, env.BOT_INGEST_TOKEN)) return err(401, 'unauthorized');
+  const raw = await req.text();
+  if (raw.length > 65536) return err(413, 'payload too large');
+  let b;
+  try { b = JSON.parse(raw || '{}'); } catch { return err(400, 'invalid json'); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return err(400, 'json object required');
+
+  const knownKeys = ['adr', 'occ', 'occupancy', 'revpar', 'booked60', 'booked90', 'pace', 'holidays', 'moves', 'ranked_moves', 'pricing_moves', 'pickup', 'lead_days', 'summary', 'notes', 'sauna', 'game_room', 'core_comps', 'wide_3br', 'wide_4br'];
+  const presentKeys = knownKeys.filter((k) => b[k] !== undefined && b[k] !== null);
+  if (!presentKeys.length) return err(400, 'missing pricing summary fields');
+
+  const tid = tenantOf(b);
+  const tenant = await env.DB.prepare('SELECT id FROM tenants WHERE id=?').bind(tid).first();
+  if (!tenant) return err(404, 'tenant not found');
+
+  const existing = await env.DB.prepare("SELECT json FROM snapshots WHERE tenant_id=? AND source='revenue_pulse'").bind(tid).first();
+  let prev = {};
+  if (existing && existing.json) {
+    try { prev = JSON.parse(existing.json) || {}; } catch { prev = {}; }
+  }
+
+  const next = { ...prev };
+  if (b.adr !== undefined) next.adr = mergeNumMap(prev.adr, b.adr, 'me');
+  const occIn = b.occ !== undefined ? b.occ : b.occupancy;
+  if (occIn !== undefined) next.occ = mergeNumMap(prev.occ, occIn, 'me');
+  if (b.revpar !== undefined) next.revpar = mergeNumMap(prev.revpar, b.revpar, 'me');
+  if (b.booked60 !== undefined) next.booked60 = mergeNumMap(prev.booked60, b.booked60, 'me');
+  if (b.booked90 !== undefined) next.booked90 = mergeNumMap(prev.booked90, b.booked90, 'me');
+  if (b.lead_days !== undefined) next.lead_days = mergeNumMap(prev.lead_days, b.lead_days, 'me');
+
+  if (b.pace !== undefined) {
+    if (b.pace && typeof b.pace === 'object' && !Array.isArray(b.pace)) {
+      next.pace = b.pace;
+      if (b.pace.booked60 !== undefined && b.booked60 === undefined) next.booked60 = mergeNumMap(next.booked60, b.pace.booked60, 'me');
+      if (b.pace.booked90 !== undefined && b.booked90 === undefined) next.booked90 = mergeNumMap(next.booked90, b.pace.booked90, 'me');
+    } else if (typeof b.pace === 'string' || typeof b.pace === 'number') {
+      next.pace = b.pace;
+    }
+  }
+
+  if (Array.isArray(b.holidays)) {
+    next.holidays = b.holidays.slice(0, 30).filter((h) => h && typeof h === 'object').map((h) => {
+      const item = { name: String(h.name || '').slice(0, 100) };
+      if (typeof h.avg === 'number' && Number.isFinite(h.avg)) item.avg = h.avg;
+      if (typeof h.note === 'string' && h.note.trim()) item.note = h.note.trim().slice(0, 240);
+      return item;
+    }).filter((h) => h.name);
+  }
+
+  const movesIn = Array.isArray(b.moves) ? b.moves : Array.isArray(b.ranked_moves) ? b.ranked_moves : Array.isArray(b.pricing_moves) ? b.pricing_moves : null;
+  if (movesIn) {
+    next.moves = movesIn.slice(0, 30).map((m, i) => {
+      if (typeof m === 'string') return { rank: i + 1, action: m.slice(0, 400) };
+      if (!m || typeof m !== 'object') return null;
+      const item = {};
+      if (typeof m.rank === 'number' && Number.isFinite(m.rank)) item.rank = m.rank; else item.rank = i + 1;
+      for (const k of ['signal', 'move', 'action', 'window', 'owner', 'impact', 'difficulty', 'label', 'note']) {
+        if (typeof m[k] === 'string' && m[k].trim()) item[k] = m[k].trim().slice(0, 400);
+      }
+      for (const k of ['current_rate', 'suggested_rate', 'delta_pct']) {
+        if (typeof m[k] === 'number' && Number.isFinite(m[k])) item[k] = m[k];
+      }
+      return item;
+    }).filter(Boolean);
+  }
+
+  for (const k of ['pickup', 'summary', 'notes', 'sauna', 'game_room']) {
+    if (typeof b[k] === 'string' && b[k].trim()) next[k] = b[k].trim().slice(0, 1000);
+  }
+  for (const k of ['core_comps', 'wide_3br', 'wide_4br']) {
+    if (typeof b[k] === 'number' && Number.isFinite(b[k])) next[k] = b[k];
+  }
+  next.bot = typeof b.bot === 'string' && b.bot.trim() ? b.bot.trim().slice(0, 60) : 'revenue_pulse';
+
+  const asOf = (typeof b.as_of === 'string' && b.as_of.trim() && !Number.isNaN(Date.parse(b.as_of))) ? b.as_of.trim() : new Date().toISOString();
+  next.ingested_at = new Date().toISOString();
+
+  await env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)')
+    .bind(tid, 'revenue_pulse', asOf, 'REAL', JSON.stringify(next)).run();
+  cache.del(`t:${tid}`);
+  cache.del(`b:${tid}`);
+  return json({
+    ok: true,
+    tenant: tid,
+    source: 'revenue_pulse',
+    as_of: asOf,
+    stored_fields: presentKeys,
+    moves_count: Array.isArray(next.moves) ? next.moves.length : 0,
+  });
+}
+
 const SEC = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
   'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'" };
 function secure(res) { const r = new Response(res.body, res); for (const [k, v] of Object.entries(SEC)) r.headers.set(k, v); return r; }
@@ -517,6 +899,7 @@ export default {
     try {
       if (req.method === 'POST') { const o = req.headers.get('origin'); if (o && o !== url.origin) return secure(err(403, 'cross-origin request blocked')); }
       if (url.pathname === '/api/health') return secure(json({ ok: true }));
+      if (url.pathname === '/api/bot-ingest') return secure(req.method === 'POST' ? await botIngest(req, env) : err(405, 'method not allowed'));
       if (url.pathname === '/api/login' && req.method === 'POST') return secure(await login(req, env));
       if (url.pathname === '/api/setup-password' && req.method === 'POST') return secure(await setupPassword(req, env));
       if (url.pathname === '/api/auth-state' && req.method === 'GET') return secure(await authState(env));
@@ -547,6 +930,27 @@ export default {
           step('traffic', () => getTraffic(env, T.tenant, T.snap, true).then((d) => ({ ok: !!d, cotrip_live: !!(d && d.cotrip_live) }))),
           step('apify', () => maybeRefreshApifyComps(env, T.tenant, T.comps, T.snap, today, true)),
         ]);
+        // Reload fresh tenant state after upstream syncs, then score past nights + update recursive weights + log today's moves
+        cache.del(`t:${T.tenant.id}`); cache.del(`b:${T.tenant.id}`);
+        await step('pricing_loop', async () => {
+          const freshT = await loadTenant(env, row.id, null);
+          if (!freshT) return { ok: false };
+          const [wx, traffic, demandPublic] = await Promise.all([
+            getWeather(env, today),
+            getTraffic(env, freshT.tenant, freshT.snap),
+            getDemandPublic(env, freshT.tenant, freshT.snap, today),
+          ]);
+          const mk = freshT.snap.pricelabs_market;
+          const peaks = mk ? mk.data.occ_peaks.map((p) => ({ date: p.date, what: `market occupancy ${p.occupancy}%` })) : [];
+          const outMock = {
+            market_table: C.marketTable({ today, prices: freshT.prices, pricesAsOf: freshT.pricesAsOf, oldPrices: freshT.oldPrices, oldAsOf: freshT.oldAsOf, idx: freshT.idx, comps: freshT.comps, snaps: freshT.compSnaps }),
+            outlook: C.outlook(wx.om, wx.nws, peaks, today),
+            demand: { ski: demandPublic ? demandPublic.ski : null },
+            traffic,
+          };
+          const loop = await syncPricingLearningLoop(env, { tid: freshT.tenant.id, today, T: freshT, out: outMock });
+          return { ok: true, logged: loop.learning.total_logged, scored: loop.learning.total_scored, top_moves: loop.plan.top_moves.length };
+        });
         await env.DB.prepare('INSERT OR REPLACE INTO snapshots (tenant_id,source,as_of,label,json) VALUES (?,?,?,?,?)')
           .bind(T.tenant.id, 'cron_sync', new Date().toISOString(), 'REAL', JSON.stringify({ cron: event?.cron || 'manual', today, results: out })).run().catch(() => {});
         cache.del(`t:${T.tenant.id}`); cache.del(`b:${T.tenant.id}`);

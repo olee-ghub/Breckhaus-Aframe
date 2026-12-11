@@ -150,6 +150,76 @@ export async function fetchHospitableReservations(token, propertyId) {
   return rows;
 }
 
+// Hospitable: GET /v2/properties/{uuid}/calendar (READ-ONLY availability, nightly price, min_stay; no PII).
+// Chunks ranges > 180 days into parallel requests so full Oct–Sep annual cycles never hit per-call day limits.
+export async function fetchHospitableCalendar(token, propertyId, startDate, endDate) {
+  const DAY = 864e5;
+  const sMs = Date.parse(`${startDate}T00:00:00Z`), eMs = Date.parse(`${endDate}T00:00:00Z`);
+  const chunks = [];
+  if (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs >= sMs) {
+    let cur = sMs;
+    while (cur <= eMs) {
+      const to = Math.min(eMs, cur + 179 * DAY);
+      chunks.push([new Date(cur).toISOString().slice(0, 10), new Date(to).toISOString().slice(0, 10)]);
+      cur = to + DAY;
+    }
+  } else {
+    chunks.push([startDate, endDate]);
+  }
+
+  const results = await Promise.all(chunks.map(([a, b]) => {
+    const u = `https://public.api.hospitable.com/v2/properties/${encodeURIComponent(propertyId)}/calendar?start_date=${encodeURIComponent(a)}&end_date=${encodeURIComponent(b)}`;
+    return getJSON(u, { Authorization: `Bearer ${token}` }, 12000);
+  }));
+
+  const byDate = new Map();
+  for (const d of results) {
+    const rawDays = (d && d.data && Array.isArray(d.data.days))
+      ? d.data.days
+      : Array.isArray(d && d.days)
+        ? d.days
+        : Array.isArray(d && d.data)
+          ? d.data
+          : [];
+    for (const item of rawDays) {
+      const date = String(item.date || item.day || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      const st = item.status && typeof item.status === 'object' ? item.status : {};
+      const available = typeof st.available === 'boolean'
+        ? st.available
+        : (typeof item.available === 'boolean' ? item.available : null);
+      const reason = String(st.reason || item.reason || (available === true ? 'AVAILABLE' : available === false ? 'BLOCKED' : '')).toUpperCase();
+      const sourceType = st.source_type ? String(st.source_type).toUpperCase() : null;
+      let price = null;
+      if (item.price && typeof item.price === 'object' && Number.isFinite(Number(item.price.amount))) {
+        const amt = Number(item.price.amount);
+        price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
+      } else if (Number.isFinite(Number(item.price))) {
+        const amt = Number(item.price);
+        price = amt > 5000 ? Math.round(amt / 100) : Math.round(amt);
+      }
+      const minStay = Number.isFinite(Number(item.min_stay)) && Number(item.min_stay) > 0 ? Math.round(Number(item.min_stay)) : null;
+      byDate.set(date, {
+        date,
+        available,
+        reason,
+        source_type: sourceType,
+        price,
+        min_stay: minStay,
+        closed_checkin: Boolean(item.closed_for_checkin),
+        closed_checkout: Boolean(item.closed_for_checkout),
+      });
+    }
+  }
+  const days = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
+  return {
+    as_of: new Date().toISOString(),
+    start_date: startDate,
+    end_date: endDate,
+    days,
+  };
+}
+
 // PriceLabs Customer API v1 (READ-ONLY: neighborhood percentiles + listing price lookup; never modifies rates).
 function unwrapSeries(series) {
   if (!Array.isArray(series)) return [];
@@ -393,6 +463,56 @@ export function extractApifyNightlyPrice(it, stayNights = 2) {
   return scanObj(it.price) || scanObj(it.pricing) || null;
 }
 
+export function parseKestrelCalendarRows(rows, active, today) {
+  const t = Math.floor(Date.parse(today + 'T00:00:00Z') / 86400000);
+  const dow = (t + 4) % 7;
+  const fri = t + ((5 - dow + 7) % 7 || 7);
+  const friIso = new Date(fri * 86400000).toISOString().slice(0, 10);
+  const toD = (s) => (typeof s === 'string' && /^\d{4}-\d{2}-\d{2}/.test(s) ? Math.floor(Date.parse(s.slice(0, 10) + 'T00:00:00Z') / 86400000) : NaN);
+  const map = new Map();
+  for (const c of active || []) {
+    map.set(String(c.comp_id), { comp_id: String(c.comp_id), as_of: today, wk: null, rates30: [], rates60: [], booked_next30: null });
+  }
+  const clamp = (x) => (Number.isFinite(x) && x >= 100 && x <= 6000 ? Math.round(x) : null);
+  for (const r of rows || []) {
+    if (!r || typeof r !== 'object') continue;
+    const rawUrl = String(r.url || '');
+    const m = /\/rooms\/(\d+)/.exec(rawUrl);
+    const id = String(r.id || r.listing_id || (m ? m[1] : ''));
+    if (!id) continue;
+    let rec = map.get(id);
+    if (!rec) { rec = { comp_id: id, as_of: today, wk: null, rates30: [], rates60: [], booked_next30: null }; map.set(id, rec); }
+    if (r.type === 'calendar' || (r.nights_30 != null && r.available_30 != null)) {
+      const n30 = Number(r.nights_30), a30 = Number(r.available_30);
+      if (Number.isFinite(n30) && n30 > 0 && Number.isFinite(a30) && a30 >= 0) {
+        rec.booked_next30 = Math.max(0, Math.min(30, Math.round((n30 - a30) * 30 / n30)));
+      } else if (Number.isFinite(Number(r.occupancy_30))) {
+        const occ = Number(r.occupancy_30);
+        rec.booked_next30 = Math.max(0, Math.min(30, Math.round((occ <= 1 ? occ * 30 : occ * 0.3))));
+      }
+      continue;
+    }
+    if (r.type === 'status' || r.available === false) continue;
+    const rawNightly = r.price_nightly_effective ?? r.price_nightly ?? (Number.isFinite(Number(r.price_total)) && Number(r.nights) > 0 ? Number(r.price_total) / Number(r.nights) : null);
+    const rate = clamp(Number(rawNightly));
+    if (rate == null) continue;
+    const ci = String(r.check_in || r.checkIn || '').slice(0, 10);
+    const off = toD(ci) - t;
+    if (ci === friIso && rec.wk == null) rec.wk = rate;
+    if (!Number.isFinite(off) || (off >= 0 && off <= 30)) rec.rates30.push(rate);
+    if (!Number.isFinite(off) || (off >= 0 && off <= 60)) rec.rates60.push(rate);
+  }
+  const avg = (arr) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null);
+  return [...map.values()].map((rec) => ({
+    comp_id: rec.comp_id,
+    as_of: today,
+    weekend_rate: rec.wk ?? rec.rates30[0] ?? rec.rates60[0] ?? null,
+    avg30: avg(rec.rates30),
+    avg60: avg(rec.rates60),
+    booked_next30: rec.booked_next30,
+  }));
+}
+
 export async function fetchApifyCompRates(token, comps, today) {
   const active = (comps || []).filter((c) => c.airbnb_url && c.status === 'active');
   if (!active.length) return { items: [], diag: { passes: [], sample_unpriced: null } };
@@ -402,7 +522,41 @@ export async function fetchApifyCompRates(token, comps, today) {
   const fri = t + ((5 - dow + 7) % 7 || 7); // upcoming Friday
   const iso = (d) => new Date(d * 86400000).toISOString().slice(0, 10);
 
-  // Progressive weekend windows: 2-night this weekend, 3-night next weekend, 4-night early next month (clears bookings & min-stays).
+  // Primary actor: kestrel~airbnb-prices-calendar — single run gets 60-day availability calendar (booked_next30) + 6 stay windows (weekend, 30d avg, 60d avg).
+  try {
+    const stays = [
+      `${iso(fri)}..${iso(fri + 2)}`,
+      `${iso(t + 4)}..${iso(t + 7)}`,
+      `${iso(fri + 7)}..${iso(fri + 10)}`,
+      `${iso(t + 18)}..${iso(t + 21)}`,
+      `${iso(t + 33)}..${iso(t + 36)}`,
+      `${iso(t + 48)}..${iso(t + 51)}`,
+    ];
+    const kestrelUrl = `https://api.apify.com/v2/acts/kestrel~airbnb-prices-calendar/run-sync-get-dataset-items?token=${encodeURIComponent(token)}&timeout=90&memory=512&maxTotalChargeUsd=0.25`;
+    const kestrelBody = {
+      listingIds: active.map((c) => String(c.comp_id)),
+      stays,
+      calendarMonths: 2,
+      includeCalendarDays: false,
+      adults: 2,
+      currency: 'USD',
+      statusRows: 'none',
+    };
+    const kRows = await postJSON(kestrelUrl, kestrelBody, {}, 95000);
+    if (Array.isArray(kRows) && kRows.length) {
+      const parsed = parseKestrelCalendarRows(kRows, active, today);
+      const priced = parsed.filter((x) => x.weekend_rate != null).length;
+      const calendars = parsed.filter((x) => x.booked_next30 != null).length;
+      if (priced > 0 || calendars > 0) {
+        return {
+          items: parsed,
+          diag: { actor: 'kestrel~airbnb-prices-calendar', rows: kRows.length, priced, calendars, stays },
+        };
+      }
+    }
+  } catch { /* fall through to tri_angle multi-weekend scraper */ }
+
+  // Fallback actor: progressive weekend windows via tri_angle~airbnb-rooms-urls-scraper
   const windows = [
     { label: 'this_wknd_2n', checkIn: iso(fri), checkOut: iso(fri + 2), nights: 2 },
     { label: 'next_wknd_3n', checkIn: iso(fri + 7), checkOut: iso(fri + 10), nights: 3 },
@@ -648,7 +802,63 @@ export async function fetchColoradoTraffic(cotripKey) {
   };
 }
 
-// Keyless Demand Proxies: Wikimedia Breckenridge Ski Resort pageviews + CDOT Eisenhower Tunnel monthly counts.
+// Live Ski-Demand Leading Indicators: USDA NRCS SNOTEL Hoosier Pass (531:CO:SNTL, 11,400ft) + OnTheSnow Breckenridge lifts/runs/base.
+export async function fetchSkiConditions(today) {
+  const t = Math.floor(Date.parse(today + 'T00:00:00Z') / 86400000);
+  const begin = new Date((t - 7) * 86400000).toISOString().slice(0, 10);
+  const snotelUrl = `https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1/data?stationTriplets=531:CO:SNTL&elements=SNWD,WTEQ&duration=DAILY&beginDate=${begin}&endDate=${today}&centralTendencyType=MEDIAN`;
+  const otsUrl = 'https://www.onthesnow.com/colorado/breckenridge/skireport';
+
+  const [snRes, otsRes] = await Promise.allSettled([
+    getJSON(snotelUrl, {}, 9000),
+    getText(otsUrl, { 'user-agent': 'Mozilla/5.0 (compatible; BreckhausDash/1.0)' }, 9000),
+  ]);
+
+  let snotel = null;
+  if (snRes.status === 'fulfilled' && Array.isArray(snRes.value) && snRes.value[0]?.data) {
+    const els = {};
+    for (const d of snRes.value[0].data) {
+      const code = d.stationElement?.elementCode;
+      const vals = (d.values || []).filter((v) => v && v.value != null);
+      if (code && vals.length) els[code] = vals[vals.length - 1];
+    }
+    const swe = els.WTEQ?.value ?? null;
+    const med = els.WTEQ?.median ?? null;
+    snotel = {
+      station: 'Hoosier Pass SNOTEL (11,400ft)',
+      date: els.SNWD?.date || els.WTEQ?.date || today,
+      snow_depth_in: els.SNWD?.value != null ? Math.round(els.SNWD.value) : null,
+      swe_in: swe != null ? Math.round(swe * 10) / 10 : null,
+      swe_median_in: med != null ? Math.round(med * 10) / 10 : null,
+      pct_normal: swe != null && med > 0 ? Math.round(100 * swe / med) : null,
+    };
+  }
+
+  let resort = null;
+  if (otsRes.status === 'fulfilled' && typeof otsRes.value === 'string') {
+    const html = otsRes.value.replace(/\\"/g, '"');
+    const lm = html.match(/"lifts":\{"open":(\d+),"total":(\d+)/);
+    const rm = html.match(/"runs":\{"open":(\d+),"openPercent":(\d+),"total":(\d+)/);
+    const sm = html.match(/"snow":\{"base":([0-9.]+|null),"middle":([0-9.]+|null),"summit":([0-9.]+|null),"last24":([0-9.]+|null),"last48":([0-9.]+|null),"last72":([0-9.]+|null)/);
+    const cmToIn = (s) => (s && s !== 'null' && Number.isFinite(Number(s)) ? Math.round(Number(s) / 2.54) : null);
+    if (lm || rm || sm) {
+      resort = {
+        lifts_open: lm ? Number(lm[1]) : null,
+        lifts_total: lm ? Number(lm[2]) : null,
+        lifts_pct: lm && Number(lm[2]) > 0 ? Math.round(100 * Number(lm[1]) / Number(lm[2])) : null,
+        runs_open: rm ? Number(rm[1]) : null,
+        runs_total: rm ? Number(rm[3]) : null,
+        runs_pct: rm ? Number(rm[2]) : null,
+        base_in: sm ? cmToIn(sm[1]) : null,
+        snow24_in: sm ? cmToIn(sm[4]) : null,
+        snow72_in: sm ? cmToIn(sm[6]) : null,
+      };
+    }
+  }
+  return (snotel || resort) ? { as_of: new Date().toISOString(), snotel, resort } : null;
+}
+
+// Keyless Demand Proxies: Wikimedia Breckenridge Ski Resort pageviews + CDOT Eisenhower Tunnel monthly counts + Ski Conditions.
 export async function fetchDemandPublic(today) {
   const endMs = Date.parse(today + 'T00:00:00Z') - 864e5;
   const startMs = endMs - 30 * 864e5;
@@ -656,9 +866,10 @@ export async function fetchDemandPublic(today) {
   const wikiUrl = `https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/Breckenridge_Ski_Resort/daily/${fmt(startMs)}/${fmt(endMs)}`;
   const ejmtUrl = 'https://www.codot.gov/travel/ejmt/trafficcounts';
 
-  const [wRes, eRes] = await Promise.allSettled([
+  const [wRes, eRes, skiRes] = await Promise.allSettled([
     getJSON(wikiUrl, {}, 10000),
     getText(ejmtUrl, {}, 12000),
+    fetchSkiConditions(today),
   ]);
 
   let wiki = null;
@@ -723,7 +934,8 @@ export async function fetchDemandPublic(today) {
     };
   }
 
-  return { as_of: new Date().toISOString(), wiki, tunnel };
+  const ski = skiRes.status === 'fulfilled' ? skiRes.value : null;
+  return { as_of: new Date().toISOString(), wiki, tunnel, ski };
 }
 
 async function shortHash(s) {

@@ -1,103 +1,127 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { cachedEntry, formatUsdFromCents, priceDisplayMode, quoteView } from "./quote-view.js";
+import test from "node:test";
+import {
+  bookingCalendarDays,
+  decimalToCents,
+  formatUsdFromCents,
+  quoteAddsUp,
+  quoteView
+} from "./quote-view.js";
 
 const worker = fs.readFileSync(new URL("./breckhaus-basecamp-test.js", import.meta.url), "utf8");
 const source = fs.readFileSync(new URL("./quote-view.js", import.meta.url), "utf8");
-const inlined = source.slice(source.indexOf("function formatUsdFromCents"), source.indexOf("\nexport {")).trim();
-assert.ok(worker.includes(inlined), "worker must keep the same quote rules as quote-view.js");
+const fixture = (name) => JSON.parse(fs.readFileSync(new URL("./fixtures/" + name, import.meta.url), "utf8"));
+const inject = JSON.parse(worker.match(/const V303_RESERVE_INJECT = ("(?:\\.|[^"\\])*");/)[1]);
+const JAN = { checkin: "2027-01-02", checkout: "2027-01-05", adults: 2, children: 0 };
 
-const literal = worker.match(/const V303_RESERVE_INJECT = ("(?:\\.|[^"\\])*");/)[1];
-const inject = JSON.parse(literal);
-for (const name of ["cachedEntry", "priceDisplayMode"]) {
-  const mod = source.match(new RegExp(`function ${name}[\\s\\S]*?\\n\\}`))[0];
-  const client = inject.match(new RegExp(`function ${name}[\\s\\S]*?\\n  \\}`))[0].replace(/^  /gm, "");
-  assert.equal(client, mod, name + " in the reserve dialog must match quote-view.js");
+function fn(text, name, indent) {
+  const re = new RegExp(`function ${name}\\([\\s\\S]*?\\n${indent}\\}`);
+  const m = text.match(re);
+  assert.ok(m, name + " is missing");
+  return indent ? m[0].replace(new RegExp(`^${indent}`, "gm"), "") : m[0];
 }
 
-assert.equal(formatUsdFromCents(19800), "$198.00");
-assert.equal(formatUsdFromCents(265614), "$2,656.14");
-assert.equal(formatUsdFromCents(-500), "-$5.00");
+test("worker keeps the same pricing rules as quote-view.js", () => {
+  const inlined = source.slice(source.indexOf("function formatUsdFromCents"), source.indexOf("\nexport {")).trim();
+  assert.ok(worker.includes(inlined));
+  for (const name of ["formatUsdFromCents", "quoteAddsUp"]) {
+    assert.equal(fn(inject, name, "  "), fn(source, name, ""), name + " in the Reserve dialog must match quote-view.js");
+  }
+});
 
-function money(cents, text) {
-  return { currency: "USD", amount: String(cents), formatted_string: text, formatted_decimal: text.replace(/[$,]/g, "") };
-}
-function sample() {
-  return {
-    data: {
-      quote_id: "quote-a",
-      checkin: "2026-12-14",
-      checkout: "2026-12-17",
-      nights: 3,
-      num_guests: { adults: 2, children: 0, infants: 0, pets: 0 },
-      sub_total: { title: "$637.87 x 3 nights", value: money(191360, "$1,913.60") },
-      service_fee: money(9454, "$94.54"),
-      fees: { cleaning_fee: { title: "Cleaning fee", value: money(45000, "$450.00") } },
-      discounts: [],
-      taxes: [
-        { title: "County lodging tax", value: money(4728, "$47.28") },
-        { title: "State sales tax", value: money(6855, "$68.55") },
-        { title: "County sales tax", value: money(4728, "$47.28") },
-        { title: "Special sales tax", value: money(3489, "$34.89") }
-      ],
-      total: money(265614, "$2,656.14"),
-      security_deposit: { amount: { formatted_amount: "$1,000.00", amount_in_cents: 100000 } }
-    }
-  };
-}
+test("money helpers", () => {
+  assert.equal(formatUsdFromCents(19800), "$198.00");
+  assert.equal(formatUsdFromCents(265614), "$2,656.14");
+  assert.equal(formatUsdFromCents(-122288), "-$1,222.88");
+  assert.equal(decimalToCents("1248.00"), 124800);
+  assert.equal(decimalToCents("826.8"), 82680);
+  assert.equal(decimalToCents("12.345"), null);
+});
 
-const view = quoteView(sample());
-assert.deepEqual(view.lines.map((line) => line.label), [
-  "$637.87 x 3 nights",
-  "Cleaning fee",
-  "Service fee",
-  "Estimated taxes"
-]);
-assert.equal(view.lines[3].amount, "$198.00");
-assert.equal(view.total, "$2,656.14");
-assert.equal(JSON.stringify(view).includes("1,000"), false);
-assert.equal(JSON.stringify(view).toLowerCase().includes("deposit"), false);
+test("Jan 2-5 quote renders Hospitable's checkout rows", () => {
+  const view = quoteView(fixture("quote-2027-01-02.json"), JAN);
+  assert.deepEqual(view.rows.map((r) => [r.label, r.amount]), [
+    ["$936.00 x 3 nights", "$2,808.00"],
+    ["Cleaning fee", "$450.00"],
+    ["Service fee", "$130.32"],
+    ["Estimated taxes", "$272.88"]
+  ]);
+  assert.deepEqual(view.total, { label: "Total", amount: "$3,661.20", cents: 366120 });
+  assert.deepEqual(view.deposit, { label: "+ Refundable security deposit", amount: "$1,000.00", cents: 100000 });
+  assert.deepEqual(view.nightly.map((n) => n.amount), ["$1,248.00", "$780.00", "$780.00"]);
+  assert.equal(quoteAddsUp(view), true);
+});
 
-const depositBesideTotal = sample();
-depositBesideTotal.data.fees.security_deposit = { title: "Refundable security deposit", value: money(100000, "$1,000.00") };
-const beside = quoteView(depositBesideTotal);
-assert.equal(beside.total, "$2,656.14");
-assert.equal(JSON.stringify(beside).toLowerCase().includes("deposit"), false);
+test("weekly discount is subtracted and the rows still equal the total", () => {
+  const q = fixture("quote-2027-02-01-weekly-discount.json");
+  const view = quoteView(q, { checkin: "2027-02-01", checkout: "2027-02-28", adults: 2, children: 0 });
+  assert.ok(view, "discounted quote must render");
+  const discount = view.rows.find((r) => r.label === "Weekly discount");
+  assert.equal(discount.amount, "-$1,222.88");
+  assert.equal(view.total.amount, q.data.total.formatted_string);
+  assert.equal(quoteAddsUp(view), true);
+});
 
-const depositInsideTotal = sample();
-depositInsideTotal.data.fees.security_deposit = { title: "Refundable security deposit", value: money(100000, "$1,000.00") };
-depositInsideTotal.data.total = money(365614, "$3,656.14");
-assert.equal(quoteView(depositInsideTotal), null);
+test("any mismatch refuses the quote", () => {
+  const base = () => fixture("quote-2027-01-02.json");
 
-const wrongTotal = sample();
-wrongTotal.data.total = money(265000, "$2,650.00");
-assert.equal(quoteView(wrongTotal), null);
+  const wrongTotal = base();
+  wrongTotal.data.total.amount = "366100";
+  wrongTotal.data.total.formatted_string = "$3,661.00";
+  assert.equal(quoteView(wrongTotal, JAN), null);
 
-const cache = {};
-const key = "2026-12-14|2026-12-17|2|0";
-const other = "2026-12-14|2026-12-17|3|0";
-cache[key] = { view, at: 1_000, verified: true };
-assert.equal(cachedEntry(cache, other), null);
-assert.equal(priceDisplayMode(cachedEntry(cache, other), 1_000, false), "pending");
-assert.equal(priceDisplayMode(cache[key], 1_000, false), "confirmed");
-assert.equal(priceDisplayMode(cache[key], 30_000, true), "confirming");
-assert.equal(priceDisplayMode(cache[key], 61_001, false), "pending");
-assert.equal(priceDisplayMode({ view, at: 1_000, verified: false }, 1_000, false), "confirming");
+  const textDisagrees = base();
+  textDisagrees.data.fees.cleaning_fee.value.formatted_string = "$400.00";
+  assert.equal(quoteView(textDisagrees, JAN), null);
 
-const quoteHandler = worker.slice(worker.indexOf("async function handleQuote"), worker.indexOf("async function handleBookLive"));
-assert.equal(quoteHandler.includes("caches.default"), false);
-assert.match(quoteHandler, /Cache-Control": "no-store"/);
-assert.equal(worker.includes('url.pathname === "/api/quote"'), true);
-assert.equal(inject.includes("Refundable security deposit"), false);
-assert.equal(inject.includes("$1,000.00"), false);
-assert.equal(inject.includes("$6,991.99"), false);
-assert.match(inject, /\.bh302-d\{height:34px/);
-assert.match(inject, /\.bh302-guests\{[^}]*margin-top:32px/);
-assert.match(inject, /\.bh302-price\{margin-top:32px\}/);
-assert.match(inject, /\.bh302-policy\{margin-top:32px\}/);
-assert.match(inject, /\.bh302-faq\{margin-top:16px\}/);
-assert.match(inject, /\.bh302-f\{[^}]*margin-top:36px/);
-assert.match(inject, /cache:'no-store'/);
-assert.match(inject, /paintPrice\('confirmed', quote\)/);
+  const nightsDisagree = base();
+  nightsDisagree.data.nightly_breakdown["2027-01-02"] = "1200.00";
+  assert.equal(quoteView(nightsDisagree, JAN), null);
 
-console.log("quote-view tests passed");
+  assert.equal(quoteView(base(), { ...JAN, adults: 3 }), null);
+  assert.equal(quoteView(base(), { ...JAN, checkout: "2027-01-06" }), null);
+
+  const view = quoteView(base(), JAN);
+  view.rows[1] = { ...view.rows[1], cents: 40000, amount: "$400.00" };
+  assert.equal(quoteAddsUp(view), false);
+});
+
+test("booking calendar days carry Hospitable's guest prices and rules", () => {
+  const raw = fixture("booking-calendar-2027-01.json");
+  const days = bookingCalendarDays(raw, ["2027-01-01", "2027-01-02", "2027-01-03", "2026-12-31"]);
+  assert.deepEqual(days[0], {
+    date: "2027-01-01", available: true, reason: "AVAILABLE", min_stay: 3,
+    closed_for_checkin: true, closed_for_checkout: true,
+    price: { amount: 150800, formatted: "$1,508.00" }
+  });
+  assert.equal(days[1].price.formatted, "$1,248.00");
+  assert.equal(days[2].price.formatted, "$780.00");
+  assert.equal(days[3].available, false);
+  assert.equal(days[3].price, null);
+});
+
+test("prices are never cached on our side", () => {
+  const avail = worker.slice(worker.indexOf("async function handleAvailability"), worker.indexOf("async function handleQuote"));
+  const quote = worker.slice(worker.indexOf("async function handleQuote"), worker.indexOf("async function handleBookLive"));
+  for (const handler of [avail, quote]) {
+    assert.equal(handler.includes("caches.default"), false);
+    assert.equal(/max-age=[1-9]/.test(handler), false);
+  }
+  assert.match(avail, /bookings\/api\/widget\/properties\/" \+ HOSPITABLE_PROPERTY_UUID \+ "\/calendar/);
+  assert.match(quote, /hospitableQuoteRequest\(checkin, checkout, adults, children\)/);
+  assert.match(quote, /quoteView\(body, \{/);
+  assert.match(worker, /fetchWithTimeout\("https:\/\/api\.hospitable\.com\/bookings\/api\/properties\/" \+ HOSPITABLE_LISTING_ID \+ "\/quote"/);
+  assert.equal(worker.includes("AVAILABILITY_CACHE_SECONDS"), false);
+  assert.equal(inject.includes("api.hospitable.com"), false, "the dialog must price through /api/quote, not a second source");
+  assert.match(inject, /cache:'no-store'/);
+  assert.equal(/\$1,000|100000|1248|936/.test(inject), false, "no hardcoded amounts in the dialog");
+});
+
+test("Reserve dialog keeps text at 14px or larger", () => {
+  const css = worker.match(/const V308_RESERVE_LEGIBLE = ("(?:\\.|[^"\\])*");/);
+  assert.ok(css, "legibility stylesheet is missing");
+  const sizes = [...JSON.parse(css[1]).matchAll(/font-size:\s*([\d.]+)px/g)].map((m) => Number(m[1]));
+  assert.ok(sizes.length > 5);
+  for (const px of sizes) assert.ok(px >= 14, "font-size " + px + "px is below 14px");
+});

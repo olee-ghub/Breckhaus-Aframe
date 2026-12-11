@@ -1,0 +1,97 @@
+{
+  "data": {
+    "quote_id": "b271b34f-5abe-4fc8-bad5-a5938cdad16f",
+    "checkin": "2027-01-02",
+    "checkout": "2027-01-05",
+    "nights": 3,
+    "num_guests": {
+      "adults": 2,
+      "children": 0,
+      "infants": 0,
+      "pets": 0
+    },
+    "sub_total": {
+      "value": {
+        "currency": "USD",
+        "amount": "280800",
+        "formatted_string": "$2,808.00",
+        "formatted_decimal": "2808.00"
+      },
+      "title": "$936.00 x 3 nights"
+    },
+    "nightly_breakdown": {
+      "2027-01-02": "1248.00",
+      "2027-01-03": "780.00",
+      "2027-01-04": "780.00"
+    },
+    "fees": {
+      "cleaning_fee": {
+        "value": {
+          "currency": "USD",
+          "amount": "45000",
+          "formatted_string": "$450.00",
+          "formatted_decimal": "450.00"
+        },
+        "title": "Cleaning fee"
+      }
+    },
+    "discounts": [],
+    "service_fee": {
+      "currency": "USD",
+      "amount": "13032",
+      "formatted_string": "$130.32",
+      "formatted_decimal": "130.32"
+    },
+    "taxes": [
+      {
+        "value": {
+          "currency": "USD",
+          "amount": "6516",
+          "formatted_string": "$65.16",
+          "formatted_decimal": "65.16"
+        },
+        "title": "County lodging tax"
+      },
+      {
+        "value": {
+          "currency": "USD",
+          "amount": "9449",
+          "formatted_string": "$94.49",
+          "formatted_decimal": "94.49"
+        },
+        "title": "State sales tax"
+      },
+      {
+        "value": {
+          "currency": "USD",
+          "amount": "6516",
+          "formatted_string": "$65.16",
+          "formatted_decimal": "65.16"
+        },
+        "title": "County sales tax"
+      },
+      {
+        "value": {
+          "currency": "USD",
+          "amount": "4807",
+          "formatted_string": "$48.07",
+          "formatted_decimal": "48.07"
+        },
+        "title": "Special sales tax"
+      }
+    ],
+    "products": [],
+    "total": {
+      "currency": "USD",
+      "amount": "366120",
+      "formatted_string": "$3,661.20",
+      "formatted_decimal": "3661.20"
+    },
+    "security_deposit": {
+      "amount": {
+        "amount_in_cents": 100000,
+        "formatted_amount": "$1,000.00"
+      }
+    }
+  }
+}

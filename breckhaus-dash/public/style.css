@@ -3,6 +3,7 @@
 html,body{background:var(--bg);color:var(--tx);font:15.5px/1.42 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
 body{padding:env(safe-area-inset-top) 0 0}
 .wrap{max-width:1760px;width:100%;margin:0 auto;padding:12px 22px 44px}
+main>section{content-visibility:auto;contain-intrinsic-size:auto 480px}
 a{color:var(--ac)}
 header.topbar{position:sticky;top:0;z-index:6;background:rgba(11,15,20,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);margin:0}
 .topbar-in{max-width:1760px;width:100%;margin:0 auto;padding:8px 22px;display:flex;align-items:center;justify-content:space-between;gap:10px 20px;flex-wrap:wrap}

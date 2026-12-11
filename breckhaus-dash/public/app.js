@@ -17,7 +17,9 @@ const usd = (n) => (n == null ? '—' : `$${Math.round(n).toLocaleString()}`);
 const pct = (n) => (n == null ? '—' : `${Math.round(n)}%`);
 const sgn = (n) => (n > 0 ? '+' : n < 0 ? '−' : '');
 const dlt = (a, b) => { if (!b) return ''; const d = Math.round(100 * a / b - 100); return `<span class="${d >= 0 ? 'g' : 'r'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(d)}%</span>`; };
-const mt = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleString('en-US', { timeZone: 'America/Denver', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' MT' : String(iso || ''); };
+const MT_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const UTC_DOW_FMT = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' });
+const mt = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? MT_FMT.format(new Date(t)) + ' MT' : String(iso || ''); };
 const md = (s) => { const m = /^\d{4}-(\d\d)-(\d\d)/.exec(s || ''); return m ? `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m[1] - 1]} ${+m[2]}` : ''; };
 const numK = (n) => (n == null ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n));
 let B = null;
@@ -82,17 +84,20 @@ function warmHospitableCheckout(url) {
   } catch {}
 }
 
-function calDayMap() {
+let CAL_DAY_MAP = new Map();
+function rebuildCalDayMap() {
   const map = new Map();
   const hc = B && B.hospitable_calendar;
-  if (!hc || !hc.cycles) return map;
-  for (const cyc of Object.values(hc.cycles)) {
-    for (const m of (cyc && cyc.months) || []) {
-      for (const d of m.days || []) map.set(d.date, d);
+  if (hc && hc.cycles) {
+    for (const cyc of Object.values(hc.cycles)) {
+      for (const m of (cyc && cyc.months) || []) {
+        for (const d of m.days || []) map.set(d.date, d);
+      }
     }
   }
-  return map;
+  CAL_DAY_MAP = map;
 }
+function calDayMap() { return CAL_DAY_MAP; }
 
 function calStayKey() {
   return (CAL_STAY.checkin && CAL_STAY.checkout && CAL_STAY.checkout > CAL_STAY.checkin)
@@ -244,7 +249,7 @@ async function api(path, opts) {
   if (r.status === 401) { location.href = '/login'; throw new Error('login'); }
   const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); return j;
 }
-const widths = () => document.querySelectorAll('[data-w]').forEach((el) => { el.style.width = Math.max(0, Math.min(100, +el.dataset.w)) + '%'; });
+const widths = (root = document) => root.querySelectorAll('[data-w]').forEach((el) => { el.style.width = Math.max(0, Math.min(100, +el.dataset.w)) + '%'; });
 const navHtml = () => SECS.map(([id, t]) => `<a href="#${id}" data-s="${id}">${t}</a>`).join('') + '<button id="refreshBtn" class="navbtn" type="button">Refresh page</button>';
 
 // tiny inline SVG trend line (attributes only; CSP forbids inline style)
@@ -1138,7 +1143,7 @@ const P = {
         <div class="wxs">${days.map((d) => {
           const dt = new Date(d.date + 'T12:00:00Z');
           const wetCls = d.precip_type && d.precip_type !== 'none' ? 's wet' : 's';
-          return `<div class="wd"><b>${dt.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })} <span class="lab">${d.date.slice(5).replace('-', '/')}</span></b><div class="sky">${esc(d.sky || '—')}</div><div class="t">${d.hi ?? '—'}° <span class="lo">/ ${d.lo ?? '—'}°</span></div><div class="${wetCls}">${esc(precipLabel(d))}</div><div class="wn">${esc(windLabel(d))}</div></div>`;
+          return `<div class="wd"><b>${UTC_DOW_FMT.format(dt)} <span class="lab">${d.date.slice(5).replace('-', '/')}</span></b><div class="sky">${esc(d.sky || '—')}</div><div class="t">${d.hi ?? '—'}° <span class="lo">/ ${d.lo ?? '—'}°</span></div><div class="${wetCls}">${esc(precipLabel(d))}</div><div class="wn">${esc(windLabel(d))}</div></div>`;
         }).join('')}</div>
         ${notable.length ? `<div class="wxn">${notable.map((d) => `<div><b>${esc(md(d.date))}:</b> ${esc(d.why)}</div>`).join('')}</div>` : ''}
       </div>
@@ -1248,15 +1253,23 @@ function renderAlertStrip() {
   el.innerHTML = `<div class="astrip-in">${items.map((a) => `<span class="aitem ${esc(a.sev)}">${esc(a.text)}</span>`).join('')}</div>`;
 }
 
+let _spySecs = null, _spyLinks = null, _spyRaf = 0;
 function render() {
   if (!B) return; const ui = saveUI();
   P.header();
   renderAlertStrip();
   $('#main').innerHTML = ['top', 'calendar', 'pricing', 'pace', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
-  widths(); restoreUI(ui);
+  _spySecs = null;
+  widths($('#main')); restoreUI(ui);
+  if (location.hash && !ui) {
+    const target = document.getElementById(location.hash.slice(1));
+    if (target) target.scrollIntoView({ behavior: 'auto' });
+  }
+  spy();
 }
 async function load() {
   try { B = await api('/api/bundle'); } catch (e) { if (e.message !== 'login') $('#main').innerHTML = `<div class="card err">Could not load: ${esc(e.message)}</div>`; return; }
+  rebuildCalDayMap();
   if (!CAL_STAY.initialized && B && B.hospitable_calendar && B.hospitable_calendar.default_quote_stay) {
     const def = B.hospitable_calendar.default_quote_stay;
     CAL_STAY = { checkin: def.checkin, checkout: def.checkout, adults: def.adults || 2, children: def.children || 0, msg: '', initialized: true };
@@ -1317,7 +1330,9 @@ document.addEventListener('click', async (e) => {
     }
     if (t.dataset.mkmode) {
       MK_MODE = t.dataset.mkmode;
-      render();
+      const mSec = $('#market');
+      if (mSec) { mSec.outerHTML = P.market(); _spySecs = null; const fresh = $('#market'); if (fresh) widths(fresh); }
+      else render();
       return;
     }
     if (t.id === 'refreshBtn') {
@@ -1357,8 +1372,17 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('submit', async (e) => {
   if (e.target.id === 'addidea') { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await api('/api/ideas', { method: 'POST', body: JSON.stringify(f) }); await load(); }
 });
-function spy() { let cur = SECS[0][0]; for (const [id] of SECS) { const el = document.getElementById(id); if (el && el.getBoundingClientRect().top < 120) cur = id; } document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.s === cur)); }
-document.addEventListener('scroll', spy, { passive: true });
+function spy() {
+  if (!_spySecs) _spySecs = SECS.map(([id]) => [id, document.getElementById(id)]).filter((x) => x[1]);
+  if (!_spyLinks) _spyLinks = [...document.querySelectorAll('#nav a')];
+  let cur = SECS[0][0];
+  for (const [id, el] of _spySecs) { if (el.getBoundingClientRect().top < 120) cur = id; }
+  for (const a of _spyLinks) a.classList.toggle('on', a.dataset.s === cur);
+}
+document.addEventListener('scroll', () => {
+  if (_spyRaf) return;
+  _spyRaf = requestAnimationFrame(() => { _spyRaf = 0; spy(); });
+}, { passive: true });
 
 $('#nav').innerHTML = navHtml();
 load(); setInterval(() => { const a = document.activeElement; if (document.visibilityState === 'visible' && !(a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))) load(); }, 5 * 60e3);

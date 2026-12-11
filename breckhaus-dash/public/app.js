@@ -1,10 +1,9 @@
 // Breckhaus owner dashboard: full-width cockpit layout, zero dead margins, live API feeds.
-// Order: 1 Today · 2 This year, 3-yr pace & strategy · 3 Market (10 comps + PriceLabs) · 4 Weather, Traffic (I-70 & 285) & Demand · 5 Ideas.
+// Order: 1 Today (KPIs + Daily Brief & Consolidated Alerts) · 2 Pricing Playbook · 3 Booking Pace & Health · 4 Market (10 Comps) · 5 Weather, Traffic & Ski · 6 Ideas.
 const SECS = [
   ['top', 'Today'],
-  ['year', 'Pace & Revenue'],
-  ['business', 'Business Health'],
-  ['pnl', 'Pricing Decision'],
+  ['pricing', 'Pricing Playbook'],
+  ['pace', 'Pace & Health'],
   ['market', 'Market (10 Comps)'],
   ['outlook', 'Weather · Traffic · Ski'],
   ['ideas', 'Ideas'],
@@ -12,7 +11,7 @@ const SECS = [
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const stripNeedsYes = (s) => String(s ?? '').replace(/\s*\(\s*needs\s+yes\s*\)/gi, '').replace(/,\s*needs\s+yes\b/gi, '').replace(/\bneeds\s+yes\b[:\s-]*/gi, '').replace(/\s{2,}/g, ' ').trim();
-const L = (l) => `<span class="tag t-${esc(String(l).split(' ')[0])}">${esc(l)}</span>`;
+const L = (l) => (String(l || '').trim().toUpperCase() === 'REAL' ? '' : `<span class="tag t-${esc(String(l).split(' ')[0])}">${esc(l)}</span>`);
 const usd = (n) => (n == null ? '—' : `$${Math.round(n).toLocaleString()}`);
 const pct = (n) => (n == null ? '—' : `${Math.round(n)}%`);
 const sgn = (n) => (n > 0 ? '+' : n < 0 ? '−' : '');
@@ -108,7 +107,17 @@ function plFeedCard() {
     return bits.length ? `Sample size: ${bits.join(' · ')}.` : '';
   })();
   const row = (n) => `<tr><td>${esc(md(n.date))}</td><td>${money(n.breckhaus_list)}</td><td>${cell(n, '3BR', 'median')}</td><td>${cell(n, '3BR', 'p75')}</td><td>${cell(n, '3BR', 'p90')}</td><td>${cell(n, '4BR', 'median')}</td><td>${cell(n, '4BR', 'p75')}</td><td>${cell(n, '4BR', 'p90')}</td></tr>`;
-  return `<div class="card" id="plfeed"><h3>Open-night list vs nearby 3BR / 4BR ${L('REAL')} <span class="lab">${esc(f.source || 'PriceLabs')} · as of ${esc(mt(f.as_of))} · ${nights.length} nights</span></h3>
+  const plLead = (() => {
+    const comp = nights.filter((n) => n.breckhaus_list != null && n.market && n.market['3BR'] && n.market['3BR'].p75 != null);
+    if (!comp.length) return '';
+    const aboveP75 = comp.filter((n) => n.breckhaus_list >= n.market['3BR'].p75).length;
+    const share = Math.round((100 * aboveP75) / comp.length);
+    return share >= 60
+      ? 'Your asking prices sit near the top of the local 3-bedroom range on most open nights — hold firm on busy ski weekends, and move quiet midweek nights closer to the middle of the pack.'
+      : 'Your asking prices track close to the middle of nearby 3-bedroom homes — push rates higher on peak weekends where your sauna and cabin stand out.';
+  })();
+  return `<div class="card" id="plfeed"><h3>Open-night list vs nearby 3BR / 4BR <span class="lab">${esc(f.source || 'PriceLabs')} · as of ${esc(mt(f.as_of))} · ${nights.length} nights</span></h3>
+    ${plLead ? `<div class="leadline">${esc(plLead)}</div>` : ''}
     ${sample ? `<div class="sumline">${esc(sample)} <b>Median</b> = middle (50th pct) listing · <b>Top 25% (P75)</b> = pricier than 75% of nearby listings · <b>Top 10% (P90)</b> = luxury top decile.</div>` : ''}
     <div class="plgrid">
       <div class="plcharts">${plChart(nights, '3BR', 'Breckhaus vs 3BR')} ${plChart(nights, '4BR', 'Breckhaus vs 4BR')}</div>
@@ -186,112 +195,92 @@ function demandCard() {
 const P = {
   header() {
     const s = B.sources, ds = s.daily_sync;
-    const dot = (ok, txt) => `<span class="sdot ${ok ? 'ok' : 'warn'}">${esc(txt)}</span>`;
+    const feeds = [
+      ['Hospitable', s.hospitable.label === 'REAL'],
+      ['PriceLabs', !!s.pricelabs],
+      ['Apify', !!(s.apify && s.apify.calendars)],
+      ['CDOT', !!(s.traffic && s.traffic.cotrip_live)],
+      ['Trends', !!s.serpapi],
+      ['Weather', s.weather.label === 'REAL'],
+    ];
+    const liveCount = feeds.filter(([, ok]) => ok).length;
+    const delayed = feeds.filter(([, ok]) => !ok).map(([name]) => name);
+    const feedPill = delayed.length === 0
+      ? `<span class="sdot ok">${liveCount}/${feeds.length} feeds live</span>`
+      : `<span class="sdot warn">${liveCount}/${feeds.length} live · delayed: ${esc(delayed.join(', '))}</span>`;
     $('#tname').textContent = B.tenant.name;
-    $('#asof').innerHTML = `${dot(s.hospitable.label === 'REAL', 'Hospitable')}
-      ${dot(!!s.pricelabs, 'PriceLabs')}
-      ${dot(!!(s.apify && s.apify.calendars), 'Apify ' + (s.apify && s.apify.calendars ? `${s.apify.calendars}/10` : 'live'))}
-      ${dot(!!(s.traffic && s.traffic.cotrip_live), 'CDOT COtrip')}
-      ${dot(!!s.serpapi, 'Trends')}
-      ${dot(s.weather.label === 'REAL', 'Weather')}
+    $('#asof').innerHTML = `${feedPill}
       <span class="gold">Page last updated ${esc(mt(new Date().toISOString()))}</span>
       ${ds ? `<span>Sync <b class="${ds.stale ? 'r' : 'g'}">${esc(ds.date)}</b></span>` : ''}`;
   },
 
-  // 1. Today — 3-column widescreen cockpit
+  // Stage 1: Today (Morning Pulse — 4 headline KPIs first, then clean 2-column Daily Brief + Consolidated Moves & Alerts)
   top() {
+    const S = B.stats;
+    const col = (title, k, vs) => `<div class="card kcard"><h3>${title}</h3><div class="kpi">${usd(S[k].revenue)}${vs ? `<small>${dlt(S[k].revenue, S[vs].revenue)}</small>` : ''}</div>
+      <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>ADR <b>${usd(S[k].adr)}</b></span><span>RevPAR <b>${usd(S[k].revpar)}</b></span><span>Nights <b>${S[k].nights}</b></span></div></div>`;
     const open = B.flags || [];
-    const alerts = open.filter((x) => x.kind === 'pace' || x.kind === 'rate_drop'), mv = (B.moves || []).slice(0, 5);
+    const hasPaceFlag = open.some((f) => f.kind === 'pace');
+    const rawMoves = (B.moves || []).slice(0, 5);
+    // Avoid repeating the same pace warning in both Today's moves and Alerts & flags
+    const mv = rawMoves.filter((m) => !(hasPaceFlag && (m.kind === 'pace_behind' || /pace is behind/i.test(m.title || ''))));
+    // Trim redundant "Suggested action: ..." tail from Daily note when Today's moves already carries it
+    let noteText = B.suggestion ? stripNeedsYes(B.suggestion.text) : '';
+    if (noteText && mv.length) {
+      noteText = noteText.replace(/\s*Suggested action:[\s\S]*$/i, '').trim();
+    }
     return `<section id="top"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
-      <div class="grid cols3top">
-        <div class="card"><h3>Daily note ${L('BOT')}</h3>${B.suggestion ? `<div class="bignote">${esc(stripNeedsYes(B.suggestion.text))}</div>` : '<div class="lab">No note yet.</div>'}
-          <div class="chips">${alerts.length ? alerts.slice(0, 6).map((a) => `<span class="chip ${esc(a.sev)}">${esc(stripNeedsYes(a.title))}</span>`).join('') : '<span class="chip ok">No alerts</span>'}</div></div>
-        <div class="card"><h3>Today's moves</h3>
+      <div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best Year · ${S.best_year.year}${S.best_year.partial ? ' (YTD)' : ''}`, 'best_year') : ''}${col(`All time · since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div>
+      <div class="grid cols2">
+        <div class="card"><h3>Daily brief ${L('BOT')}</h3>${noteText ? `<div class="bignote">${esc(noteText)}</div>` : '<div class="lab">No brief yet.</div>'}
+          <div class="note">Urgent triggers (below-floor rates, 14-day midweek gaps, comp undercuts) appear in the single strip above when active.</div></div>
+        <div class="card"><h3>Today's moves &amp; alerts</h3>
           ${mv.length ? `<ol class="moves">${mv.map((m) => `<li>${esc(stripNeedsYes(m.title))}<div class="why"><span class="num">${esc(m.number)}</span></div></li>`).join('')}</ol>` : '<div class="lab">No moves today: nothing triggered a rule.</div>'}
-          <div class="note">Display only. Nothing changes in prices or listings automatically.</div></div>
-        <div class="card"><h3>Alerts &amp; flags · ${open.length}</h3>${open.length ? `<ul class="flist">${open.map(flagRow).join('')}</ul>` : '<div class="lab">No active alerts.</div>'}
-          <div class="note">Read-only alerts (PriceLabs + snapshot diffs). Make any rate or min-stay changes directly in PriceLabs.</div></div>
+          ${open.length ? `<h3 class="subhd">PriceLabs &amp; pace alerts · ${open.length}</h3><ul class="flist">${open.map(flagRow).join('')}</ul>` : ''}
+          <div class="note">Display only — each distinct alert appears once. Make any rate or min-stay changes directly in PriceLabs.</div></div>
       </div></section>`;
   },
 
-  // 2. This year + 3-Year Booking Pace & Lead-Time Curve + Strategy (all side-by-side)
-  year() {
-    const S = B.stats, dp = B.sources.daily_sync && !B.sources.daily_sync.stale ? B.sources.daily_sync.pace : null, p = B.pl, p3 = B.pace_3yr;
-    const col = (title, k, vs) => `<div class="card kcard"><h3>${title}</h3><div class="kpi">${usd(S[k].revenue)}${vs ? `<small>${dlt(S[k].revenue, S[vs].revenue)}</small>` : ''}</div>
-      <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>ADR <b>${usd(S[k].adr)}</b></span><span>RevPAR <b>${usd(S[k].revpar)}</b></span><span>Nights <b>${S[k].nights}</b></span></div></div>`;
-    const tile = (w) => {
-      const w3 = p3 && p3.windows ? p3.windows.find((x) => x.window === w) : null;
-      const [y0, y1, y2] = p3 ? p3.years : [2024, 2025, 2026];
-      const c = dp && dp[w] ? dp[w].cur_pct : (w3 && w3.by_year[y2] != null ? w3.by_year[y2] : p ? p.occ[w] : null);
-      const ly = dp && dp[w] ? dp[w].ly_pct : (w3 && w3.by_year[y1] != null ? w3.by_year[y1] : p ? p.stly[w] : null);
-      const y2ago = w3 ? w3.by_year[y0] : null;
-      const gap = c != null && ly != null ? Math.round(c - ly) : null;
-      return `<div class="p"><span>Next ${w} nights booked</span><b class="${gap != null && gap < -2 ? 'r' : gap != null && gap > 2 ? 'g' : ''}">${pct(c)}</b>
-        <div class="bar"><i class="ly" data-w="${ly || 0}"></i><i class="me" data-w="${c || 0}"></i></div>
-        <span>${ly != null ? `${y1}: ${pct(ly)}` : ''}${y2ago != null ? ` · ${y0}: ${pct(y2ago)}` : ''}${gap != null ? ` · <b class="${gap < 0 ? 'r' : 'g'}">${sgn(gap)}${Math.abs(gap)} pts</b>` : ''}</span></div>`;
-    };
-    const leadsHtml = (() => {
-      if (!p3 || !p3.leads) return '';
-      const yrs = p3.years;
-      const curYr = yrs[yrs.length - 1];
-      const pills = `<div class="ldkpis">${yrs.map((y) => {
-        const s = p3.leads[y] || {};
-        return `<div class="ldkpi${y === curYr ? ' cur' : ''}"><span>${y}</span><b>${s.median_days != null ? `${s.median_days}d` : '—'}</b><em>${s.avg_days != null ? `avg ${s.avg_days}d` : 'no data'} · ${s.stays || 0} stays</em></div>`;
-      }).join('')}</div>`;
-      const head = `<tr><th>Window</th>${yrs.map((y) => `<th${y === curYr ? ' class="cur"' : ''}>${y}</th>`).join('')}</tr>`;
-      const bRows = (p3.lead_buckets || []).map((bk) => `<tr><td>${esc(bk)}</td>${yrs.map((y) => {
-        const d = p3.leads[y] && p3.leads[y].dist[bk];
-        const pv = d ? d.pct : 0;
-        return `<td${y === curYr ? ' class="cur"' : ''}><div class="ldv"><b>${d ? `${pv}%` : '—'}</b><span>(${d ? d.count : 0})</span></div><div class="ldbar"><i data-w="${pv}"></i></div></td>`;
-      }).join('')}</tr>`).join('');
-      return `${pills}<table class="ldtbl"><thead>${head}</thead><tbody>${bRows}</tbody></table>`;
-    })();
+  // Stage 2: Pricing Playbook — Primary pricing decision first, then peak events, tactical plays, and strategy
+  pricing() {
+    const p = B.pnl;
+    const ro = B.revops || {}, evs = ro.events || [], sp = ro.snow_pricing, mf = ro.midweek_filler;
     const bi = (B.borrowed || []).slice(0, 2), st = B.strategy || [];
-    const ro = B.revops || {}, pk = ro.pickup, wm = ro.wknd_mid, gp = ro.gap_risk, evs = ro.events || [];
-    const curYr = Number(String(B.today || '2026').slice(0, 4));
-    const pickupHtml = pk ? (() => {
-      const cells = (pk.windows || []).map((w) => {
-        const cur = (w.by_year && w.by_year[curYr]) || { stays: 0, nights: 0, rev: 0 };
-        const ly = (w.by_year && w.by_year[curYr - 1]) || { stays: 0, nights: 0, rev: 0 };
-        const d = w.rev_delta;
-        return `<div class="mcell"><span>Last ${w.window}d</span><b>${usd(cur.rev)}</b><em>${cur.stays} bk · ${cur.nights}n</em><em class="${d == null ? 'lab' : d >= 0 ? 'g' : 'r'}">${d != null ? `${sgn(d)}${usd(Math.abs(d))} vs LY` : `LY ${usd(ly.rev)}`}</em></div>`;
-      }).join('');
-      const rec = (pk.recent || []).slice(0, 4).map((r) => `<div class="rrow"><span>${esc(md(r.booked))} · <b>${esc(r.platform)}</b></span><span>${esc(md(r.arrive))} (${r.nights}n)</span><b>${usd(r.rev)}</b></div>`).join('');
-      return `<div class="card"><h3>Booking Pickup Velocity (7d / 14d / 30d) ${L('REAL')}</h3>
-        <div class="mgrid3">${cells}</div>
-        ${rec ? `<div class="rlist">${rec}</div>` : '<div class="lab">No recent bookings recorded.</div>'}
-        <div class="note">New revenue booked in rolling 7/14/30d windows vs same calendar booking dates last year.</div></div>`;
-    })() : '';
 
-    const wkndHtml = wm ? `<div class="card"><h3>Weekend vs Midweek &amp; ALOS ${L('REAL')}</h3>
-      <table class="mini"><thead><tr><th>Segment</th><th>YTD<br>Occupancy</th><th>YTD<br>ADR</th><th>Next 60d<br>Occupancy</th><th>Open / Avg</th></tr></thead>
-      <tbody>
-        <tr><td><b>Weekend</b> <span class="lab">Fri–Sat</span></td><td><b>${pct(wm.ytd.wknd.occ)}</b></td><td><b>${usd(wm.ytd.wknd.adr)}</b></td><td><b>${pct(wm.next60.wknd.occ)}</b></td><td>${wm.next60.wknd.open}n · ${usd(wm.next60.wknd.list_avg)}</td></tr>
-        <tr><td><b>Midweek</b> <span class="lab">Sun–Thu</span></td><td><b>${pct(wm.ytd.mid.occ)}</b></td><td><b>${usd(wm.ytd.mid.adr)}</b></td><td><b>${pct(wm.next60.mid.occ)}</b></td><td>${wm.next60.mid.open}n · ${usd(wm.next60.mid.list_avg)}</td></tr>
-      </tbody></table>
-      <div class="alosbar">
-        <div class="mcell"><span>ALOS ${curYr}</span><b>${wm.alos.ytd != null ? `${wm.alos.ytd}n` : '—'}</b><em>avg stay YTD</em></div>
-        <div class="mcell"><span>ALOS ${curYr - 1}</span><b>${wm.alos.ly != null ? `${wm.alos.ly}n` : '—'}</b><em>last year</em></div>
-        <div class="mcell"><span>ALOS ${curYr - 2}</span><b>${wm.alos.y2 != null ? `${wm.alos.y2}n` : '—'}</b><em>2 yrs ago</em></div>
-      </div>
-      <div class="note">Fri–Sat vs Sun–Thu pricing power and open list averages across the next 60 nights.</div></div>` : '';
-
-    const gapHtml = gp ? (() => {
-      const items = (gp.gaps || []).slice(0, 4);
-      const list = items.length
-        ? items.map((g) => `<div class="rrow"><span><b class="${g.kind === 'unbookable' ? 'r' : 'a'}">${g.kind === 'unbookable' ? 'TRAPPED' : 'ORPHAN'}</b> ${esc(g.from)}–${esc(g.to)} (${g.nights}n, min ${g.min_stay}n)</span><b>${usd(g.rev)}</b></div>`).join('')
-        : '<div class="g goodmsg">No unbookable min-stay traps in the next 90 days.</div>';
-      return `<div class="card"><h3>Gap &amp; Min-Stay Risk + Floor Check ${L('REAL')}</h3>
-        <div class="mgrid3">
-          <div class="mcell"><span>Trapped gaps</span><b class="${gp.unbookable_nights ? 'r' : 'g'}">${gp.unbookable_nights}n</b><em>${usd(gp.unbookable_rev)} at risk</em></div>
-          <div class="mcell"><span>Orphan ≤3n</span><b class="${gp.tight_nights ? 'a' : ''}">${gp.tight_nights}n</b><em>${usd(gp.tight_rev)} open</em></div>
-          <div class="mcell"><span>Floor-pinned</span><b class="${gp.floor_nights_60 > 10 ? 'a' : ''}">${gp.floor_nights_60}n</b><em>at ${usd(gp.floor_price)} floor (60d)</em></div>
+    const pnlCard = p ? (() => {
+      const a = p.strategy_a, b = p.strategy_b, be = p.break_even, tm = p.typical_month;
+      const winTag = (side) => (p.winner === side ? '<span class="tag t-OK">Recommended</span>' : '<span class="tag">Alternative</span>');
+      const netCls = (n) => (n >= 0 ? 'g' : 'r');
+      const signedUsd = (n) => (n < 0 ? `−${usd(Math.abs(n))}` : usd(n));
+      return `<div class="card" id="pnl">
+        <h3>Weekend vs. Weekday Pricing Decision · Typical 30-day month (${tm.booked_nights} booked / ${tm.empty_nights} empty avg)</h3>
+        <div class="grid cols2 pnlgrid">
+          <div class="pnlbox${p.winner === 'A' ? ' win' : ''}">
+            <div class="pnlhd"><b>Strategy A · Hold Higher Weekend Rates</b>${winTag('A')}</div>
+            <div class="lab">Keep prices high around ${usd(a.rate)}/night and count on weekends (${a.booked_nights} booked, ${a.empty_nights} empty nights).</div>
+            <div class="rlist">
+              <div class="rrow"><span>Monthly income</span><b>${usd(a.revenue)}</b></div>
+              <div class="rrow"><span>Costs (including ${usd(a.fixed_costs)} in empty-night bills)</span><b>${usd(a.total_costs)}</b></div>
+              <div class="rrow pnlnet"><span>Estimated monthly take-home</span><b class="${netCls(a.net)}">${signedUsd(a.net)}</b></div>
+            </div>
+          </div>
+          <div class="pnlbox${p.winner === 'B' ? ' win' : ''}">
+            <div class="pnlhd"><b>Strategy B · Lower Weekday Rates to Fill More Nights</b>${winTag('B')}</div>
+            <div class="lab">Keep weekends strong (${usd(b.weekend_rate)}) and drop open weekdays to ${usd(b.weekday_rate)} to book ${b.booked_nights} nights (${b.empty_nights} empty).</div>
+            <div class="rlist">
+              <div class="rrow"><span>Monthly income</span><b>${usd(b.revenue)}</b></div>
+              <div class="rrow"><span>Costs (including ${usd(b.fixed_costs)} in empty-night bills)</span><b>${usd(b.total_costs)}</b></div>
+              <div class="rrow pnlnet"><span>Estimated monthly take-home</span><b class="${netCls(b.net)}">${signedUsd(b.net)}</b></div>
+            </div>
+          </div>
         </div>
-        <div class="rlist">${list}</div>
-        <div class="note">Open gaps shorter than PriceLabs min_stay (unbookable) + open nights sitting on the ${usd(gp.floor_price)} floor.</div></div>`;
+        <div class="pnlbe"><b>Break-even empty nights:</b> If lowering rates keeps empty nights to <b>${be.overtake_empty_nights} or fewer</b> in a month (${be.booked_nights + 1}+ booked nights), Strategy B puts more money in your pocket. If the month still ends up with <b>${be.empty_nights} or more empty nights</b>, holding your higher weekend rate wins.</div>
+        <div class="pnlcall"><b>Bottom line:</b> ${esc(p.recommendation)}</div>
+        <div class="note">Based on your past 12 months of actual bookings and live calendar prices. Fixed bills (~${usd(p.fixed_empty_costs)}/month, about ${usd(p.fixed_per_empty_day)}/day for utilities, taxes, snow removal, hot tub, and insurance) still apply on empty nights; mortgage payments are not included.</div>
+      </div>`;
     })() : '';
 
-    const eventsHtml = evs.length ? `<div class="card"><h3>Peak-Event Scorecard · Next 12 Months ${L('REAL')}</h3>
+    const eventsHtml = evs.length ? `<div class="card"><h3>Peak-Event Scorecard · Next 12 Months</h3>
       <div class="evgrid">${evs.map((e) => {
         const cls = e.status === 'LOCKED' ? 'locked' : e.status === 'PARTIAL' ? 'partial' : 'open';
         const rateTxt = e.booked_adr ? `Booked ${usd(e.booked_adr)}` : (e.open_list ? `List ${usd(e.open_list)}` : '—');
@@ -302,7 +291,6 @@ const P = {
       }).join('')}</div>
       <div class="note">Key Breckenridge demand windows over the next 12 months. Locked = 100% booked; Open = 0 booked (compare list vs 3BR Top 10% where PriceLabs feed covers dates).</div></div>` : '';
 
-    const sp = ro.snow_pricing, mf = ro.midweek_filler;
     const snowCard = sp ? (() => {
       const roadCls = sp.road_alert ? 'a' : 'g';
       const rows = (sp.windows || []).length
@@ -336,32 +324,56 @@ const P = {
         <div class="note">Targets empty Tuesday–Thursday nights over the next 60 days with lead-time promo plays bounded above your ${usd(mf.floor)} floor. Display only.</div></div>`;
     })() : '';
 
-    return `<section id="year"><h2>This Year, 3-Year Pace &amp; Tactical Revenue ${L(B.sources.hospitable.label)}</h2>
-      <div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best Year · ${S.best_year.year}${S.best_year.partial ? ' (YTD)' : ''}`, 'best_year') : ''}${col(`All time · since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div>
-      <div class="grid cols3wide">
-        <div class="card"><h3>3-Year Booking Pace (2024 vs 2025 vs 2026) ${L('REAL')}</h3>
-          <div class="pace">${tile(30)}${tile(60)}${tile(90)}</div>
-          ${pace3YrChart(p3)}
-          <div class="note">Monthly occupancy booked by this exact day of year across 2024, 2025, and 2026 (Hospitable paid stays).</div>
-        </div>
-        <div class="card"><h3>3-Year Booking Lead-Time Curve ${L('REAL')}</h3>
-          ${leadsHtml}
-          <div class="note">Days between booking date and check-in across all 2024–2026 paid guest stays.</div>
-        </div>
-        <div class="card" id="strategy"><h3>Strategy</h3>
-          <ul class="bul">${st.map((b) => `<li><div class="k">${esc(b.k)}<em>${esc(b.num)}</em></div><div class="t">${esc(b.text)}</div></li>`).join('') || '<li><div class="t lab">No data-driven bullets today.</div></li>'}</ul>
-          ${bi.length ? `<div class="borrow">${bi.map((x) => `<div><b>Borrowed ·</b> ${esc(x.idea)} <span class="lab">(${esc(x.borrowed_from)})</span>: ${esc(x.how)}</div>`).join('')}</div>` : ''}
-        </div>
-      </div>
-      <div class="grid cols3">${pickupHtml}${wkndHtml}${gapHtml}</div>
+    const stratCard = `<div class="card" id="strategy"><h3>Strategy</h3>
+      <ul class="bul">${st.map((b) => `<li><div class="k">${esc(b.k)}<em>${esc(b.num)}</em></div><div class="t">${esc(b.text)}</div></li>`).join('') || '<li><div class="t lab">No data-driven bullets today.</div></li>'}</ul>
+      ${bi.length ? `<div class="borrow">${bi.map((x) => `<div><b>Borrowed ·</b> ${esc(x.idea)} <span class="lab">(${esc(x.borrowed_from)})</span>: ${esc(x.how)}</div>`).join('')}</div>` : ''}
+    </div>`;
+
+    return `<section id="pricing"><h2>Pricing Playbook</h2>
+      ${pnlCard}
       ${eventsHtml}
-      <div class="grid cols2">${snowCard}${fillerCard}</div></section>`;
+      <div class="grid cols2">${snowCard}${fillerCard}</div>
+      ${stratCard}</section>`;
   },
 
-  // 2b. Zooming Out — Business Health (Price vs. Occupancy Position + Cancellations)
-  business() {
+  // Stage 3: Booking Pace & Business Health — Supporting demand, conversion, and historical reference
+  pace() {
+    const dp = B.sources.daily_sync && !B.sources.daily_sync.stale ? B.sources.daily_sync.pace : null, p = B.pl, p3 = B.pace_3yr;
+    const ro = B.revops || {}, pk = ro.pickup, wm = ro.wknd_mid, gp = ro.gap_risk;
     const biz = B.business || {}, cv = biz.conversion, cn = biz.cancels;
-    if (!cv && !cn) return '';
+    const curYr = Number(String(B.today || '2026').slice(0, 4));
+
+    const getPace = (w) => {
+      const w3 = p3 && p3.windows ? p3.windows.find((x) => x.window === w) : null;
+      const [y0, y1, y2] = p3 ? p3.years : [2024, 2025, 2026];
+      const c = dp && dp[w] ? dp[w].cur_pct : (w3 && w3.by_year[y2] != null ? w3.by_year[y2] : p ? p.occ[w] : null);
+      const ly = dp && dp[w] ? dp[w].ly_pct : (w3 && w3.by_year[y1] != null ? w3.by_year[y1] : p ? p.stly[w] : null);
+      const y2ago = w3 ? w3.by_year[y0] : null;
+      const gap = c != null && ly != null ? Math.round(c - ly) : null;
+      return { y0, y1, y2, c, ly, y2ago, gap };
+    };
+    const tile = (w) => {
+      const { y0, y1, c, ly, y2ago, gap } = getPace(w);
+      return `<div class="p"><span>Next ${w} nights booked</span><b class="${gap != null && gap < -2 ? 'r' : gap != null && gap > 2 ? 'g' : ''}">${pct(c)}</b>
+        <div class="bar"><i class="ly" data-w="${ly || 0}"></i><i class="me" data-w="${c || 0}"></i></div>
+        <span>${ly != null ? `${y1}: ${pct(ly)}` : ''}${y2ago != null ? ` · ${y0}: ${pct(y2ago)}` : ''}${gap != null ? ` · <b class="${gap < 0 ? 'r' : 'g'}">${sgn(gap)}${Math.abs(gap)} pts</b>` : ''}</span></div>`;
+    };
+    const paceLead = (() => {
+      const p30 = getPace(30), p60 = getPace(60);
+      if (p30.gap != null && p30.gap < -5) {
+        return p60.gap != null && p60.gap >= 0
+          ? 'Near-term bookings are behind last year while further-out months look solid — focus discounts on open nights in the next 30 days and leave later months alone.'
+          : 'Bookings are running behind last year across the next two months — fill empty midweek nights first before cutting weekend prices.';
+      }
+      if (p30.gap != null && p30.gap > 5) return 'Near-term bookings are ahead of last year — hold your asking prices firm on remaining open dates.';
+      return 'Booking pace is tracking close to last year — stay steady on weekends and watch open midweek gaps.';
+    })();
+
+    const paceCard = `<div class="card"><h3>3-Year Booking Pace (2024 vs 2025 vs 2026)</h3>
+      <div class="leadline">${esc(paceLead)}</div>
+      <div class="pace">${tile(30)}${tile(60)}${tile(90)}</div>
+      ${pace3YrChart(p3)}
+      <div class="note">Monthly occupancy booked by this exact day of year across 2024, 2025, and 2026 (Hospitable paid stays).</div></div>`;
 
     const convCard = cv ? (() => {
       const badge = (v) => (v == null ? '—' : `<b class="${v >= 1.0 ? 'g' : v >= 0.8 ? 'a' : 'r'}">${v.toFixed(2)}×</b>`);
@@ -373,7 +385,7 @@ const P = {
       const rgiExplain = cv.rgi != null && cv.mpi30 != null && cv.adr_index != null && cv.me_occ30 != null && cv.mkt_occ30 != null
         ? `Your revenue per available night is ${Math.round(cv.rgi * 100)}% of the Breck 3BR market average because ${cv.me_occ30}% occupancy (${cv.mpi30.toFixed(2)}× the ${cv.mkt_occ30}% market average) times a ${cv.adr_index.toFixed(2)}× rate index (${usd(cv.me_adr)} vs ${usd(cv.mkt_adr)}) equals ${cv.rgi.toFixed(2)}×.`
         : '1.00× = Breckenridge 3BR market average.';
-      return `<div class="card"><h3>Price vs. Occupancy Position ${L('REAL')}</h3>
+      return `<div class="card"><h3>Price vs. Occupancy Position</h3>
         <div class="mgrid3">
           <div class="mcell"><span>30d Occupancy</span>${badge(cv.mpi30)}<em>${occ30Sub}</em></div>
           <div class="mcell"><span>Nightly Price</span>${badge(cv.adr_index)}<em>${adrSub}</em></div>
@@ -387,13 +399,89 @@ const P = {
         <div class="note">${esc(rgiExplain)} Comp calendars include owner blocks as unavailable nights.</div></div>`;
     })() : '';
 
+    const pickupHtml = pk ? (() => {
+      const w30 = (pk.windows || []).find((x) => x.window === 30);
+      const d30 = w30 ? w30.rev_delta : null;
+      const pickupLead = d30 != null && d30 < 0
+        ? 'New bookings have slowed down compared to the same dates last year — test a midweek rate drop or shorter stay minimum to spark fresh bookings.'
+        : d30 != null && d30 > 0
+          ? 'Fresh bookings are coming in faster than last year — keep your rates steady while demand is strong.'
+          : 'Recent booking momentum matches last year — stay the course and review any quiet weeks ahead.';
+      const cells = (pk.windows || []).map((w) => {
+        const cur = (w.by_year && w.by_year[curYr]) || { stays: 0, nights: 0, rev: 0 };
+        const ly = (w.by_year && w.by_year[curYr - 1]) || { stays: 0, nights: 0, rev: 0 };
+        const d = w.rev_delta;
+        return `<div class="mcell"><span>Last ${w.window}d</span><b>${usd(cur.rev)}</b><em>${cur.stays} bk · ${cur.nights}n</em><em class="${d == null ? 'lab' : d >= 0 ? 'g' : 'r'}">${d != null ? `${sgn(d)}${usd(Math.abs(d))} vs LY` : `LY ${usd(ly.rev)}`}</em></div>`;
+      }).join('');
+      const rec = (pk.recent || []).slice(0, 4).map((r) => `<div class="rrow"><span>${esc(md(r.booked))} · <b>${esc(r.platform)}</b></span><span>${esc(md(r.arrive))} (${r.nights}n)</span><b>${usd(r.rev)}</b></div>`).join('');
+      return `<div class="card"><h3>Booking Pickup Velocity (7d / 14d / 30d)</h3>
+        <div class="leadline">${esc(pickupLead)}</div>
+        <div class="mgrid3">${cells}</div>
+        ${rec ? `<div class="rlist">${rec}</div>` : '<div class="lab">No recent bookings recorded.</div>'}
+        <div class="note">New revenue booked in rolling 7/14/30d windows vs same calendar booking dates last year.</div></div>`;
+    })() : '';
+
+    const wkndHtml = wm ? (() => {
+      const wkGap = (wm.ytd.wknd.occ || 0) - (wm.ytd.mid.occ || 0);
+      const wkndLead = wkGap >= 8
+        ? 'Weekends are filling much better than weekdays — keep Friday and Saturday prices strong and aim discounts at Sunday through Thursday.'
+        : 'Weekends and weekdays are filling at a similar pace — adjust pricing across the whole week only when a specific stretch sits open.';
+      return `<div class="card"><h3>Weekend vs Midweek &amp; ALOS</h3>
+      <div class="leadline">${esc(wkndLead)}</div>
+      <table class="mini"><thead><tr><th>Segment</th><th>YTD<br>Occupancy</th><th>YTD<br>ADR</th><th>Next 60d<br>Occupancy</th><th>Open / Avg</th></tr></thead>
+      <tbody>
+        <tr><td><b>Weekend</b> <span class="lab">Fri–Sat</span></td><td><b>${pct(wm.ytd.wknd.occ)}</b></td><td><b>${usd(wm.ytd.wknd.adr)}</b></td><td><b>${pct(wm.next60.wknd.occ)}</b></td><td>${wm.next60.wknd.open}n · ${usd(wm.next60.wknd.list_avg)}</td></tr>
+        <tr><td><b>Midweek</b> <span class="lab">Sun–Thu</span></td><td><b>${pct(wm.ytd.mid.occ)}</b></td><td><b>${usd(wm.ytd.mid.adr)}</b></td><td><b>${pct(wm.next60.mid.occ)}</b></td><td>${wm.next60.mid.open}n · ${usd(wm.next60.mid.list_avg)}</td></tr>
+      </tbody></table>
+      <div class="alosbar">
+        <div class="mcell"><span>ALOS ${curYr}</span><b>${wm.alos.ytd != null ? `${wm.alos.ytd}n` : '—'}</b><em>avg stay YTD</em></div>
+        <div class="mcell"><span>ALOS ${curYr - 1}</span><b>${wm.alos.ly != null ? `${wm.alos.ly}n` : '—'}</b><em>last year</em></div>
+        <div class="mcell"><span>ALOS ${curYr - 2}</span><b>${wm.alos.y2 != null ? `${wm.alos.y2}n` : '—'}</b><em>2 yrs ago</em></div>
+      </div>
+      <div class="note">Fri–Sat vs Sun–Thu pricing power and open list averages across the next 60 nights.</div></div>`;
+    })() : '';
+
+    const gapHtml = gp ? (() => {
+      const items = (gp.gaps || []).slice(0, 4);
+      const list = items.length
+        ? items.map((g) => `<div class="rrow"><span><b class="${g.kind === 'unbookable' ? 'r' : 'a'}">${g.kind === 'unbookable' ? 'TRAPPED' : 'ORPHAN'}</b> ${esc(g.from)}–${esc(g.to)} (${g.nights}n, min ${g.min_stay}n)</span><b>${usd(g.rev)}</b></div>`).join('')
+        : '<div class="g goodmsg">No unbookable min-stay traps in the next 90 days.</div>';
+      return `<div class="card"><h3>Gap &amp; Min-Stay Risk + Floor Check</h3>
+        <div class="mgrid3">
+          <div class="mcell"><span>Trapped gaps</span><b class="${gp.unbookable_nights ? 'r' : 'g'}">${gp.unbookable_nights}n</b><em>${usd(gp.unbookable_rev)} at risk</em></div>
+          <div class="mcell"><span>Orphan ≤3n</span><b class="${gp.tight_nights ? 'a' : ''}">${gp.tight_nights}n</b><em>${usd(gp.tight_rev)} open</em></div>
+          <div class="mcell"><span>Floor-pinned</span><b class="${gp.floor_nights_60 > 10 ? 'a' : ''}">${gp.floor_nights_60}n</b><em>at ${usd(gp.floor_price)} floor (60d)</em></div>
+        </div>
+        <div class="rlist">${list}</div>
+        <div class="note">Open gaps shorter than PriceLabs min_stay (unbookable) + open nights sitting on the ${usd(gp.floor_price)} floor.</div></div>`;
+    })() : '';
+
+    const leadsHtml = (() => {
+      if (!p3 || !p3.leads) return '';
+      const yrs = p3.years;
+      const curYr2 = yrs[yrs.length - 1];
+      const pills = `<div class="ldkpis">${yrs.map((y) => {
+        const s = p3.leads[y] || {};
+        return `<div class="ldkpi${y === curYr2 ? ' cur' : ''}"><span>${y}</span><b>${s.median_days != null ? `${s.median_days}d` : '—'}</b><em>${s.avg_days != null ? `avg ${s.avg_days}d` : 'no data'} · ${s.stays || 0} stays</em></div>`;
+      }).join('')}</div>`;
+      const head = `<tr><th>Window</th>${yrs.map((y) => `<th${y === curYr2 ? ' class="cur"' : ''}>${y}</th>`).join('')}</tr>`;
+      const bRows = (p3.lead_buckets || []).map((bk) => `<tr><td>${esc(bk)}</td>${yrs.map((y) => {
+        const d = p3.leads[y] && p3.leads[y].dist[bk];
+        const pv = d ? d.pct : 0;
+        return `<td${y === curYr2 ? ' class="cur"' : ''}><div class="ldv"><b>${d ? `${pv}%` : '—'}</b><span>(${d ? d.count : 0})</span></div><div class="ldbar"><i data-w="${pv}"></i></div></td>`;
+      }).join('')}</tr>`).join('');
+      return `<div class="card"><h3>3-Year Booking Lead-Time Curve</h3>
+        ${pills}<table class="ldtbl"><thead>${head}</thead><tbody>${bRows}</tbody></table>
+        <div class="note">Days between booking date and check-in across all 2024–2026 paid guest stays.</div></div>`;
+    })();
+
     const cancelCard = cn ? (() => {
       const platName = (k) => (k === 'airbnb' ? 'Airbnb' : k === 'manual' || k === 'direct' ? 'Direct / manual' : k === 'vrbo' || k === 'homeaway' ? 'Vrbo' : k);
       const platEntries = Object.entries(cn.by_platform || {}).sort((a, b) => b[1] - a[1]);
       const plat = platEntries.map(([k, v]) => `<div class="rrow"><span>Cancelled on <b>${esc(platName(k))}</b></span><b>${v} ${v === 1 ? 'stay' : 'stays'}</b></div>`).join('');
       const leads = Object.entries(cn.by_lead || {}).filter(([, v]) => v > 0).map(([k, v]) => `${k} before: ${v}`).join(' · ');
       const unsold = Math.max(0, (cn.cancelled_nights || 0) - (cn.rebooked_nights || 0));
-      return `<div class="card"><h3>Cancellations &amp; Re-Sold Nights ${L('REAL')}</h3>
+      return `<div class="card"><h3>Cancellations &amp; Re-Sold Nights</h3>
         <div class="mgrid3">
           <div class="mcell"><span>Cancelled Stays</span><b class="${cn.cancel_rate_pct >= 20 ? 'a' : ''}">${cn.cancel_rate_pct ?? '—'}%</b><em>${cn.cancelled} of ${cn.accepted + cn.cancelled} bookings</em></div>
           <div class="mcell"><span>Nights Cancelled</span><b>${cn.cancelled_nights}n</b><em>Also: ${cn.denied} declined · ${cn.expired} expired</em></div>
@@ -404,45 +492,10 @@ const P = {
         <div class="note">${cn.rebooked_nights} of ${cn.cancelled_nights} cancelled nights were later rebooked by another paying guest (${unsold} went unsold).</div></div>`;
     })() : '';
 
-    return `<section id="business"><h2>Zooming Out · Business Health &amp; Positioning ${L('REAL')}</h2>
-      <div class="grid cols2">${convCard}${cancelCard}</div></section>`;
-  },
-
-  // 2c. Plain-language Weekend vs. Weekday Pricing Decision Card
-  pnl() {
-    const p = B.pnl;
-    if (!p) return '';
-    const a = p.strategy_a, b = p.strategy_b, be = p.break_even, tm = p.typical_month;
-    const winTag = (side) => (p.winner === side ? '<span class="tag t-OK">Recommended</span>' : '<span class="tag">Alternative</span>');
-    const netCls = (n) => (n >= 0 ? 'g' : 'r');
-    const signedUsd = (n) => (n < 0 ? `−${usd(Math.abs(n))}` : usd(n));
-    return `<section id="pnl"><h2>Weekend vs. Weekday Pricing Decision ${L('REAL')}</h2>
-      <div class="card">
-        <h3>Typical 30-day month tradeoff (you currently average ${tm.booked_nights} booked and ${tm.empty_nights} empty nights)</h3>
-        <div class="grid cols2 pnlgrid">
-          <div class="pnlbox${p.winner === 'A' ? ' win' : ''}">
-            <div class="pnlhd"><b>Strategy A · Hold Higher Weekend Rates</b>${winTag('A')}</div>
-            <div class="lab">Keep prices high around ${usd(a.rate)}/night and count on weekends (${a.booked_nights} booked, ${a.empty_nights} empty nights).</div>
-            <div class="rlist">
-              <div class="rrow"><span>Monthly income</span><b>${usd(a.revenue)}</b></div>
-              <div class="rrow"><span>Costs (including ${usd(a.fixed_costs)} in empty-night bills)</span><b>${usd(a.total_costs)}</b></div>
-              <div class="rrow pnlnet"><span>Estimated monthly take-home</span><b class="${netCls(a.net)}">${signedUsd(a.net)}</b></div>
-            </div>
-          </div>
-          <div class="pnlbox${p.winner === 'B' ? ' win' : ''}">
-            <div class="pnlhd"><b>Strategy B · Lower Weekday Rates to Fill More Nights</b>${winTag('B')}</div>
-            <div class="lab">Keep weekends strong (${usd(b.weekend_rate)}) and drop open weekdays to ${usd(b.weekday_rate)} to book ${b.booked_nights} nights (${b.empty_nights} empty).</div>
-            <div class="rlist">
-              <div class="rrow"><span>Monthly income</span><b>${usd(b.revenue)}</b></div>
-              <div class="rrow"><span>Costs (including ${usd(b.fixed_costs)} in empty-night bills)</span><b>${usd(b.total_costs)}</b></div>
-              <div class="rrow pnlnet"><span>Estimated monthly take-home</span><b class="${netCls(b.net)}">${signedUsd(b.net)}</b></div>
-            </div>
-          </div>
-        </div>
-        <div class="pnlbe"><b>Break-even empty nights:</b> If lowering rates keeps empty nights to <b>${be.overtake_empty_nights} or fewer</b> in a month (${be.booked_nights + 1}+ booked nights), Strategy B puts more money in your pocket. If the month still ends up with <b>${be.empty_nights} or more empty nights</b>, holding your higher weekend rate wins.</div>
-        <div class="pnlcall"><b>Bottom line:</b> ${esc(p.recommendation)}</div>
-        <div class="note">Based on your past 12 months of actual bookings and live calendar prices. Fixed bills (~${usd(p.fixed_empty_costs)}/month, about ${usd(p.fixed_per_empty_day)}/day for utilities, taxes, snow removal, hot tub, and insurance) still apply on empty nights; mortgage payments are not included.</div>
-      </div></section>`;
+    return `<section id="pace"><h2>Booking Pace &amp; Business Health ${L(B.sources.hospitable.label)}</h2>
+      <div class="grid cols2">${paceCard}${convCard}</div>
+      <div class="grid cols3">${pickupHtml}${wkndHtml}${gapHtml}</div>
+      <div class="grid cols2">${leadsHtml}${cancelCard}</div></section>`;
   },
 
   // 3. Market comparison — full width 10 apples-to-apples comps + Nightly / All-In 3-Night toggle
@@ -523,8 +576,17 @@ const P = {
     const modeNote = allIn
       ? `All-In 3-Night Checkout = 3 × nightly + cleaning ($${myClean} Breckhaus / est. $${compClean} comps) + guest service fee (${myGuestPct}% Breckhaus host-only / est. ${compGuestPct}% comps) + ${taxPct}% Breck lodging tax.`
       : `Detached Breckenridge / Blue River 3BR A-frames, cabins, and chalets sleeping 8–10 (no condos or townhomes).${exclNote} Switch to “All-In 3-Night Checkout” above to see what a guest actually pays after fees & tax.`;
-    return `<section id="market"><div class="sechd"><h2>Market Comparison · ${rows.length - 1} Apples-to-Apples Comps ${L('REAL')}</h2>${modeToggle}</div>
-      <div class="card"><div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property (3BR A-Frame / Cabin / Chalet)</th><th>Area</th><th>${allIn ? '3n Weekend Total' : 'This weekend'}</th><th>${allIn ? '3n (30d avg)' : '30-day avg'}</th><th>${allIn ? '3n (60d avg)' : '60-day avg'}</th><th>7d change</th><th>$ diff vs Breckhaus</th><th>% diff</th><th>Booked next 30</th></tr></thead>
+    const mkLead = (() => {
+      const comps = rows.slice(1).filter((r) => r && r.kind !== 'placeholder' && !r.pending);
+      const priced = comps.map((r) => xform(r.weekend ?? r.avg30, false)).filter((v) => v != null);
+      if (!meWkVal || !priced.length) return '';
+      const cheaper = priced.filter((v) => v < meWkVal).length;
+      return cheaper > 0
+        ? `You are priced higher than ${cheaper} of ${priced.length} priced nearby cabins right now — keep leading with your sauna and hot tub on weekends, and trim open weekdays if they stay quiet.`
+        : 'You are priced right in line with or below your nearby cabins — you have room to hold firm on high-demand weekends.';
+    })();
+    return `<section id="market"><div class="sechd"><h2>Market Comparison · ${rows.length - 1} Apples-to-Apples Comps</h2>${modeToggle}</div>
+      <div class="card">${mkLead ? `<div class="leadline">${esc(mkLead)}</div>` : ''}<div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property (3BR A-Frame / Cabin / Chalet)</th><th>Area</th><th>${allIn ? '3n Weekend Total' : 'This weekend'}</th><th>${allIn ? '3n (30d avg)' : '30-day avg'}</th><th>${allIn ? '3n (60d avg)' : '60-day avg'}</th><th>7d change</th><th>$ diff vs Breckhaus</th><th>% diff</th><th>Booked next 30</th></tr></thead>
       <tbody>${rows.length ? line(rows[0]) + refRowHtml + rows.slice(1).map(line).join('') : ''}</tbody></table></div>
       <div class="note">${esc(modeNote)}</div>
       ${rp ? `<div class="sumline"><b>Market (${esc(mkt3)} ${L('SNAPSHOT')} ${esc(md(B.sources.revenue_pulse.as_of))}):</b> 3BR ADR ${usd(rp.adr.mkt3)}, occupancy ${rp.occ.mkt3}%, booked 60d ${rp.booked60.mkt}% · 4BR ADR ${usd(rp.adr.mkt4)}, occupancy ${rp.occ.mkt4}% · Breckhaus ADR ${usd(rp.adr.me)}, occupancy ${rp.occ.me}%, booked 60d ${rp.booked60.me}%. <b>Sauna:</b> ${esc(rp.sauna)} core comps have one${(B.tenant.amenities || []).includes('sauna') ? ', you do' : ''}.</div>` : ''}</div>
@@ -678,7 +740,7 @@ function render() {
   if (!B) return; const ui = saveUI();
   P.header();
   renderAlertStrip();
-  $('#main').innerHTML = ['top', 'year', 'business', 'pnl', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
+  $('#main').innerHTML = ['top', 'pricing', 'pace', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
   widths(); restoreUI(ui);
 }
 async function load() {

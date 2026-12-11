@@ -169,7 +169,8 @@ export function buildFlags({ today, pl, prices, prevPrices, rp }) {
   }
   if (rp && rp.holidays) {
     const tg = rp.holidays.find((h) => /Thanksgiving/.test(h.name));
-    if (tg && tg.note) flags.push({ id: 'drop-thanksgiving-snap', kind: 'rate_drop', sev: 'med', label: 'SNAPSHOT',
+    const mdNum = Number(String(today || '').slice(5, 7) + String(today || '').slice(8, 10));
+    if (tg && tg.note && mdNum >= 901 && mdNum <= 1130) flags.push({ id: 'drop-thanksgiving-snap', kind: 'rate_drop', sev: 'med', label: 'SNAPSHOT',
       title: `Thanksgiving avg $${tg.avg} (${tg.note})`, why: 'Revenue Pulse snapshot (Nov 18).', suggest: '' });
   }
   // Orphan gaps: open runs shorter than min stay between booked nights.
@@ -387,7 +388,7 @@ export function outlook(om, nws, demandPeaks, today) {
 // ====================== Rebuild (Nov 19 2026): market table, channel mix, open gaps, strategy bullets ======================
 const r0 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v));
 const MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const dlabel = (d) => { const s = fromDay(d); return `${MONS[Number(s.slice(5, 7)) - 1]} ${Number(s.slice(8))}`; };
+export const dlabel = (d) => { const s = fromDay(d); return `${MONS[Number(s.slice(5, 7)) - 1]} ${Number(s.slice(8))}`; };
 
 // Mean PriceLabs list price over the next n nights that have a price row on/after `from` (booked and blocked nights included).
 function avgPrice(rows, from, n) {

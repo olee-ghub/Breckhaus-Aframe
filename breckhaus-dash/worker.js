@@ -306,8 +306,60 @@ async function bundle(env, s, ctx, url) {
       const da = dyd('daily_alerts');
       if (da && Array.isArray(da.flags)) {
         const have = new Set(flags.map((f) => f.id));
-        const extra = da.flags.filter((f) => f && typeof f.id === 'string' && /^[a-z0-9-]{1,60}$/.test(f.id) && !have.has(f.id) && !/^pace-ly-\d+$/.test(f.id));
-        flags = [...flags, ...extra.map((f) => ({ id: f.id, kind: f.kind, sev: f.sev, label: f.label, title: f.title, why: f.why, suggest: '' }))].slice(0, 25);
+        const coveredDropDates = new Set();
+        for (const f of flags) {
+          const dm = /^drop-(\d{4}-\d{2}-\d{2})(?:-(\d+)n)?$/.exec(f.id || '');
+          if (dm) {
+            const start = C.toDay(dm[1]), cnt = dm[2] ? Number(dm[2]) : 1;
+            for (let i = 0; i < cnt; i++) coveredDropDates.add(C.fromDay(start + i));
+          }
+        }
+        const hasPaceFlag = flags.some((f) => f.kind === 'pace');
+        const extra = da.flags.filter((f) => {
+          if (!f || typeof f.id !== 'string' || !/^[a-z0-9-]{1,60}$/.test(f.id)) return false;
+          if (have.has(f.id) || /^pace-ly-\d+$/.test(f.id)) return false;
+          if (f.kind === 'pace' && hasPaceFlag) return false;
+          const dm = /^drop-(\d{4}-\d{2}-\d{2})$/.exec(f.id);
+          if (dm && coveredDropDates.has(dm[1])) return false;
+          return true;
+        });
+        // Group consecutive single-date rate_drop alerts from daily_alerts so they never spam or duplicate grouped ranges
+        const nonDrops = extra.filter((f) => f.kind !== 'rate_drop' || !/^drop-\d{4}-\d{2}-\d{2}$/.test(f.id));
+        const rawDrops = extra
+          .filter((f) => f.kind === 'rate_drop' && /^drop-\d{4}-\d{2}-\d{2}$/.test(f.id))
+          .map((f) => {
+            const d = f.id.slice(5);
+            const pm = /\$(\d[\d,]*)\s*(?:→|->)\s*\$(\d[\d,]*)/.exec(f.title || '');
+            return { f, d, day: C.toDay(d), o: pm ? pm[1] : null, n: pm ? pm[2] : null };
+          })
+          .sort((a, b) => a.day - b.day);
+        const groupedDrops = [];
+        for (const x of rawDrops) {
+          const last = groupedDrops[groupedDrops.length - 1];
+          if (last && x.o && x.n && x.day === last.endDay + 1 && x.o === last.o && x.n === last.n) {
+            last.end = x.d; last.endDay = x.day; last.count++;
+          } else {
+            groupedDrops.push({ start: x.d, end: x.d, startDay: x.day, endDay: x.day, o: x.o, n: x.n, count: 1, f: x.f });
+          }
+        }
+        const mergedDrops = groupedDrops.map((g) => {
+          if (g.count === 1 || !g.o || !g.n) return { id: g.f.id, kind: g.f.kind, sev: g.f.sev, label: g.f.label, title: g.f.title, why: g.f.why, suggest: '' };
+          const oNum = Number(g.o.replace(/,/g, '')), nNum = Number(g.n.replace(/,/g, ''));
+          const pctDrop = oNum ? Math.round(100 - (100 * nNum) / oNum) : 0;
+          const span = g.start.slice(0, 7) === g.end.slice(0, 7)
+            ? `${C.dlabel(g.startDay)}–${Number(g.end.slice(8, 10))} (${g.count} nts)`
+            : `${C.dlabel(g.startDay)}–${C.dlabel(g.endDay)} (${g.count} nts)`;
+          return {
+            id: `drop-${g.start}-${g.count}n`,
+            kind: 'rate_drop',
+            sev: pctDrop >= 15 ? 'high' : 'med',
+            label: g.f.label || 'REAL',
+            title: `${span}: $${g.o} → $${g.n}${pctDrop ? ` (−${pctDrop}%)` : ''}`,
+            why: g.f.why || 'Down vs prior snapshot.',
+            suggest: '',
+          };
+        });
+        flags = [...flags, ...nonDrops.map((f) => ({ id: f.id, kind: f.kind, sev: f.sev, label: f.label, title: f.title, why: f.why, suggest: '' })), ...mergedDrops].slice(0, 25);
       }
       const dm = dyd('daily_moves'), bi = dyd('borrowed_ideas');
       const ds = T.snap.daily_alerts ? { date: T.snap.daily_alerts.data.date, as_of: T.snap.daily_alerts.as_of, stale: !da, pace: T.snap.daily_alerts.data.pace || null } : null;

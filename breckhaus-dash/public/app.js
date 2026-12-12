@@ -43,6 +43,16 @@ function fmtUsdCents(cents) {
   return `${sign}$${String(dollars).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${rem < 10 ? '0' : ''}${rem}`;
 }
 
+// Calendar cells always show a dollar sign and a thousands comma ($1,034.80),
+// including on tablet and mobile. Status words (Booked, Open) pass through.
+function calCellPrice(text) {
+  const raw = String(text ?? '').trim();
+  const m = raw.match(/^(-)?\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?$/);
+  if (!m) return raw;
+  const grouped = m[2].replace(/,/g, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${m[1] || ''}$${grouped}${m[3] || ''}`;
+}
+
 function calQuoteAddsUp(view) {
   if (!view || !Array.isArray(view.rows) || !view.rows.length || !view.total) return false;
   let sum = 0;
@@ -532,14 +542,14 @@ const P = {
         const quotedAmt = quotedNightMap.get(d.date);
         const guestRate = quotedAmt || d.price_formatted || null;
         const rateTxt = d.state === 'booked'
-          ? (d.nightly_rate ? `$${d.nightly_rate}` : 'Booked')
+          ? (d.nightly_rate ? calCellPrice(d.nightly_rate) : 'Booked')
           : d.state === 'owner'
             ? 'Owner'
             : d.state === 'window'
               ? 'Window'
               : d.state === 'blocked'
                 ? 'Blocked'
-                : (guestRate || (d.is_past ? '—' : 'Open'));
+                : (guestRate ? calCellPrice(guestRate) : (d.is_past ? '—' : 'Open'));
         const evDot = d.event && d.event_tier !== 'mud' ? '<span class="calev" aria-hidden="true"></span>' : '';
         const tipParts = [
           d.date,

@@ -377,7 +377,7 @@ const AREA_SCULPTURE_BTN = "<button data-slot=\"around-06-snow-sculpture\" class
 const AREA_TROLL_BTN = "<button data-slot=\"around-07-troll\" class=\"shot s4\" type=\"button\" data-full=\"img/area-troll.jpg?v=area1\" data-cap=\"Isak Heartstone Breckenridge Troll\"><img src=\"img/area-troll.jpg?v=area1\" alt=\"Wooden troll sculpture in the forest near Breckenridge\" width=\"720\" height=\"479\" loading=\"eager\" decoding=\"async\" /></button>";
 const AREA_CYCLISTS_BTN = "<button data-slot=\"around-08-cyclists\" class=\"shot s4\" type=\"button\" data-full=\"img/area-cyclists.jpg?v=area1\" data-cap=\"biking\"><img src=\"img/area-cyclists.jpg?v=area1\" alt=\"Four cyclists on a paved mountain trail\" width=\"720\" height=\"479\" loading=\"eager\" decoding=\"async\" /></button>";
 const AREA_R2_KEYS = new Set(["img/area-skier.jpg","img/area-snow-sculpture.jpg","img/area-troll.jpg","img/area-cyclists.jpg"]);
-const GALLERY_R2_KEYS = new Set(["img/bath-primary-robe.jpg","img/bath-public-goods.jpg","img/loft-stair-rail.jpg","img/area-hike-aspens.png","img/area-sleigh.jpg","img/area-tubing.jpg"]);
+const GALLERY_R2_KEYS = new Set(["img/bath-primary-robe.jpg","img/bath-public-goods.jpg","img/loft-stair-rail.jpg","img/area-hike-aspens.png","img/area-sleigh.jpg","img/area-tubing.jpg","img/sauna-barrel-aframe.jpg"]);
 function replaceBalancedOpenTag(html, openRe, replacement) {
   const m = openRe.exec(html);
   if (!m) return { html, changed: false };
@@ -3037,6 +3037,38 @@ async function maybeRewriteHtml(request, env, res) {
       html = next;
       changed = true;
     }
+  })();
+
+  // bh-v307-deck-sauna: Deck carousel only. Insert the barrel sauna in the
+  // dark metal A-frame immediately after the existing Barrel sauna shot.
+  // Every other deck photo stays in its current order. Idempotent.
+  (function () {
+    var SRC = "img/sauna-barrel-aframe.jpg";
+    if (html.indexOf(SRC) !== -1) return;
+    var re = /(<div[^>]*\bid="gallery-deck"[^>]*>[\s\S]*?<div class="gc-track"[^>]*>)([\s\S]*?)(<\/div>)/i;
+    var m = html.match(re);
+    if (!m) return;
+    var inner = m[2];
+    var anchorRe = /<button\b[\s\S]*?<\/button>/gi;
+    var match;
+    var anchor = null;
+    while ((match = anchorRe.exec(inner))) {
+      var full = /data-full="([^"]+)"/.exec(match[0]);
+      var file = full ? full[1].split("?")[0] : "";
+      if (file === "img/sauna-barrel-bc36-full.jpg" || file === "img/sauna-barrel-bc36.jpg") {
+        anchor = match;
+        break;
+      }
+    }
+    if (!anchor) return;
+    var src = SRC + "?v=sauna1";
+    var btn = '\n          <button style="--ar:1600/1067" data-slot="gallery-deck-sauna-aframe" class="shot s6" type="button" data-full="' + src + '" data-cap="Barrel sauna in the A-frame">\n            <img src="' + src + '" alt="Barrel sauna set into the dark metal A-frame, with rocks in front and pines behind" width="1600" height="1067" loading="lazy" decoding="async" />\n          </button>';
+    var nextInner = inner.slice(0, anchor.index + anchor[0].length) + btn + inner.slice(anchor.index + anchor[0].length);
+    html = html.slice(0, m.index) + m[1] + nextInner + m[3] + html.slice(m.index + m[0].length);
+    if (html.includes("</head>") && html.indexOf("bh-v307-deck-sauna") === -1) {
+      html = html.replace("</head>", "<!-- bh-v307-deck-sauna -->\n</head>");
+    }
+    changed = true;
   })();
 
   // bh-v282-desktop-nav: desktop (>=1366px) nav links, Local Events label and temperature +30% font.

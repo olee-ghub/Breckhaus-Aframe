@@ -118,12 +118,32 @@ test("prices are never cached on our side", () => {
   assert.equal(/\$1,000|100000|1248|936/.test(inject), false, "no hardcoded amounts in the dialog");
 });
 
-test("Reserve dialog keeps text at 14px or larger", () => {
+test("Reserve calendar prices are 10% smaller and keep $1,034.80 at every width", () => {
   const css = worker.match(/const V308_RESERVE_LEGIBLE = ("(?:\\.|[^"\\])*");/);
   assert.ok(css, "legibility stylesheet is missing");
-  const sizes = [...JSON.parse(css[1]).matchAll(/font-size:\s*([\d.]+)px/g)].map((m) => Number(m[1]));
+  const sheet = JSON.parse(css[1]);
+  const priceSizes = [...sheet.matchAll(/\.bh302-price\{[^}]*font-size:\s*([\d.]+)px/g)].map((m) => Number(m[1]));
+  assert.deepEqual(priceSizes, [12.6, 12.6, 12.15, 11.25, 13.5, 12.6]);
+  const other = sheet.replace(/\.bh302-price\{[^}]*\}/g, "");
+  const sizes = [...other.matchAll(/font-size:\s*([\d.]+)px/g)].map((m) => Number(m[1]));
   assert.ok(sizes.length > 5);
-  for (const px of sizes) assert.ok(px >= 14, "font-size " + px + "px is below 14px");
+  const below = sizes.filter((px) => px < 14);
+  assert.deepEqual(below, [12], "only the existing min-stay label sits under 14px");
+  assert.equal(sheet.includes("bh302-cur{display:none"), false);
+  assert.match(inject, /var start=phone \? 12\.6 : \(narrow \? 13\.5 : 12\.6\)/);
+  assert.match(inject, /var floor=phone \? 9\.9 : \(narrow \? 10\.8 : 9\.9\)/);
+  assert.match(inject, /var next=amt\.getAttribute\('data-full'\)/);
+  assert.equal(inject.includes("data-compact"), false);
+  assert.equal(inject.includes("data-plain"), false);
+  const fn = inject.slice(inject.indexOf("function formatUsdFromCents"), inject.indexOf("function quoteAddsUp"));
+  const price = inject.slice(inject.indexOf("function priceHtml"), inject.indexOf("function nightCents"));
+  const formatUsdFromCents = new Function(`${fn} return formatUsdFromCents;`)();
+  const priceHtml = new Function(`var formatUsdFromCents=${formatUsdFromCents.toString()}; ${price} return priceHtml;`)();
+  const four = priceHtml(103480);
+  const three = priceHtml(74880);
+  assert.match(four, /\$1,\u2060034\.\u206080/);
+  assert.match(three, /\$748\.\u206080/);
+  assert.equal(four.includes("data-full"), true);
 });
 
 test("Reserve dialog preconnects and prefetches the prepared Hospitable checkout URL", () => {

@@ -290,7 +290,7 @@ table.mk.pln{min-width:560px;font-size:13px}
 .calday.ci{border-left:3.5px solid #ffffff}
 .calday.co::after{content:'';position:absolute;top:2px;right:2px;width:5px;height:5px;border-radius:50%;background:#fde047}
 .calnum{font-size:11px;font-weight:800;color:#ffffff;display:flex;align-items:center;gap:3px;line-height:1}
-.calrt{font-size:10px;font-weight:700;color:var(--mut2);line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.calrt{font-size:9px;font-weight:700;color:var(--mut2);line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .calday.st-booked .calrt,.calday.st-owner .calrt{color:#ffffff}
 .calev{width:5px;height:5px;border-radius:50%;background:#fde047;display:inline-block}
 .calleg{display:flex;flex-wrap:wrap;gap:10px 14px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:11.5px;color:var(--mut2)}

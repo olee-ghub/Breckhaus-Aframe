@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { pricingDecision, holidayMark } from './compute.js';
+
+const app = readFileSync(new URL('./public/app.js', import.meta.url), 'utf8');
+const css = readFileSync(new URL('./public/style.css', import.meta.url), 'utf8');
+const html = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
+
+test('the page is one scroll with a pinned decision and no section tabs', () => {
+  assert.match(app, /id="weekly"/);
+  assert.match(app, /class="decision"/);
+  assert.match(app, /class="dstrip"/);
+  assert.doesNotMatch(app, /SECS\.map\(\(\[id, t\]\) => `<a href="#\$\{id\}"/);
+  assert.match(html, /id="cockpit"/);
+});
+
+test('holiday weeks get a gold box and cabins stay in the comp note', () => {
+  assert.equal(holidayMark('2026-12-18'), 'Ullr Fest');
+  assert.equal(holidayMark('2026-12-25'), 'Christmas and New Year');
+  assert.equal(holidayMark('2027-01-01'), 'Christmas and New Year');
+  assert.equal(holidayMark('2026-12-16'), null);
+  assert.match(css, /\.calday\.hol\{[^}]*#e8b923/);
+  assert.match(css, /#1c1404/);
+  assert.match(app, /A cabin counts as a single-family residence/);
+});
+
+test('the decision follows weekend versus weekday occupancy', () => {
+  assert.match(pricingDecision({ wknd: { occ: 70 }, mid: { occ: 50 } }), /Raise the weekend rate/);
+  assert.match(pricingDecision({ wknd: { occ: 40 }, mid: { occ: 70 } }), /Ease the weekend rate/);
+  assert.match(pricingDecision({ wknd: { occ: 50 }, mid: { occ: 48 } }), /Hold the weekend rate/);
+});

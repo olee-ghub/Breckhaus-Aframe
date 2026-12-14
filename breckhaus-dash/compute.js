@@ -420,7 +420,7 @@ export function marketTable({ today, prices, pricesAsOf, oldPrices, oldAsOf, idx
   for (const c of comps || []) {
     const list = (by.get(c.comp_id) || []).slice().sort((a, b) => (a.as_of < b.as_of ? 1 : -1)); // newest first
     const cur = list[0];
-    const row = { kind: c.status === 'placeholder' ? 'placeholder' : 'comp', id: c.comp_id, name: c.name, area: c.area || '', url: c.airbnb_url || null, beds: c.beds, baths: c.baths, sleeps: c.sleeps, pending: !cur };
+    const row = { kind: c.status === 'placeholder' ? 'placeholder' : 'comp', id: c.comp_id, name: c.name, area: c.area || '', url: c.airbnb_url || null, beds: c.beds, baths: c.baths, sleeps: c.sleeps, sqft: c.sqft == null ? null : c.sqft, home_type: c.home_type || null, pending: !cur };
     if (cur) {
       const latestWk = list.find((x) => x.weekend_rate != null) || null;
       const latestA30 = list.find((x) => x.avg30 != null) || null;
@@ -683,6 +683,28 @@ export function pickupVelocity(reservations, today) {
 }
 
 // 2. Weekend (Fri-Sat) vs Midweek (Sun-Thu) Split + ALOS
+// Plain-English pricing call from the next-60-day weekend versus weekday split.
+export function pricingDecision(split) {
+  const w = split && split.wknd;
+  const m = split && split.mid;
+  if (!w || !m || w.occ == null || m.occ == null) return '';
+  const pctGap = Math.round(100 * (w.occ - m.occ) / Math.max(m.occ, 1));
+  if (pctGap >= 15) return `Raise the weekend rate. Weekend demand is ahead of weekdays by ${pctGap} percent over the next 60 days.`;
+  if (pctGap <= -15) return `Ease the weekend rate. Weekday demand is ahead of weekends by ${Math.abs(pctGap)} percent over the next 60 days.`;
+  return `Hold the weekend rate. Weekend occupancy is ${w.occ} percent and weekday occupancy is ${m.occ} percent over the next 60 days.`;
+}
+
+// Gold box on the calendar. Ullr Fest is December 17–19. Christmas week runs December 24 through January 1.
+export function holidayMark(isoDate) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || ''));
+  if (!match) return null;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month === 12 && day >= 17 && day <= 19) return 'Ullr Fest';
+  if ((month === 12 && day >= 24) || (month === 1 && day === 1)) return 'Christmas and New Year';
+  return null;
+}
+
 export function weekendMidweekSplit(reservations, idx, prices, today, listingStart) {
   const t = toDay(today), y = Number(today.slice(0, 4));
   const startDay = listingStart ? toDay(listingStart) : -Infinity;

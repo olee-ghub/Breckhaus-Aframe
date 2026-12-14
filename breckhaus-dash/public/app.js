@@ -18,6 +18,15 @@ const pct = (n) => (n == null ? '—' : `${Math.round(n)}%`);
 const sgn = (n) => (n > 0 ? '+' : n < 0 ? '−' : '');
 const dlt = (a, b) => { if (!b) return ''; const d = Math.round(100 * a / b - 100); return `<span class="${d >= 0 ? 'g' : 'r'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(d)}%</span>`; };
 const MT_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+function holidayName(iso) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!match) return '';
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month === 12 && day >= 17 && day <= 19) return 'Ullr Fest';
+  if ((month === 12 && day >= 24) || (month === 1 && day === 1)) return 'Christmas and New Year';
+  return '';
+}
 const UTC_DOW_FMT = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' });
 const mt = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? MT_FMT.format(new Date(t)) + ' MT' : String(iso || ''); };
 const md = (s) => { const m = /^\d{4}-(\d\d)-(\d\d)/.exec(s || ''); return m ? `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m[1] - 1]} ${+m[2]}` : ''; };
@@ -260,7 +269,7 @@ async function api(path, opts) {
   const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); return j;
 }
 const widths = (root = document) => root.querySelectorAll('[data-w]').forEach((el) => { el.style.width = Math.max(0, Math.min(100, +el.dataset.w)) + '%'; });
-const navHtml = () => SECS.map(([id, t]) => `<a href="#${id}" data-s="${id}">${t}</a>`).join('') + '<button id="refreshBtn" class="navbtn" type="button">Refresh page</button>';
+const navHtml = () => '<button id="refreshBtn" class="navbtn" type="button">Refresh page</button>';
 
 // tiny inline SVG trend line (attributes only; CSP forbids inline style)
 function spark(vals, label) {
@@ -446,31 +455,33 @@ const P = {
       ${ds ? `<span>Sync <b class="${ds.stale ? 'r' : 'g'}">${esc(ds.date)}</b></span>` : ''}`;
   },
 
-  // Stage 1: Today (Morning Pulse — 4 headline KPIs first, then clean 2-column Daily Brief + Consolidated Moves & Alerts)
+  // Pinned decision and today's numbers. Year history opens in place.
   top() {
     const S = B.stats;
-    const col = (title, k, vs) => `<div class="card kcard"><h3>${title}</h3><div class="kpi">${usd(S[k].revenue)}${vs ? `<small>${dlt(S[k].revenue, S[vs].revenue)}</small>` : ''}</div>
-      <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>ADR <b>${usd(S[k].adr)}</b></span><span>RevPAR <b>${usd(S[k].revpar)}</b></span><span>Nights <b>${S[k].nights}</b></span></div></div>`;
+    const split = B.revops && B.revops.wknd_mid && B.revops.wknd_mid.next60;
+    const w = split && split.wknd, m = split && split.mid;
+    const gaps = B.gaps || {};
     const open = B.flags || [];
-    const hasPaceFlag = open.some((f) => f.kind === 'pace');
-    const rawMoves = (B.moves || []).slice(0, 5);
-    // Avoid repeating the same pace warning in both Today's moves and Alerts & flags
-    const mv = rawMoves.filter((m) => !(hasPaceFlag && (m.kind === 'pace_behind' || /pace is behind/i.test(m.title || ''))));
-    // Trim redundant "Suggested action: ..." tail from Daily note when Today's moves already carries it
-    let noteText = B.suggestion ? stripNeedsYes(B.suggestion.text) : '';
-    if (noteText && mv.length) {
-      noteText = noteText.replace(/\s*Suggested action:[\s\S]*$/i, '').trim();
-    }
-    return `<section id="top"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
-      <div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best Year · ${S.best_year.year}${S.best_year.partial ? ' (YTD)' : ''}`, 'best_year') : ''}${col(`All time · since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div>
-      <div class="grid cols2">
-        <div class="card"><h3>Daily brief ${L('BOT')}</h3>${noteText ? `<div class="bignote">${esc(noteText)}</div>` : '<div class="lab">No brief yet.</div>'}
-          <div class="note">Urgent triggers (below-floor rates, 14-day midweek gaps, comp undercuts) appear in the single strip above when active.</div></div>
-        <div class="card"><h3>Today's moves &amp; alerts</h3>
-          ${mv.length ? `<ol class="moves">${mv.map((m) => `<li>${esc(stripNeedsYes(m.title))}<div class="why"><span class="num">${esc(m.number)}</span></div></li>`).join('')}</ol>` : '<div class="lab">No moves today: nothing triggered a rule.</div>'}
-          ${open.length ? `<h3 class="subhd">PriceLabs &amp; pace alerts · ${open.length}</h3><ul class="flist">${open.map(flagRow).join('')}</ul>` : ''}
-          <div class="note">Display only — each distinct alert appears once. Make any rate or min-stay changes directly in PriceLabs.</div></div>
-      </div></section>`;
+    const decision = B.decision || (B.suggestion ? stripNeedsYes(B.suggestion.text) : 'No pricing recommendation yet.');
+    const cell = (label, value) => `<div class="dcell"><span>${label}</span><b>${value}</b></div>`;
+    const col = (title, k, vs) => `<div class="card kcard"><h3>${title}</h3><div class="kpi">${usd(S[k].revenue)}${vs ? `<small>${dlt(S[k].revenue, S[vs].revenue)}</small>` : ''}</div>
+      <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>Average nightly rate <b>${usd(S[k].adr)}</b></span><span>Revenue per available night <b>${usd(S[k].revpar)}</b></span><span>Nights <b>${S[k].nights}</b></span></div></div>`;
+    const year = S ? `<details class="grow"><summary>Year to date and history</summary><div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best year, ${S.best_year.year}${S.best_year.partial ? ', year to date' : ''}`, 'best_year') : ''}${col(`All time, since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div></details>` : '';
+    const moves = (B.moves || []).slice(0, 3).map((mv) => stripNeedsYes(mv.title)).filter(Boolean);
+    const moveLine = moves.length ? `<details class="grow"><summary>Moves to make today</summary><ol class="moves">${moves.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>${open.length ? `<ul class="flist">${open.map(flagRow).join('')}</ul>` : ''}</details>` : '';
+    return `<section id="top" class="cockpit-in">
+      <p class="decision">${esc(decision)}</p>
+      <div class="dstrip" aria-label="Numbers that need a look today">
+        ${cell('Open nights, next 30 days', gaps.open30 != null ? String(gaps.open30) : '—')}
+        ${cell('Weekend occupancy, next 60 days', w ? pct(w.occ) : '—')}
+        ${cell('Weekday occupancy, next 60 days', m ? pct(m.occ) : '—')}
+        ${cell('Weekend list price', w && w.list_avg != null ? usd(w.list_avg) : '—')}
+        ${cell('Weekday list price', m && m.list_avg != null ? usd(m.list_avg) : '—')}
+        ${cell('Alerts today', String(open.length))}
+      </div>
+      ${moveLine}
+      ${year}
+    </section>`;
   },
 
   // Hospitable Annual Cycle (Oct 1 – Sep 30) Calendar — auto-rolls Oct 1, 3 months displayed in a row with carousel + inline cycle selector
@@ -526,6 +537,8 @@ const P = {
         const cls = ['calday', `st-${d.state}`];
         if (d.state === 'booked' && d.platform) cls.push(platCls(d.platform));
         if (d.is_past) cls.push('past');
+        const holiday = holidayName(d.date);
+        if (holiday) cls.push('hol');
         if (d.is_today) cls.push('today');
         if (d.is_checkin) cls.push('ci');
         if (d.is_last_night) cls.push('ln');
@@ -555,6 +568,7 @@ const P = {
           d.date,
           d.stay_label || (d.state === 'open' ? `Open${guestRate ? ` · ${guestRate}/nt (Hospitable guest checkout rate)` : ''}${d.min_stay ? ` · ${d.min_stay}n min` : ''}` : d.state),
           d.event ? `Event: ${d.event}` : '',
+          holiday,
         ].filter(Boolean).join(' · ');
         const attr = pickable ? ` data-calday="${esc(d.date)}" role="button" tabindex="0"` : '';
         return `<div class="${cls.join(' ')}"${attr} title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`;
@@ -564,7 +578,7 @@ const P = {
       return `<div class="calmo">
         <div class="calmohd">
           <b>${esc(m.label)}</b>
-          <span class="calmostats"><b class="${ms.occupancy_pct >= 50 ? 'g' : ms.occupancy_pct >= 25 ? 'ac' : ''}">${ms.occupancy_pct}% Occupancy</b> · ${ms.booked_nights} bk · ${ms.open_nights} open${blkCnt > 0 ? ` · ${blkCnt} blk` : ''}</span>
+          <span class="calmostats"><b class="${ms.occupancy_pct >= 50 ? 'g' : ms.occupancy_pct >= 25 ? 'ac' : ''}">${ms.occupancy_pct}% booked</b> · ${ms.booked_nights} booked · ${ms.open_nights} open${blkCnt > 0 ? ` · ${blkCnt} blocked` : ''}</span>
         </div>
         <div class="caldow"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div>
         <div class="caldays">${blanks}${cells}</div>
@@ -680,6 +694,7 @@ const P = {
           <span><i class="sw st-blocked"></i>Blocked</span>
           <span><i class="sw st-window"></i>Outside Window</span>
           <span><i class="sw st-open"></i>Open + Hospitable Rate</span>
+          <span><i class="sw sw-hol"></i>Ullr Fest, Christmas, and New Year</span>
           <span><i class="sw sw-ev"></i>Peak / Festival</span>
           <span><i class="sw sw-td"></i>Today</span>
         </div>
@@ -855,7 +870,7 @@ const P = {
       </div>`;
     })() : '';
 
-    return `<section id="pricing"><h2>Pricing Playbook</h2>
+    return `<section id="pricing"><h2>Price recommendations</h2>
       ${pnlCard}
       ${surgicalCard}
       ${eventsHtml}
@@ -1019,7 +1034,7 @@ const P = {
         <div class="note">${cn.rebooked_nights} of ${cn.cancelled_nights} cancelled nights were later rebooked by another paying guest (${unsold} went unsold).</div></div>`;
     })() : '';
 
-    return `<section id="pace"><h2>Booking Pace &amp; Business Health ${L(B.sources.hospitable.label)}</h2>
+    return `<section id="pace"><h2>Booking pace</h2>
       <div class="grid cols2">${paceCard}${convCard}</div>
       <div class="grid cols3">${pickupHtml}${wkndHtml}${gapHtml}</div>
       <div class="grid cols2">${leadsHtml}${cancelCard}</div></section>`;
@@ -1080,11 +1095,12 @@ const P = {
     const line = (r) => {
       if (r.kind === 'me') {
         const w = xform(r.weekend, true), a30 = xform(r.avg30, true), a60 = xform(r.avg60, true);
-        return `<tr class="me"><td><div class="nm"><span>${esc(r.name)}<small class="specs">3BR · 3BA · sleeps 8 · A-Frame${allIn ? ' · $450 clean + $0 guest fee' : ''}</small></span>${spark(r.spark, 'Breckhaus next 60 nights')}</div></td><td>${esc(r.area)}</td><td>${money(w)}<span class="lab">${esc(r.weekend_label)}${r.weekend_booked ? ' · booked' : ''}</span></td><td>${money(a30)}</td><td>${money(a60)}</td><td>${chg(r)}</td><td>—</td><td>—</td><td>${occPill(r.booked30, Math.round(100 * r.booked30 / 30))}</td></tr>`;
+        return `<tr class="me"><td><div class="nm"><span>${esc(r.name)}<small class="specs">3 bedrooms, 3 bathrooms, 2,700 square feet, single-family A-frame${allIn ? ', 450 dollar cleaning fee' : ''}</small></span>${spark(r.spark, 'Breckhaus next 60 nights')}</div></td><td>${esc(r.area)}</td><td>${money(w)}<span class="lab">${esc(r.weekend_label)}${r.weekend_booked ? ' · booked' : ''}</span></td><td>${money(a30)}</td><td>${money(a60)}</td><td>${chg(r)}</td><td>—</td><td>—</td><td>${occPill(r.booked30, Math.round(100 * r.booked30 / 30))}</td></tr>`;
       }
       if (r.kind === 'placeholder') return `<tr class="ph"><td>${esc(r.name)}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
       const nm = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.name)}</a>` : esc(r.name);
-      const specs = `${r.beds || 3}BR · ${r.baths || 3}BA · sleeps ${r.sleeps || 8}`;
+      const sqftTxt = r.sqft != null ? `, ${Number(r.sqft).toLocaleString('en-US')} square feet` : '';
+      const specs = `${r.beds == null ? 'bedrooms not listed' : `${r.beds} bedrooms`}, ${r.baths == null ? 'bathrooms not listed' : `${r.baths} bathrooms`}${sqftTxt}${r.home_type ? `, ${r.home_type}` : ''}`;
       const w = xform(r.weekend, false), a30 = xform(r.avg30, false), a60 = xform(r.avg60, false);
       const diffVal = allIn ? (w != null && meWkVal ? w - meWkVal : null) : r.diff;
       const diffPct = allIn ? (diffVal != null && meWkVal ? Math.round(100 * diffVal / meWkVal) : null) : r.diff_pct;
@@ -1094,15 +1110,14 @@ const P = {
       const sparkLabel = r.spark_kind === 'booked30' ? `${r.name} 30d booked trend` : r.spark_kind === 'weekend' ? `${r.name} weekend rate` : `${r.name} 30d avg`;
       return `<tr><td><div class="nm"><span>${nm}<small class="specs">${esc(specs)}</small></span>${spark(r.spark, sparkLabel)}</div></td><td>${esc(r.area || '—')}</td><td>${wkCell}</td><td>${money(a30)}${r.stale ? `<span class="lab">as of ${esc(md(r.as_of))}</span>` : ''}</td><td>${money(a60)}</td><td>${chg(r)}</td><td>${dd}${r.diff_as_of ? `<span class="lab">last ${esc(md(r.diff_as_of))}</span>` : ''}</td><td>${dp}</td><td>${occPill(r.booked30, r.occ30_pct)}</td></tr>`;
     };
-    const mkt3 = mk ? `${mk.compset.compset_size} 3BR listings (PriceLabs)` : '3BR market';
-    const exclNote = excl.length ? ` Apples-to-apples filter excluded: ${excl.map((x) => `${x.name} (townhouse)`).join(', ')}.` : '';
+    const mkt3 = mk ? `${mk.compset.compset_size} 3-bedroom listings in PriceLabs` : '3-bedroom market';
     const modeToggle = `<div class="seg" role="group" aria-label="Price comparison mode">
       <button type="button" data-mkmode="nightly" class="${!allIn ? 'on' : ''}">Nightly Base</button>
       <button type="button" data-mkmode="allin3" class="${allIn ? 'on' : ''}">All-In 3-Night Checkout</button>
     </div>`;
     const modeNote = allIn
       ? `All-In 3-Night Checkout = 3 × nightly + cleaning ($${myClean} Breckhaus / est. $${compClean} comps) + guest service fee (${myGuestPct}% Breckhaus host-only / est. ${compGuestPct}% comps) + ${taxPct}% Breck lodging tax.`
-      : `Detached Breckenridge / Blue River 3BR A-frames, cabins, and chalets sleeping 8–10 (no condos or townhomes).${exclNote} Switch to “All-In 3-Night Checkout” above to see what a guest actually pays after fees & tax.`;
+      : 'The ten homes are the closest 3-bedroom and 4-bedroom houses and cabins. A cabin counts as a single-family residence. The target is about 2,700 square feet, 3 bathrooms, in Blue River or Bracken Ridge.';
     const mkLead = (() => {
       const comps = rows.slice(1).filter((r) => r && r.kind !== 'placeholder' && !r.pending);
       const priced = comps.map((r) => xform(r.weekend ?? r.avg30, false)).filter((v) => v != null);
@@ -1112,8 +1127,8 @@ const P = {
         ? `You are priced higher than ${cheaper} of ${priced.length} priced nearby cabins right now — keep leading with your sauna and hot tub on weekends, and trim open weekdays if they stay quiet.`
         : 'You are priced right in line with or below your nearby cabins — you have room to hold firm on high-demand weekends.';
     })();
-    return `<section id="market"><div class="sechd"><h2>Market Comparison · ${rows.length - 1} Apples-to-Apples Comps</h2>${modeToggle}</div>
-      <div class="card">${mkLead ? `<div class="leadline">${esc(mkLead)}</div>` : ''}<div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property (3BR A-Frame / Cabin / Chalet)</th><th>Area</th><th>${allIn ? '3n Weekend Total' : 'This weekend'}</th><th>${allIn ? '3n (30d avg)' : '30-day avg'}</th><th>${allIn ? '3n (60d avg)' : '60-day avg'}</th><th>7d change</th><th>$ diff vs Breckhaus</th><th>% diff</th><th>Booked next 30</th></tr></thead>
+    return `<section id="market"><div class="sechd"><h2>Comparable homes · ${Math.max(0, rows.length - 1)}</h2>${modeToggle}</div>
+      <div class="card">${mkLead ? `<div class="leadline">${esc(mkLead)}</div>` : ''}<div class="swipe">Swipe sideways for all columns</div><div class="tw"><table class="mk"><thead><tr><th>Property</th><th>Neighborhood</th><th>${allIn ? '3-night weekend total' : 'This weekend'}</th><th>${allIn ? '3-night average, next 30 days' : '30-day average'}</th><th>${allIn ? '3-night average, next 60 days' : '60-day average'}</th><th>7-day change</th><th>Dollar difference versus Breckhaus</th><th>Percent difference</th><th>Nights booked in the next 30 days</th></tr></thead>
       <tbody>${rows.length ? line(rows[0]) + refRowHtml + rows.slice(1).map(line).join('') : ''}</tbody></table></div>
       <div class="note">${esc(modeNote)}</div>
       ${rp ? `<div class="sumline"><b>Market (${esc(mkt3)} ${L('SNAPSHOT')} ${esc(md(B.sources.revenue_pulse.as_of))}):</b> 3BR ADR ${usd(rp.adr.mkt3)}, occupancy ${rp.occ.mkt3}%, booked 60d ${rp.booked60.mkt}% · 4BR ADR ${usd(rp.adr.mkt4)}, occupancy ${rp.occ.mkt4}% · Breckhaus ADR ${usd(rp.adr.me)}, occupancy ${rp.occ.me}%, booked 60d ${rp.booked60.me}%. <b>Sauna:</b> ${esc(rp.sauna)} core comps have one${(B.tenant.amenities || []).includes('sauna') ? ', you do' : ''}.</div>` : ''}</div>
@@ -1268,14 +1283,17 @@ function render() {
   if (!B) return; const ui = saveUI();
   P.header();
   renderAlertStrip();
-  $('#main').innerHTML = ['top', 'calendar', 'pricing', 'pace', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
+  const cockpit = $('#cockpit');
+  if (cockpit) cockpit.innerHTML = P.top();
+  $('#main').innerHTML = [
+    `<section id="weekly"><h2>Weekly pricing and trends</h2>${P.pricing()}${P.pace()}</section>`,
+    P.calendar(),
+    P.market(),
+    P.outlook(),
+    P.ideas(),
+  ].join('');
   _spySecs = null;
   widths($('#main')); restoreUI(ui);
-  if (location.hash && !ui) {
-    const target = document.getElementById(location.hash.slice(1));
-    if (target) target.scrollIntoView({ behavior: 'auto' });
-  }
-  spy();
 }
 async function load() {
   try { B = await api('/api/bundle'); } catch (e) { if (e.message !== 'login') $('#main').innerHTML = `<div class="card err">Could not load: ${esc(e.message)}</div>`; return; }

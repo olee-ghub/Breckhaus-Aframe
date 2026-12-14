@@ -5,7 +5,20 @@ body{padding:env(safe-area-inset-top) 0 0}
 .wrap{max-width:1760px;width:100%;margin:0 auto;padding:12px 22px 44px}
 main>section{content-visibility:auto;contain-intrinsic-size:auto 480px}
 a{color:var(--ac)}
-header.topbar{position:sticky;top:0;z-index:6;background:rgba(11,15,20,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);margin:0}
+header.topbar{position:sticky;top:0;z-index:7;background:rgba(11,15,20,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);margin:0}
+.cockpit{position:sticky;top:58px;z-index:6;background:rgba(11,15,20,.96);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.cockpit-in{max-width:1760px;margin:0 auto;padding:10px 22px 12px}
+.decision{font-size:17px;font-weight:650;line-height:1.35;margin:0 0 10px}
+.dstrip{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+@media (min-width:760px){.dstrip{grid-template-columns:repeat(3,1fr)}}
+@media (min-width:1120px){.dstrip{grid-template-columns:repeat(6,1fr)}}
+.dcell{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0}
+.dcell span{display:block;color:var(--mut2);font-size:12px;line-height:1.25}
+.dcell b{display:block;font-size:18px;margin-top:2px}
+details.grow{margin-top:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 12px}
+details.grow summary{cursor:pointer;font-weight:650}
+details.grow[open] summary{margin-bottom:8px}
+#weekly>section{margin-bottom:14px}
 .topbar-in{max-width:1760px;width:100%;margin:0 auto;padding:8px 22px;display:flex;align-items:center;justify-content:space-between;gap:10px 20px;flex-wrap:wrap}
 .brand{min-width:0;display:flex;flex-direction:row;align-items:center;gap:6px 14px;flex-wrap:wrap}
 h1{font-size:21.85px;font-weight:800;letter-spacing:-.45px;line-height:1.1;white-space:nowrap}
@@ -246,6 +259,11 @@ table.mk.pln{min-width:560px;font-size:13px}
 .calday.empty{background:transparent;border-color:transparent}
 .calday.past{opacity:.48}
 .calday.today{box-shadow:0 0 0 2px #ffffff;border-color:#ffffff;opacity:1}
+.calday.hol{border:2.5px solid #e8b923;box-shadow:0 0 0 1px #f6e27a;opacity:1}
+.calday.hol:not(.st-booked):not(.st-owner){background:#f6e27a;color:#1c1404}
+.calday.hol:not(.st-booked):not(.st-owner) .calnum,
+.calday.hol:not(.st-booked):not(.st-owner) .calrt{color:#1c1404;font-weight:700}
+.sw-hol{background:#f6e27a;border:2px solid #e8b923}
 /* Stark, high-contrast booking source colors across the color wheel */
 .calday.st-booked.p-abnb{background:rgba(255,56,92,.34);border:1.5px solid #ff4d6d}
 .calday.st-booked.p-dir{background:rgba(0,194,255,.32);border:1.5px solid #38bdf8}

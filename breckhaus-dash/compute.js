@@ -694,14 +694,21 @@ export function pricingDecision(split) {
   return `Hold the weekend rate. Weekend occupancy is ${w.occ} percent and weekday occupancy is ${m.occ} percent over the next 60 days.`;
 }
 
-// Gold box on the calendar. Ullr Fest is December 17–19. Christmas week runs December 24 through January 1.
+// Gold box on the calendar. Each holiday is the Sunday–Saturday week that contains it.
+// Ullr Fest is December 17–19. Christmas is December 25. New Year is January 1.
 export function holidayMark(isoDate) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || ''));
   if (!match) return null;
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (month === 12 && day >= 17 && day <= 19) return 'Ullr Fest';
-  if ((month === 12 && day >= 24) || (month === 1 && day === 1)) return 'Christmas and New Year';
+  const year = Number(match[1]);
+  const utc = Date.UTC(year, Number(match[2]) - 1, Number(match[3]));
+  const sunday = utc - new Date(utc).getUTCDay() * 86400000;
+  const weekOf = (y, monthIndex, day) => {
+    const anchor = Date.UTC(y, monthIndex, day);
+    return anchor - new Date(anchor).getUTCDay() * 86400000;
+  };
+  if (sunday === weekOf(year, 11, 17) || sunday === weekOf(year - 1, 11, 17)) return 'Ullr Fest';
+  if (sunday === weekOf(year, 11, 25) || sunday === weekOf(year - 1, 11, 25)) return 'Christmas';
+  if (sunday === weekOf(year, 0, 1) || sunday === weekOf(year + 1, 0, 1)) return 'New Year';
   return null;
 }
 

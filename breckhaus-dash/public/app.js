@@ -21,10 +21,16 @@ const MT_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', mo
 function holidayName(iso) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
   if (!match) return '';
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (month === 12 && day >= 17 && day <= 19) return 'Ullr Fest';
-  if ((month === 12 && day >= 24) || (month === 1 && day === 1)) return 'Christmas and New Year';
+  const year = Number(match[1]);
+  const utc = Date.UTC(year, Number(match[2]) - 1, Number(match[3]));
+  const sunday = utc - new Date(utc).getUTCDay() * 86400000;
+  const weekOf = (y, monthIndex, day) => {
+    const anchor = Date.UTC(y, monthIndex, day);
+    return anchor - new Date(anchor).getUTCDay() * 86400000;
+  };
+  if (sunday === weekOf(year, 11, 17) || sunday === weekOf(year - 1, 11, 17)) return 'Ullr Fest';
+  if (sunday === weekOf(year, 11, 25) || sunday === weekOf(year - 1, 11, 25)) return 'Christmas';
+  if (sunday === weekOf(year, 0, 1) || sunday === weekOf(year + 1, 0, 1)) return 'New Year';
   return '';
 }
 const UTC_DOW_FMT = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' });
@@ -532,7 +538,7 @@ const P = {
     }
 
     const renderMonth = (m) => {
-      const blanks = Array.from({ length: m.first_dow }, () => '<div class="calday empty" aria-hidden="true"></div>').join('');
+      const blanks = Array.from({ length: m.first_dow }, () => ({ html: '<div class="calday empty" aria-hidden="true"></div>', holiday: '' }));
       const cells = (m.days || []).map((d) => {
         const cls = ['calday', `st-${d.state}`];
         if (d.state === 'booked' && d.platform) cls.push(platCls(d.platform));
@@ -571,8 +577,16 @@ const P = {
           holiday,
         ].filter(Boolean).join(' · ');
         const attr = pickable ? ` data-calday="${esc(d.date)}" role="button" tabindex="0"` : '';
-        return `<div class="${cls.join(' ')}"${attr} title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`;
-      }).join('');
+        return { html: `<div class="${cls.join(' ')}"${attr} title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`, holiday };
+      });
+      const slots = blanks.concat(cells);
+      while (slots.length % 7) slots.push({ html: '<div class="calday empty" aria-hidden="true"></div>', holiday: '' });
+      const weeks = [];
+      for (let i = 0; i < slots.length; i += 7) {
+        const week = slots.slice(i, i + 7);
+        const name = week.map((slot) => slot.holiday).find(Boolean) || '';
+        weeks.push(`<div class="calweek${name ? ' holweek' : ''}"${name ? ` title="${esc(name)}"` : ''}>${week.map((slot) => slot.html).join('')}</div>`);
+      }
       const ms = m.summary || {};
       const blkCnt = (ms.blocked_nights || 0) + (ms.owner_nights || 0);
       return `<div class="calmo">
@@ -581,7 +595,7 @@ const P = {
           <span class="calmostats"><b class="${ms.occupancy_pct >= 50 ? 'g' : ms.occupancy_pct >= 25 ? 'ac' : ''}">${ms.occupancy_pct}% booked</b> · ${ms.booked_nights} booked · ${ms.open_nights} open${blkCnt > 0 ? ` · ${blkCnt} blocked` : ''}</span>
         </div>
         <div class="caldow"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div>
-        <div class="caldays">${blanks}${cells}</div>
+        <div class="caldays">${weeks.join('')}</div>
       </div>`;
     };
 
@@ -694,7 +708,7 @@ const P = {
           <span><i class="sw st-blocked"></i>Blocked</span>
           <span><i class="sw st-window"></i>Outside Window</span>
           <span><i class="sw st-open"></i>Open + Hospitable Rate</span>
-          <span><i class="sw sw-hol"></i>Ullr Fest, Christmas, and New Year</span>
+          <span><i class="sw sw-hol"></i>Ullr Fest week, Christmas week, and New Year week</span>
           <span><i class="sw sw-ev"></i>Peak / Festival</span>
           <span><i class="sw sw-td"></i>Today</span>
         </div>

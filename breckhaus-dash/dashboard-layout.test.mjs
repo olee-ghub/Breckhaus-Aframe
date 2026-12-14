@@ -16,12 +16,19 @@ test('the page is one scroll with a pinned decision and no section tabs', () => 
 });
 
 test('holiday weeks get a gold box and cabins stay in the comp note', () => {
+  assert.equal(holidayMark('2026-12-13'), 'Ullr Fest');
   assert.equal(holidayMark('2026-12-18'), 'Ullr Fest');
-  assert.equal(holidayMark('2026-12-25'), 'Christmas and New Year');
-  assert.equal(holidayMark('2027-01-01'), 'Christmas and New Year');
-  assert.equal(holidayMark('2026-12-16'), null);
-  assert.match(css, /\.calday\.hol\{[^}]*#e8b923/);
+  assert.equal(holidayMark('2026-12-19'), 'Ullr Fest');
+  assert.equal(holidayMark('2026-12-12'), null);
+  assert.equal(holidayMark('2026-12-20'), 'Christmas');
+  assert.equal(holidayMark('2026-12-25'), 'Christmas');
+  assert.equal(holidayMark('2026-12-27'), 'New Year');
+  assert.equal(holidayMark('2027-01-01'), 'New Year');
+  assert.equal(holidayMark('2027-01-03'), null);
+  assert.match(css, /\.calweek\.holweek\{[^}]*#e8b923/);
+  assert.match(css, /\.calday\.hol\.st-booked\.p-abnb/);
   assert.match(css, /#1c1404/);
+  assert.match(app, /class="calweek/);
   assert.match(app, /A cabin counts as a single-family residence/);
 });
 

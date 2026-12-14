@@ -206,6 +206,55 @@ export function summarizeComps(top, n) {
     occ_p25: pct(occs, .25), occ_p50: pct(occs, .5), occ_p75: pct(occs, .75), amenities: amen, k: top.length } };
 }
 export const COMP_SCORE_SQL = 'ABS(beds-?1)*3.0 + ABS(baths-?2)*1.5 + ABS(sqft-?3)/400.0 + ABS(sleeps-?4)*0.5 + (sauna<>?5)*0.7 + (hot_tub<>?6)*0.7 + (game_room<>?7)*0.7';
+
+// Target profile: about 2,700 square feet, 3 bathrooms, a single-family house or cabin, Blue River or Bracken Ridge.
+// Three bedrooms and four bedrooms are both eligible. Lower score is a closer match. The list is the best 10.
+export const COMP_SQFT_TARGET = 2700;
+export const COMP_LIMIT = 10;
+
+function compSqft(row) {
+  if (!row || row.sqft == null || row.sqft === '') return null;
+  const n = Number(row.sqft);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Townhouses, condos, duplexes, and apartments are out. A cabin stays in: it is a single-family residence.
+export function compHardExclude(row) {
+  const reasons = [];
+  const beds = Number(row && row.beds);
+  const type = String((row && row.home_type) || '').trim();
+  const typeL = type.toLowerCase();
+  if (beds !== 3 && beds !== 4) reasons.push(Number.isFinite(beds) ? `${beds} bedrooms` : 'bedroom count is missing');
+  if (/townhouse|condo|duplex|apartment/.test(typeL)) reasons.push(`${type} is not a single-family home`);
+  else if (!/single[ -]family|entire home|entire house|entire cabin|\bcabin\b/.test(typeL)) {
+    reasons.push(type ? `${type} is not a house or cabin` : 'home type is not in the listing');
+  }
+  return reasons;
+}
+
+// Missing square footage costs as much as being 600 square feet off the 2,700 target.
+// A published size still ranks by its actual distance. A number under 1,200 is a room, not the home.
+export function compClosenessScore(row) {
+  let score = 0;
+  const baths = Number(row && row.baths);
+  const sqft = compSqft(row);
+  const area = String((row && row.area) || '').trim();
+  if (!Number.isFinite(baths)) score += 8;
+  else if (baths !== 3) score += Math.abs(baths - 3) * 8;
+  if (sqft == null || sqft < 1200) score += 6;
+  else score += Math.abs(sqft - COMP_SQFT_TARGET) / 100;
+  if (!area) score += 3;
+  else if (!/blue river|bracken ridge/i.test(area)) score += 4;
+  return Math.round(score * 100) / 100;
+}
+
+export function rankComps(rows) {
+  return (rows || [])
+    .filter((row) => compHardExclude(row).length === 0)
+    .map((row) => ({ ...row, score: compClosenessScore(row) }))
+    .sort((a, b) => a.score - b.score || String(a.name || '').localeCompare(String(b.name || '')))
+    .slice(0, COMP_LIMIT);
+}
 export function normSubject(input) {
   const n = (v, d, lo, hi) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
   return { beds: n(input.beds, 3, 1, 12), baths: n(input.baths, 2, 1, 12), sqft: n(input.sqft, 2000, 300, 20000),
@@ -420,7 +469,10 @@ export function marketTable({ today, prices, pricesAsOf, oldPrices, oldAsOf, idx
   for (const c of comps || []) {
     const list = (by.get(c.comp_id) || []).slice().sort((a, b) => (a.as_of < b.as_of ? 1 : -1)); // newest first
     const cur = list[0];
-    const row = { kind: c.status === 'placeholder' ? 'placeholder' : 'comp', id: c.comp_id, name: c.name, area: c.area || '', url: c.airbnb_url || null, beds: c.beds, baths: c.baths, sleeps: c.sleeps, pending: !cur };
+    const row = {
+      kind: c.status === 'placeholder' ? 'placeholder' : 'comp', id: c.comp_id, name: c.name, area: c.area || '', url: c.airbnb_url || null,
+      beds: c.beds, baths: c.baths, sleeps: c.sleeps, sqft: c.sqft == null ? null : c.sqft, home_type: c.home_type || null, verify_note: c.verify_note || null, pending: !cur,
+    };
     if (cur) {
       const latestWk = list.find((x) => x.weekend_rate != null) || null;
       const latestA30 = list.find((x) => x.avg30 != null) || null;

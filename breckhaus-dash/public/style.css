@@ -13,6 +13,14 @@ header.topbar{position:sticky;top:0;z-index:7;background:rgba(11,15,20,.95);back
 .rectext{flex:1;min-width:0;overflow-wrap:anywhere}
 .openblock{margin:0 0 14px}
 .openblock h2{margin-bottom:8px}
+.yhrow{display:flex;align-items:stretch;gap:14px;margin:0 0 14px}
+.yhrow .openblock{margin:0;min-width:0;flex:1 1 auto}
+.yhrow #year-to-date{flex:0 1 320px}
+.yhrow #history{flex:1 1 0}
+.histgrid{grid-template-columns:1fr}
+.yhrow .kcard{min-width:0;overflow-wrap:anywhere}
+@media (min-width:980px){.histgrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:860px){.yhrow{flex-direction:column}.yhrow #year-to-date{flex-basis:auto}}
 .dstrip{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 @media (min-width:760px){.dstrip{grid-template-columns:repeat(3,1fr)}}
 @media (min-width:1120px){.dstrip{grid-template-columns:repeat(6,1fr)}}

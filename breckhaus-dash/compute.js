@@ -206,6 +206,32 @@ export function summarizeComps(top, n) {
     occ_p25: pct(occs, .25), occ_p50: pct(occs, .5), occ_p75: pct(occs, .75), amenities: amen, k: top.length } };
 }
 export const COMP_SCORE_SQL = 'ABS(beds-?1)*3.0 + ABS(baths-?2)*1.5 + ABS(sqft-?3)/400.0 + ABS(sleeps-?4)*0.5 + (sauna<>?5)*0.7 + (hot_tub<>?6)*0.7 + (game_room<>?7)*0.7';
+
+// Apples-to-apples band around Breckhaus (2,700 square feet): within 300 square feet.
+export const COMP_SQFT_MIN = 2400;
+export const COMP_SQFT_MAX = 3000;
+export const COMP_LIMIT = 10;
+
+// A row qualifies only when every field is present and matches. Missing square footage
+// or a home type that is not the words "single-family" is a reason, not a pass.
+export function compFitReasons(row) {
+  const reasons = [];
+  const beds = Number(row && row.beds);
+  const baths = Number(row && row.baths);
+  const sqft = row && row.sqft != null && row.sqft !== '' ? Number(row.sqft) : null;
+  const area = String((row && row.area) || '').trim();
+  const type = String((row && row.home_type) || '').trim();
+  const typeL = type.toLowerCase();
+  if (beds !== 3) reasons.push(Number.isFinite(beds) ? `${beds} bedrooms` : 'bedroom count is missing');
+  if (baths !== 3) reasons.push(Number.isFinite(baths) ? `${baths} bathrooms` : 'bathroom count is missing');
+  if (sqft == null || !Number.isFinite(sqft)) reasons.push('square footage is not in the listing');
+  else if (sqft < COMP_SQFT_MIN || sqft > COMP_SQFT_MAX) reasons.push(`${sqft.toLocaleString('en-US')} square feet is outside 2,400 to 3,000`);
+  if (!area) reasons.push('neighborhood is missing');
+  else if (!/blue river|bracken ridge/i.test(area)) reasons.push(`neighborhood is ${area}`);
+  if (/townhouse|condo|duplex|apartment/i.test(typeL)) reasons.push(`${type} is not a single-family home`);
+  else if (!/single[ -]family/i.test(typeL)) reasons.push(type ? `${type} is not labeled single-family` : 'home type is not in the listing');
+  return reasons;
+}
 export function normSubject(input) {
   const n = (v, d, lo, hi) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
   return { beds: n(input.beds, 3, 1, 12), baths: n(input.baths, 2, 1, 12), sqft: n(input.sqft, 2000, 300, 20000),
@@ -420,7 +446,10 @@ export function marketTable({ today, prices, pricesAsOf, oldPrices, oldAsOf, idx
   for (const c of comps || []) {
     const list = (by.get(c.comp_id) || []).slice().sort((a, b) => (a.as_of < b.as_of ? 1 : -1)); // newest first
     const cur = list[0];
-    const row = { kind: c.status === 'placeholder' ? 'placeholder' : 'comp', id: c.comp_id, name: c.name, area: c.area || '', url: c.airbnb_url || null, beds: c.beds, baths: c.baths, sleeps: c.sleeps, pending: !cur };
+    const row = {
+      kind: c.status === 'placeholder' ? 'placeholder' : 'comp', id: c.comp_id, name: c.name, area: c.area || '', url: c.airbnb_url || null,
+      beds: c.beds, baths: c.baths, sleeps: c.sleeps, sqft: c.sqft == null ? null : c.sqft, home_type: c.home_type || null, verify_note: c.verify_note || null, pending: !cur,
+    };
     if (cur) {
       const latestWk = list.find((x) => x.weekend_rate != null) || null;
       const latestA30 = list.find((x) => x.avg30 != null) || null;

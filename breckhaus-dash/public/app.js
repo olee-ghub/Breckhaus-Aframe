@@ -1070,11 +1070,12 @@ const P = {
     const line = (r) => {
       if (r.kind === 'me') {
         const w = xform(r.weekend, true), a30 = xform(r.avg30, true), a60 = xform(r.avg60, true);
-        return `<tr class="me"><td><div class="nm"><span>${esc(r.name)}<small class="specs">3BR · 3BA · sleeps 8 · A-Frame${allIn ? ' · $450 clean + $0 guest fee' : ''}</small></span>${spark(r.spark, 'Breckhaus next 60 nights')}</div></td><td>${esc(r.area)}</td><td>${money(w)}<span class="lab">${esc(r.weekend_label)}${r.weekend_booked ? ' · booked' : ''}</span></td><td>${money(a30)}</td><td>${money(a60)}</td><td>${chg(r)}</td><td>—</td><td>—</td><td>${occPill(r.booked30, Math.round(100 * r.booked30 / 30))}</td></tr>`;
+        return `<tr class="me"><td><div class="nm"><span>${esc(r.name)}<small class="specs">3 bedrooms, 3 bathrooms, 2,700 square feet, single-family A-frame${allIn ? ', $450 cleaning, no guest fee' : ''}</small></span>${spark(r.spark, 'Breckhaus next 60 nights')}</div></td><td>${esc(r.area)}</td><td>${money(w)}<span class="lab">${esc(r.weekend_label)}${r.weekend_booked ? ' · booked' : ''}</span></td><td>${money(a30)}</td><td>${money(a60)}</td><td>${chg(r)}</td><td>—</td><td>—</td><td>${occPill(r.booked30, Math.round(100 * r.booked30 / 30))}</td></tr>`;
       }
       if (r.kind === 'placeholder') return `<tr class="ph"><td>${esc(r.name)}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
       const nm = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.name)}</a>` : esc(r.name);
-      const specs = `${r.beds || 3}BR · ${r.baths || 3}BA · sleeps ${r.sleeps || 8}`;
+      const sqftTxt = r.sqft != null ? `${Number(r.sqft).toLocaleString('en-US')} square feet` : 'square footage not in the listing';
+      const specs = `${r.beds == null ? 'bedrooms missing' : `${r.beds} bedrooms`}, ${r.baths == null ? 'bathrooms missing' : `${r.baths} bathrooms`}, ${sqftTxt}, ${r.home_type || 'home type not in the listing'}`;
       const w = xform(r.weekend, false), a30 = xform(r.avg30, false), a60 = xform(r.avg60, false);
       const diffVal = allIn ? (w != null && meWkVal ? w - meWkVal : null) : r.diff;
       const diffPct = allIn ? (diffVal != null && meWkVal ? Math.round(100 * diffVal / meWkVal) : null) : r.diff_pct;
@@ -1084,15 +1085,25 @@ const P = {
       const sparkLabel = r.spark_kind === 'booked30' ? `${r.name} 30d booked trend` : r.spark_kind === 'weekend' ? `${r.name} weekend rate` : `${r.name} 30d avg`;
       return `<tr><td><div class="nm"><span>${nm}<small class="specs">${esc(specs)}</small></span>${spark(r.spark, sparkLabel)}</div></td><td>${esc(r.area || '—')}</td><td>${wkCell}</td><td>${money(a30)}${r.stale ? `<span class="lab">as of ${esc(md(r.as_of))}</span>` : ''}</td><td>${money(a60)}</td><td>${chg(r)}</td><td>${dd}${r.diff_as_of ? `<span class="lab">last ${esc(md(r.diff_as_of))}</span>` : ''}</td><td>${dp}</td><td>${occPill(r.booked30, r.occ30_pct)}</td></tr>`;
     };
-    const mkt3 = mk ? `${mk.compset.compset_size} 3BR listings (PriceLabs)` : '3BR market';
-    const exclNote = excl.length ? ` Apples-to-apples filter excluded: ${excl.map((x) => `${x.name} (townhouse)`).join(', ')}.` : '';
+    const mkt3 = mk ? `${mk.compset.compset_size} 3-bedroom listings (PriceLabs)` : '3-bedroom market';
+    const exclLine = (x) => {
+      const bits = [
+        x.beds == null ? null : `${x.beds} bedrooms`,
+        x.baths == null ? null : `${x.baths} bathrooms`,
+        x.sqft != null ? `${Number(x.sqft).toLocaleString('en-US')} square feet` : 'square footage not in the listing',
+        x.home_type || 'home type not in the listing',
+        x.area || 'neighborhood missing',
+      ].filter(Boolean);
+      return `${x.name}: ${bits.join(', ')}. ${x.verify_note || 'Does not meet the filter.'}`;
+    };
+    const compCount = Math.max(0, rows.length - 1);
     const modeToggle = `<div class="seg" role="group" aria-label="Price comparison mode">
       <button type="button" data-mkmode="nightly" class="${!allIn ? 'on' : ''}">Nightly Base</button>
       <button type="button" data-mkmode="allin3" class="${allIn ? 'on' : ''}">All-In 3-Night Checkout</button>
     </div>`;
     const modeNote = allIn
       ? `All-In 3-Night Checkout = 3 × nightly + cleaning ($${myClean} Breckhaus / est. $${compClean} comps) + guest service fee (${myGuestPct}% Breckhaus host-only / est. ${compGuestPct}% comps) + ${taxPct}% Breck lodging tax.`
-      : `Detached Breckenridge / Blue River 3BR A-frames, cabins, and chalets sleeping 8–10 (no condos or townhomes).${exclNote} Switch to “All-In 3-Night Checkout” above to see what a guest actually pays after fees & tax.`;
+      : `Comparable homes must be 3 bedrooms, 3 bathrooms, 2,400 to 3,000 square feet, labeled single-family, and in Blue River or Bracken Ridge. The list stops at 10. A listing stays off this table when square footage or home type cannot be verified.`;
     const mkLead = (() => {
       const comps = rows.slice(1).filter((r) => r && r.kind !== 'placeholder' && !r.pending);
       const priced = comps.map((r) => xform(r.weekend ?? r.avg30, false)).filter((v) => v != null);
@@ -1102,11 +1113,18 @@ const P = {
         ? `You are priced higher than ${cheaper} of ${priced.length} priced nearby cabins right now — keep leading with your sauna and hot tub on weekends, and trim open weekdays if they stay quiet.`
         : 'You are priced right in line with or below your nearby cabins — you have room to hold firm on high-demand weekends.';
     })();
-    return `<section id="market"><div class="sechd"><h2>Market Comparison · ${rows.length - 1} Apples-to-Apples Comps</h2>${modeToggle}</div>
-      <div class="card">${mkLead ? `<div class="leadline">${esc(mkLead)}</div>` : ''}<div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property (3BR A-Frame / Cabin / Chalet)</th><th>Area</th><th>${allIn ? '3n Weekend Total' : 'This weekend'}</th><th>${allIn ? '3n (30d avg)' : '30-day avg'}</th><th>${allIn ? '3n (60d avg)' : '60-day avg'}</th><th>7d change</th><th>$ diff vs Breckhaus</th><th>% diff</th><th>Booked next 30</th></tr></thead>
+    const emptyComps = compCount === 0
+      ? '<div class="leadline">No comparable home currently meets every rule, so the confirmed list is empty.</div>'
+      : '';
+    const exclHtml = excl.length
+      ? `<div class="note"><b>Not on the confirmed list.</b> ${excl.map((x) => esc(exclLine(x))).join(' ')}</div>`
+      : '';
+    return `<section id="market"><div class="sechd"><h2>Market comparison · ${compCount} confirmed comparable homes</h2>${modeToggle}</div>
+      <div class="card">${emptyComps}${mkLead ? `<div class="leadline">${esc(mkLead)}</div>` : ''}<div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property</th><th>Neighborhood</th><th>${allIn ? '3-night weekend total' : 'This weekend'}</th><th>${allIn ? '3-night average, next 30 days' : '30-day average'}</th><th>${allIn ? '3-night average, next 60 days' : '60-day average'}</th><th>7-day change</th><th>Dollar difference versus Breckhaus</th><th>Percent difference</th><th>Nights booked in the next 30 days</th></tr></thead>
       <tbody>${rows.length ? line(rows[0]) + refRowHtml + rows.slice(1).map(line).join('') : ''}</tbody></table></div>
       <div class="note">${esc(modeNote)}</div>
-      ${rp ? `<div class="sumline"><b>Market (${esc(mkt3)} ${L('SNAPSHOT')} ${esc(md(B.sources.revenue_pulse.as_of))}):</b> 3BR ADR ${usd(rp.adr.mkt3)}, occupancy ${rp.occ.mkt3}%, booked 60d ${rp.booked60.mkt}% · 4BR ADR ${usd(rp.adr.mkt4)}, occupancy ${rp.occ.mkt4}% · Breckhaus ADR ${usd(rp.adr.me)}, occupancy ${rp.occ.me}%, booked 60d ${rp.booked60.me}%. <b>Sauna:</b> ${esc(rp.sauna)} core comps have one${(B.tenant.amenities || []).includes('sauna') ? ', you do' : ''}.</div>` : ''}</div>
+      ${exclHtml}
+      ${rp ? `<div class="sumline"><b>Market (${esc(mkt3)} ${L('SNAPSHOT')} ${esc(md(B.sources.revenue_pulse.as_of))}):</b> 3-bedroom average nightly rate ${usd(rp.adr.mkt3)}, occupancy ${rp.occ.mkt3}%, booked over 60 days ${rp.booked60.mkt}% · 4-bedroom average nightly rate ${usd(rp.adr.mkt4)}, occupancy ${rp.occ.mkt4}% · Breckhaus average nightly rate ${usd(rp.adr.me)}, occupancy ${rp.occ.me}%, booked over 60 days ${rp.booked60.me}%. <b>Sauna:</b> ${esc(rp.sauna)} core comparable homes have one${(B.tenant.amenities || []).includes('sauna') ? ', and Breckhaus does' : ''}.</div>` : ''}</div>
       ${plFeedCard()}</section>`;
   },
 

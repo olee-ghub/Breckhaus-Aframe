@@ -867,10 +867,22 @@ const P = {
       const weekGrid = (() => {
         if (!nights.length) return '<div class="lab">No open nights found in the next 45 days.</div>';
         const byDate = new Map(nights.map((n) => [n.stay_date, n]));
+        const counts = nights.reduce((acc, n) => {
+          const key = n.action === 'raise' || n.action === 'lower' ? n.action : 'hold';
+          acc[key] += 1;
+          return acc;
+        }, { raise: 0, lower: 0, hold: 0 });
         let cursor = isoUtc(nights[0].stay_date);
         let end = isoUtc(nights[nights.length - 1].stay_date);
         cursor -= new Date(cursor).getUTCDay() * 86400000;
         end += (6 - new Date(end).getUTCDay()) * 86400000;
+        const SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+        const legend = `<div class="wklegend" aria-label="Rate change categories">
+          <span class="wkkey raise"><i></i>Raise ${counts.raise}</span>
+          <span class="wkkey lower"><i></i>Lower ${counts.lower}</span>
+          <span class="wkkey hold"><i></i>Hold ${counts.hold}</span>
+          <span class="wkkey empty"><i></i>No open night</span>
+        </div>`;
         const head = `<div class="wkhead">${WEEKDAYS.map((name) => `<span>${name}</span>`).join('')}</div>`;
         const weeks = [];
         for (let weekStart = cursor; weekStart <= end; weekStart += 7 * 86400000) {
@@ -878,26 +890,37 @@ const P = {
           for (let i = 0; i < 7; i++) {
             const iso = utcIso(weekStart + i * 86400000);
             const night = byDate.get(iso);
-            const when = `${WEEKDAYS[i]} ${md(iso)}`;
+            const when = `${SHORT[i]} ${md(iso)}`;
             if (!night) {
-              days.push(`<div class="wkday wkempty"><span class="wkwhen">${esc(when)}</span><span class="lab">No open-night rate change</span></div>`);
+              days.push(`<div class="wkday wkempty" title="No open-night rate change"><span class="wkwhen">${esc(when)}</span></div>`);
               continue;
             }
             const rank = rankByDate.get(iso);
-            const change = night.delta_pct === 0 ? 'No change' : `${sgn(night.delta_pct)}${Math.abs(night.delta_pct)} percent`;
-            const note = [night.event_signal, night.weather_signal].filter(Boolean).join('. ');
-            days.push(`<div class="wkday ${esc(night.action || 'hold')}" title="${esc(night.reasoning || '')}">
-              <span class="wkwhen">${rank ? `<b class="wkrank">Rank ${rank}</b> ` : ''}${esc(when)}</span>
-              <b class="wkact ${actCls(night.action)}">${actWord(night.action)}</b>
-              <span class="wkrate">Current rate ${usd(night.current_rate)}</span>
-              <span class="wkrate">Suggested rate <b class="${night.action === 'raise' ? 'g' : night.action === 'lower' ? 'ac' : ''}">${usd(night.suggested_rate)}</b></span>
-              <span class="wkrate">${esc(change)}</span>
-              ${note ? `<span class="wksig">${esc(note)}</span>` : ''}
+            const action = night.action || 'hold';
+            const changed = night.delta_pct !== 0 && night.current_rate !== night.suggested_rate;
+            const change = `${sgn(night.delta_pct)}${Math.abs(night.delta_pct)}%`;
+            const price = changed
+              ? `<span class="wkprice"><span class="wkcur">${usd(night.current_rate)}</span> → <b class="wknew">${usd(night.suggested_rate)}</b></span>`
+              : `<span class="wkprice"><b>${usd(night.current_rate)}</b></span>`;
+            const tip = [
+              rank ? `Rank ${rank}` : '',
+              `${WEEKDAYS[i]} ${md(iso)}`,
+              `${actWord(action)} from ${usd(night.current_rate)} to ${usd(night.suggested_rate)}${changed ? `, ${change}` : ', no change'}`,
+              night.event_signal,
+              night.weather_signal,
+              night.reasoning,
+            ].filter(Boolean).join('. ');
+            days.push(`<div class="wkday ${esc(action)}" title="${esc(tip)}">
+              <span class="wktopline"><span class="wkwhen">${esc(when)}</span>${rank ? `<span class="wkrank">${rank}</span>` : ''}</span>
+              <span class="wkactline"><b class="wkact ${actCls(action)}">${actWord(action)}</b>${changed ? `<b class="wkdelta">${esc(change)}</b>` : ''}</span>
+              ${price}
+              ${night.event_signal ? `<span class="wksig">${esc(night.event_signal)}</span>` : ''}
+              ${night.weather_signal ? `<span class="wksig wkweather">${esc(night.weather_signal)}</span>` : ''}
             </div>`);
           }
           weeks.push(`<div class="wkweek">${days.join('')}</div>`);
         }
-        return `<div class="wkcal">${head}${weeks.join('')}</div>`;
+        return `<div class="wkcal">${legend}${head}${weeks.join('')}</div>`;
       })();
 
       const kindWords = {

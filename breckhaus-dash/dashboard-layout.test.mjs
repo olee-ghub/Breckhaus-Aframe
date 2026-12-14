@@ -43,6 +43,10 @@ test('holiday weeks get a gold box and cabins stay in the comp note', () => {
   assert.doesNotMatch(app, /<details/);
   assert.match(app, /Suggestions that work get trusted more the next time/);
   assert.match(css, /\.wkday\{[^}]*overflow-wrap:anywhere/);
+  assert.match(app, /class="wklegend"/);
+  assert.match(app, /wkkey raise/);
+  assert.match(css, /\.wkday\.raise\{[^}]*#4ade80/);
+  assert.match(css, /\.wkday\.lower\{[^}]*#fbbf24/);
   assert.match(app, /A cabin counts as a single-family residence/);
 });
 

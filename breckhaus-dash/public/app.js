@@ -336,7 +336,27 @@ function plChart(nights, set, title) {
   return `<div class="plchart"><h3>${esc(title)}</h3><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${series.map(line).join('')}${labels}</svg><div class="pllegs">${legend}</div></div>`;
 }
 
-const flagRow = (f) => `<li class="fli ${esc(f.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(stripNeedsYes(f.title))}</b>${f.why ? `<span class="lab"> · ${esc(stripNeedsYes(f.why))}</span>` : ''}</div></li>`;
+const MONTH_FULL = { Jan: 'January', Feb: 'February', Mar: 'March', Apr: 'April', May: 'May', Jun: 'June', Jul: 'July', Aug: 'August', Sep: 'September', Oct: 'October', Nov: 'November', Dec: 'December' };
+function plainAlert(f) {
+  if (!f || /^pace-ly-\d+$/.test(f.id || '')) return '';
+  const pace = [...String(f.title || '').matchAll(/(\d+)d\s+(\d+)%\s+vs\s+(\d+)%/g)];
+  if (f.kind === 'pace' && pace.length) {
+    const bits = pace.map((m, i) => (i === 0
+      ? `next ${m[1]} nights ${m[2]} percent booked versus ${m[3]} percent market`
+      : `next ${m[1]} nights ${m[2]} versus ${m[3]}`));
+    const lastYear = [...String(f.why || '').matchAll(/(\d+)d\s+(\d+)%/g)].map((m) => m[2]);
+    const compared = lastYear.length ? `, compared to last year ${lastYear.join(', ').replace(/, ([^,]+)$/, ', and $1')} percent` : '';
+    return `Pace trailing the market — ${bits.join(', ')}${compared}.`;
+  }
+  const drop = /([A-Z][a-z]{2}) (\d+): \$(\d[\d,]*)\s*(?:→|->)\s*\$(\d[\d,]*)\s*\([−-](\d+)%\)/.exec(f.title || '');
+  if (f.kind === 'rate_drop' && drop) {
+    const from = Number(drop[3].replace(/,/g, '')).toLocaleString('en-US');
+    const to = Number(drop[4].replace(/,/g, '')).toLocaleString('en-US');
+    return `${MONTH_FULL[drop[1]] || drop[1]} ${drop[2]} rate dropped from ${from} to ${to} dollars, down ${drop[5]} percent from yesterday's snapshot.`;
+  }
+  return [stripNeedsYes(f.title), stripNeedsYes(f.why)].filter(Boolean).join('. ');
+}
+const flagRow = (f) => `<li class="fli ${esc(f.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(plainAlert(f))}</b></div></li>`;
 
 function plFeedCard() {
   const f = B.market_percentiles, nights = f && f.nights;
@@ -472,22 +492,28 @@ const P = {
     const cell = (label, value) => `<div class="dcell"><span>${label}</span><b>${value}</b></div>`;
     const col = (title, k, vs) => `<div class="card kcard"><h3>${title}</h3><div class="kpi">${usd(S[k].revenue)}${vs ? `<small>${dlt(S[k].revenue, S[vs].revenue)}</small>` : ''}</div>
       <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>Average nightly rate <b>${usd(S[k].adr)}</b></span><span>Revenue per available night <b>${usd(S[k].revpar)}</b></span><span>Nights <b>${S[k].nights}</b></span></div></div>`;
-    const year = S ? `<details class="grow"><summary>Year to date and history</summary><div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best year, ${S.best_year.year}${S.best_year.partial ? ', year to date' : ''}`, 'best_year') : ''}${col(`All time, since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div></details>` : '';
+    const year = S
+      ? `<section class="openblock" id="year-to-date"><h2>Year to date</h2><div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}</div></section>
+         <section class="openblock" id="history"><h2>History</h2><div class="grid cols4">${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best year, ${S.best_year.year}${S.best_year.partial ? ', year to date' : ''}`, 'best_year') : ''}${col(`All time, since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div></section>`
+      : `<section class="openblock" id="year-to-date"><h2>Year to date</h2><p>Year to date numbers are not available yet.</p></section><section class="openblock" id="history"><h2>History</h2><p>History is not available yet.</p></section>`;
     const moves = (B.moves || []).slice(0, 3).map((mv) => stripNeedsYes(mv.title)).filter(Boolean);
-    const moveLine = moves.length ? `<details class="grow"><summary>Moves to make today</summary><ol class="moves">${moves.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>${open.length ? `<ul class="flist">${open.map(flagRow).join('')}</ul>` : ''}</details>` : '';
-    return `<section id="top" class="cockpit-in">
-      <p class="decision">${esc(decision)}</p>
+    const alerts = open.map((f) => ({ sev: f.sev, text: plainAlert(f) })).filter((a) => a.text);
+    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Alerts today</h2>${alerts.length ? `<ul class="flist">${alerts.map((a) => `<li class="fli ${esc(a.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(a.text)}</b></div></li>`).join('')}</ul>` : '<p>No alerts today.</p>'}</section>`;
+    const moveLine = `<section class="openblock" id="moves-today"><h2>Moves to make today</h2>${moves.length ? `<ol class="moves">${moves.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>` : '<p>Nothing that needs a move today.</p>'}</section>`;
+    return {
+      pin: `<section id="top" class="cockpit-in">
+      <p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p>
       <div class="dstrip" aria-label="Numbers that need a look today">
         ${cell('Open nights, next 30 days', gaps.open30 != null ? String(gaps.open30) : '—')}
         ${cell('Weekend occupancy, next 60 days', w ? pct(w.occ) : '—')}
         ${cell('Weekday occupancy, next 60 days', m ? pct(m.occ) : '—')}
         ${cell('Weekend list price', w && w.list_avg != null ? usd(w.list_avg) : '—')}
         ${cell('Weekday list price', m && m.list_avg != null ? usd(m.list_avg) : '—')}
-        ${cell('Alerts today', String(open.length))}
+        ${cell('Alerts today', String(alerts.length))}
       </div>
-      ${moveLine}
-      ${year}
-    </section>`;
+    </section>`,
+      open: `${alertBlock}${moveLine}${year}`,
+    };
   },
 
   // Hospitable Annual Cycle (Oct 1 – Sep 30) Calendar — auto-rolls Oct 1, 3 months displayed in a row with carousel + inline cycle selector
@@ -875,22 +901,34 @@ const P = {
         return `<div class="wkcal">${head}${weeks.join('')}</div>`;
       })();
 
+      const kindWords = {
+        'Event + Powder Surge': 'Raise the rate when a festival lines up with fresh snow',
+        'Peak Event Hold': 'Keep the rate firm on a major holiday or festival',
+        'Weekend Rate Protection': 'Keep Friday and Saturday rates firm',
+        'Urgent Midweek Fill': 'Lower a quiet weekday that is coming up soon',
+        'Comp Gap Defense': 'Adjust when nearby homes are priced far from yours',
+        'Quiet Season Fill': 'Lower the rate in a slow season',
+      };
       const weightRows = (lg.weights || []).map((w) => {
-        const wCls = w.weight_multiplier >= 1.08 ? 'g' : w.weight_multiplier <= 0.92 ? 'a' : '';
+        const mult = Number(w.weight_multiplier);
+        const trust = mult >= 1.08 ? 'Trusted more' : mult <= 0.92 ? 'Trusted less' : 'Trusted the same';
+        const wCls = mult >= 1.08 ? 'g' : mult <= 0.92 ? 'a' : '';
+        const checked = w.scored_count ? `${w.scored_count} ${w.scored_count === 1 ? 'night' : 'nights'}` : 'Not checked yet';
+        const worked = w.scored_count ? `${w.hit_rate_pct} percent` : 'Not checked yet';
         return `<tr>
-          <td><b>${esc(w.label)}</b></td>
-          <td>${w.scored_count}n</td>
-          <td>${w.scored_count ? `${w.hit_rate_pct}%` : '—'}</td>
-          <td><b class="${wCls}">${Number(w.weight_multiplier).toFixed(2)}×</b></td>
+          <td><b>${esc(kindWords[w.label] || w.label)}</b></td>
+          <td>${checked}</td>
+          <td>${worked}</td>
+          <td><b class="${wCls}">${trust}</b><span class="lab">${mult.toFixed(2)} times a normal suggestion</span></td>
         </tr>`;
       }).join('');
 
       const scoredRows = (lg.recent_scored || []).map((r) => {
         const stCls = r.outcome_label === 'win' ? 'g' : r.outcome_label === 'miss' ? 'r' : 'a';
-        const stTxt = r.outcome_label === 'win' ? 'WIN' : r.outcome_label === 'miss' ? 'MISS' : 'PARTIAL';
-        const resTxt = r.actual_booked ? `Booked ${usd(r.actual_rate)}` : 'Unbooked';
+        const stTxt = r.outcome_label === 'win' ? 'This worked' : r.outcome_label === 'miss' ? 'This did not work' : 'This partly worked';
+        const resTxt = r.actual_booked ? `The night booked at ${usd(r.actual_rate)}` : 'The night stayed empty';
         return `<div class="rrow">
-          <span><b>${esc(md(r.stay_date))}</b> · <span class="${stCls}">${stTxt}</span> · ${esc(actLabel(r.action))} ${usd(r.current_rate)}→${usd(r.suggested_rate)}${r.event_signal ? ` (${esc(r.event_signal)})` : ''}</span>
+          <span><b>${esc(md(r.stay_date))}</b> · <span class="${stCls}">${stTxt}</span> · ${actWord(r.action)} from ${usd(r.current_rate)} to ${usd(r.suggested_rate)}${r.event_signal ? ` (${esc(r.event_signal)})` : ''}</span>
           <span><b>${resTxt}</b></span>
         </div>`;
       }).join('') || '<div class="lab">Past recommendations auto-score here the morning after each stay night passes.</div>';
@@ -906,15 +944,17 @@ const P = {
         ${weekGrid}
         <div class="grid cols2 spfoot">
           <div class="spbox">
-            <div class="spboxhd">Learned Strategy Weights <span class="lab">(auto-fed into weekly ranking)</span></div>
-            <table class="mini"><thead><tr><th>Signal Strategy</th><th>Scored</th><th>Win Rate</th><th>Weight</th></tr></thead><tbody>${weightRows}</tbody></table>
+            <div class="spboxhd">How past suggestions earn trust</div>
+            <p class="leadline">Each suggestion is remembered. After that night passes, it is checked against what actually happened. Suggestions that work get trusted more the next time.</p>
+            <table class="mini trusttbl"><thead><tr><th>Kind of suggestion</th><th>Nights checked</th><th>Share that worked</th><th>Trust now</th></tr></thead><tbody>${weightRows}</tbody></table>
           </div>
           <div class="spbox">
-            <div class="spboxhd">Recently Auto-Scored Nights <span class="lab">(booked vs counterfactual)</span></div>
+            <div class="spboxhd">Nights already checked</div>
+            <p class="leadline">These are suggestions from nights that have already passed, next to what actually happened.</p>
             <div class="rlist">${scoredRows}</div>
           </div>
         </div>
-        <div class="note">Every recommendation is logged in D1 with inputs &amp; reasoning, automatically scored against Hospitable bookings after each stay night passes, and fed back into strategy weights. Uses live Hospitable, PriceLabs, Apify comps, CDOT, SNOTEL, OnTheSnow, NWS/Open-Meteo, and Summit County events — display only, never pushes rates automatically.</div>
+        <div class="note">Each suggestion is remembered, then checked against whether the night booked. Suggestions that work get trusted more next time. This page only shows ideas. It does not change your rates by itself.</div>
       </div>`;
     })() : '';
 
@@ -1332,8 +1372,10 @@ function render() {
   P.header();
   renderAlertStrip();
   const cockpit = $('#cockpit');
-  if (cockpit) cockpit.innerHTML = P.top();
+  const top = P.top();
+  if (cockpit) cockpit.innerHTML = top.pin;
   $('#main').innerHTML = [
+    top.open,
     `<section id="weekly"><h2>Weekly pricing and trends</h2>${P.pricing()}${P.pace()}</section>`,
     P.calendar(),
     P.market(),

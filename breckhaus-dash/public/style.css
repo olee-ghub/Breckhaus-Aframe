@@ -8,7 +8,11 @@ a{color:var(--ac)}
 header.topbar{position:sticky;top:0;z-index:7;background:rgba(11,15,20,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);margin:0}
 .cockpit{position:sticky;top:58px;z-index:6;background:rgba(11,15,20,.96);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
 .cockpit-in{max-width:1760px;margin:0 auto;padding:10px 22px 12px}
-.decision{font-size:17px;font-weight:650;line-height:1.35;margin:0 0 10px}
+.decision{display:flex;align-items:flex-start;gap:12px;font-size:17px;font-weight:650;line-height:1.35;margin:0 0 10px}
+.reclabel{flex:0 0 auto;font-weight:800}
+.rectext{flex:1;min-width:0;overflow-wrap:anywhere}
+.openblock{margin:0 0 14px}
+.openblock h2{margin-bottom:8px}
 .dstrip{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 @media (min-width:760px){.dstrip{grid-template-columns:repeat(3,1fr)}}
 @media (min-width:1120px){.dstrip{grid-template-columns:repeat(6,1fr)}}
@@ -244,6 +248,7 @@ table.mk.pln{min-width:560px;font-size:13px}
 .spfoot{margin-top:12px}
 .spbox{background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
 .spboxhd{font-size:12.5px;font-weight:750;margin-bottom:6px;color:var(--tx)}
+.trusttbl td,.trusttbl th{white-space:normal;overflow-wrap:anywhere}
 /* Hospitable 3-month carousel calendar */
 .mgrid4{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px}
 @media (min-width:760px){.mgrid4{grid-template-columns:repeat(4,1fr)}}

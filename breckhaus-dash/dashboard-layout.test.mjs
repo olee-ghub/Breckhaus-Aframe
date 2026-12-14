@@ -9,7 +9,7 @@ const html = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8
 
 test('the page is one scroll with a pinned decision and no section tabs', () => {
   assert.match(app, /id="weekly"/);
-  assert.match(app, /class="decision"/);
+  assert.match(app, /class="reclabel">Recommendation</);
   assert.match(app, /class="dstrip"/);
   assert.doesNotMatch(app, /SECS\.map\(\(\[id, t\]\) => `<a href="#\$\{id\}"/);
   assert.match(html, /id="cockpit"/);
@@ -32,6 +32,13 @@ test('holiday weeks get a gold box and cabins stay in the comp note', () => {
   assert.match(app, /class="wkcal"/);
   assert.match(app, /Peak-Event Scorecard/);
   assert.match(app, /class="evgrid"/);
+  assert.match(app, /id="year-to-date"/);
+  assert.match(app, /id="history"/);
+  assert.match(app, /id="moves-today"/);
+  assert.match(app, /id="alerts-today"/);
+  assert.match(app, /Pace trailing the market/);
+  assert.doesNotMatch(app, /<details/);
+  assert.match(app, /Suggestions that work get trusted more the next time/);
   assert.match(css, /\.wkday\{[^}]*overflow-wrap:anywhere/);
   assert.match(app, /A cabin counts as a single-family residence/);
 });

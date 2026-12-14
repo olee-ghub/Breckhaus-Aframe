@@ -1103,7 +1103,7 @@ const P = {
     </div>`;
     const modeNote = allIn
       ? `All-In 3-Night Checkout = 3 × nightly + cleaning ($${myClean} Breckhaus / est. $${compClean} comps) + guest service fee (${myGuestPct}% Breckhaus host-only / est. ${compGuestPct}% comps) + ${taxPct}% Breck lodging tax.`
-      : `Comparable homes must be 3 bedrooms, 3 bathrooms, 2,400 to 3,000 square feet, labeled single-family, and in Blue River or Bracken Ridge. The list stops at 10. A listing stays off this table when square footage or home type cannot be verified.`;
+      : `These are the 10 closest homes across 3-bedroom and 4-bedroom listings. A cabin counts as a single-family residence. Ranking favors 3 bathrooms, about 2,700 square feet, and Blue River or Bracken Ridge. When square footage is missing, the row says so.`;
     const mkLead = (() => {
       const comps = rows.slice(1).filter((r) => r && r.kind !== 'placeholder' && !r.pending);
       const priced = comps.map((r) => xform(r.weekend ?? r.avg30, false)).filter((v) => v != null);

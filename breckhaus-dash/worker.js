@@ -111,17 +111,20 @@ async function loadTenant(env, tid, ctx) {
       DB.prepare('SELECT platform,booked,arrive,depart,nights,revenue_cents,status,owner_stay FROM reservations WHERE tenant_id=?').bind(tid).all(),
       DB.prepare('SELECT source,as_of,label,json FROM snapshots WHERE tenant_id=?').bind(tid).all(),
       DB.prepare('SELECT DISTINCT as_of FROM price_history WHERE tenant_id=? ORDER BY as_of DESC LIMIT 2').bind(tid).all(),
-      // Active comps must already be marked active and match the apples-to-apples gate. Cap at 10.
+      // Top 10 already ranked across 3- and 4-bedroom houses and cabins. A cabin counts as single-family.
       DB.prepare(`SELECT comp_id,name,area,airbnb_url,beds,baths,sleeps,sqft,home_type,verify_note,status
         FROM market_comps WHERE tenant_id=? AND status='active'
-          AND beds=3 AND baths=3 AND sqft BETWEEN 2400 AND 3000
-          AND (area LIKE '%Blue River%' OR area LIKE '%Bracken Ridge%')
+          AND beds IN (3, 4)
           AND home_type IS NOT NULL
           AND lower(home_type) NOT LIKE '%townhouse%'
           AND lower(home_type) NOT LIKE '%condo%'
           AND lower(home_type) NOT LIKE '%duplex%'
           AND lower(home_type) NOT LIKE '%apartment%'
-          AND (lower(home_type) LIKE '%single-family%' OR lower(home_type) LIKE '%single family%')
+          AND (
+            lower(home_type) LIKE '%single-family%' OR lower(home_type) LIKE '%single family%'
+            OR lower(home_type) LIKE '%entire home%' OR lower(home_type) LIKE '%entire house%'
+            OR lower(home_type) LIKE '%entire cabin%' OR lower(home_type) LIKE '%cabin%'
+          )
         ORDER BY sort, name LIMIT 10`).bind(tid).all().then((r) => r.results).catch(() => []),
       DB.prepare("SELECT comp_id,name,area,beds,baths,sleeps,sqft,home_type,verify_note,status FROM market_comps WHERE tenant_id=? AND status!='active' ORDER BY sort, name LIMIT 20").bind(tid).all().then((r) => r.results).catch(() => []),
       DB.prepare("SELECT comp_id,as_of,weekend_rate,avg30,avg60,booked_next30 FROM market_comp_snapshots WHERE tenant_id=? AND as_of >= date('now','-45 days') ORDER BY as_of DESC LIMIT 1200").bind(tid).all().then((r) => r.results).catch(() => []),

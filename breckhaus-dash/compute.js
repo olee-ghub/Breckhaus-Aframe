@@ -207,30 +207,53 @@ export function summarizeComps(top, n) {
 }
 export const COMP_SCORE_SQL = 'ABS(beds-?1)*3.0 + ABS(baths-?2)*1.5 + ABS(sqft-?3)/400.0 + ABS(sleeps-?4)*0.5 + (sauna<>?5)*0.7 + (hot_tub<>?6)*0.7 + (game_room<>?7)*0.7';
 
-// Apples-to-apples band around Breckhaus (2,700 square feet): within 300 square feet.
-export const COMP_SQFT_MIN = 2400;
-export const COMP_SQFT_MAX = 3000;
+// Target profile: about 2,700 square feet, 3 bathrooms, a single-family house or cabin, Blue River or Bracken Ridge.
+// Three bedrooms and four bedrooms are both eligible. Lower score is a closer match. The list is the best 10.
+export const COMP_SQFT_TARGET = 2700;
 export const COMP_LIMIT = 10;
 
-// A row qualifies only when every field is present and matches. Missing square footage
-// or a home type that is not the words "single-family" is a reason, not a pass.
-export function compFitReasons(row) {
+function compSqft(row) {
+  if (!row || row.sqft == null || row.sqft === '') return null;
+  const n = Number(row.sqft);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Townhouses, condos, duplexes, and apartments are out. A cabin stays in: it is a single-family residence.
+export function compHardExclude(row) {
   const reasons = [];
   const beds = Number(row && row.beds);
-  const baths = Number(row && row.baths);
-  const sqft = row && row.sqft != null && row.sqft !== '' ? Number(row.sqft) : null;
-  const area = String((row && row.area) || '').trim();
   const type = String((row && row.home_type) || '').trim();
   const typeL = type.toLowerCase();
-  if (beds !== 3) reasons.push(Number.isFinite(beds) ? `${beds} bedrooms` : 'bedroom count is missing');
-  if (baths !== 3) reasons.push(Number.isFinite(baths) ? `${baths} bathrooms` : 'bathroom count is missing');
-  if (sqft == null || !Number.isFinite(sqft)) reasons.push('square footage is not in the listing');
-  else if (sqft < COMP_SQFT_MIN || sqft > COMP_SQFT_MAX) reasons.push(`${sqft.toLocaleString('en-US')} square feet is outside 2,400 to 3,000`);
-  if (!area) reasons.push('neighborhood is missing');
-  else if (!/blue river|bracken ridge/i.test(area)) reasons.push(`neighborhood is ${area}`);
-  if (/townhouse|condo|duplex|apartment/i.test(typeL)) reasons.push(`${type} is not a single-family home`);
-  else if (!/single[ -]family/i.test(typeL)) reasons.push(type ? `${type} is not labeled single-family` : 'home type is not in the listing');
+  if (beds !== 3 && beds !== 4) reasons.push(Number.isFinite(beds) ? `${beds} bedrooms` : 'bedroom count is missing');
+  if (/townhouse|condo|duplex|apartment/.test(typeL)) reasons.push(`${type} is not a single-family home`);
+  else if (!/single[ -]family|entire home|entire house|entire cabin|\bcabin\b/.test(typeL)) {
+    reasons.push(type ? `${type} is not a house or cabin` : 'home type is not in the listing');
+  }
   return reasons;
+}
+
+// Missing square footage costs as much as being 600 square feet off the 2,700 target.
+// A published size still ranks by its actual distance. A number under 1,200 is a room, not the home.
+export function compClosenessScore(row) {
+  let score = 0;
+  const baths = Number(row && row.baths);
+  const sqft = compSqft(row);
+  const area = String((row && row.area) || '').trim();
+  if (!Number.isFinite(baths)) score += 8;
+  else if (baths !== 3) score += Math.abs(baths - 3) * 8;
+  if (sqft == null || sqft < 1200) score += 6;
+  else score += Math.abs(sqft - COMP_SQFT_TARGET) / 100;
+  if (!area) score += 3;
+  else if (!/blue river|bracken ridge/i.test(area)) score += 4;
+  return Math.round(score * 100) / 100;
+}
+
+export function rankComps(rows) {
+  return (rows || [])
+    .filter((row) => compHardExclude(row).length === 0)
+    .map((row) => ({ ...row, score: compClosenessScore(row) }))
+    .sort((a, b) => a.score - b.score || String(a.name || '').localeCompare(String(b.name || '')))
+    .slice(0, COMP_LIMIT);
 }
 export function normSubject(input) {
   const n = (v, d, lo, hi) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };

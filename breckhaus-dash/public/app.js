@@ -824,22 +824,56 @@ const P = {
 
       const actCls = (a) => (a === 'raise' ? 'sp-raise' : a === 'lower' ? 'sp-lower' : 'sp-hold');
       const actLabel = (a) => (a === 'raise' ? 'RAISE' : a === 'lower' ? 'LOWER' : 'HOLD');
-
-      const moveRows = (pl.top_moves || []).map((m, idx) => {
-        const dTxt = m.delta_pct === 0 ? 'hold' : `${sgn(m.delta_pct)}${Math.abs(m.delta_pct)}%`;
-        const tags = [
-          m.event_signal ? `<span class="sptag${m.event_tier === 'mud' ? ' mud' : ' ev'}">${esc(m.event_signal)}</span>` : '',
-          m.weather_signal ? `<span class="sptag wx">${esc(m.weather_signal)}</span>` : '',
-        ].filter(Boolean).join('');
-        return `<div class="spmove">
-          <div class="sphead">
-            <div class="spwhen"><span class="sprank">#${idx + 1}</span><b>${esc(m.date_label)}</b><span class="spact ${actCls(m.action)}">${actLabel(m.action)}</span>${tags}</div>
-            <div class="sprate">${usd(m.current_rate)} → <b class="${m.action === 'raise' ? 'g' : m.action === 'lower' ? 'ac' : ''}">${usd(m.suggested_rate)}</b> <span class="lab">(${dTxt})</span></div>
-          </div>
-          <div class="spwhy">${esc(m.reasoning)}</div>
-          <div class="spmeta">${esc(m.strategy_label)} · <b>${Number(m.learned_weight || 1).toFixed(2)}×</b> learned weight (${m.strategy_scored ? `${m.strategy_hit_rate}% win rate over ${m.strategy_scored}n` : 'baseline 1.00×'}) · ${m.lead_days}d out${m.mkt_median ? ` · 3BR med ${usd(m.mkt_median)}` : ''}</div>
-        </div>`;
-      }).join('') || '<div class="lab">No open nights found in the next 45 days.</div>';
+      const actWord = (a) => (a === 'raise' ? 'Raise' : a === 'lower' ? 'Lower' : 'Hold');
+      const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+      const isoUtc = (iso) => {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+        return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : null;
+      };
+      const utcIso = (utc) => {
+        const d = new Date(utc);
+        return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+      };
+      const rankByDate = new Map((pl.top_moves || []).map((m, idx) => [m.stay_date, idx + 1]));
+      const nights = (Array.isArray(pl.calendar_nights) && pl.calendar_nights.length ? pl.calendar_nights : (pl.top_moves || []))
+        .filter((n) => n && isoUtc(n.stay_date) != null)
+        .slice()
+        .sort((a, b) => (a.stay_date < b.stay_date ? -1 : 1));
+      const weekGrid = (() => {
+        if (!nights.length) return '<div class="lab">No open nights found in the next 45 days.</div>';
+        const byDate = new Map(nights.map((n) => [n.stay_date, n]));
+        let cursor = isoUtc(nights[0].stay_date);
+        let end = isoUtc(nights[nights.length - 1].stay_date);
+        cursor -= new Date(cursor).getUTCDay() * 86400000;
+        end += (6 - new Date(end).getUTCDay()) * 86400000;
+        const head = `<div class="wkhead">${WEEKDAYS.map((name) => `<span>${name}</span>`).join('')}</div>`;
+        const weeks = [];
+        for (let weekStart = cursor; weekStart <= end; weekStart += 7 * 86400000) {
+          const days = [];
+          for (let i = 0; i < 7; i++) {
+            const iso = utcIso(weekStart + i * 86400000);
+            const night = byDate.get(iso);
+            const when = `${WEEKDAYS[i]} ${md(iso)}`;
+            if (!night) {
+              days.push(`<div class="wkday wkempty"><span class="wkwhen">${esc(when)}</span><span class="lab">No open-night rate change</span></div>`);
+              continue;
+            }
+            const rank = rankByDate.get(iso);
+            const change = night.delta_pct === 0 ? 'No change' : `${sgn(night.delta_pct)}${Math.abs(night.delta_pct)} percent`;
+            const note = [night.event_signal, night.weather_signal].filter(Boolean).join('. ');
+            days.push(`<div class="wkday ${esc(night.action || 'hold')}" title="${esc(night.reasoning || '')}">
+              <span class="wkwhen">${rank ? `<b class="wkrank">Rank ${rank}</b> ` : ''}${esc(when)}</span>
+              <b class="wkact ${actCls(night.action)}">${actWord(night.action)}</b>
+              <span class="wkrate">Current rate ${usd(night.current_rate)}</span>
+              <span class="wkrate">Suggested rate <b class="${night.action === 'raise' ? 'g' : night.action === 'lower' ? 'ac' : ''}">${usd(night.suggested_rate)}</b></span>
+              <span class="wkrate">${esc(change)}</span>
+              ${note ? `<span class="wksig">${esc(note)}</span>` : ''}
+            </div>`);
+          }
+          weeks.push(`<div class="wkweek">${days.join('')}</div>`);
+        }
+        return `<div class="wkcal">${head}${weeks.join('')}</div>`;
+      })();
 
       const weightRows = (lg.weights || []).map((w) => {
         const wCls = w.weight_multiplier >= 1.08 ? 'g' : w.weight_multiplier <= 0.92 ? 'a' : '';
@@ -869,7 +903,7 @@ const P = {
           <div class="mcell"><span>Learning Accuracy</span><b class="${lg.overall_hit_rate_pct != null && lg.overall_hit_rate_pct >= 60 ? 'g' : 'a'}">${lg.overall_hit_rate_pct != null ? `${lg.overall_hit_rate_pct}%` : '—'}</b><em>${lg.total_scored || 0} scored · ${lg.total_logged || 0} logged in D1</em></div>
           <div class="mcell"><span>Live Event &amp; Weather Drivers</span><b>${drv.snow_10d_in != null ? `${drv.snow_10d_in}″ 10d snow` : 'Seasonal'}</b><em>${esc(evNames)} · ${esc(drv.road_status || 'I-70 clear')}</em></div>
         </div>
-        <div class="splist">${moveRows}</div>
+        ${weekGrid}
         <div class="grid cols2 spfoot">
           <div class="spbox">
             <div class="spboxhd">Learned Strategy Weights <span class="lab">(auto-fed into weekly ranking)</span></div>

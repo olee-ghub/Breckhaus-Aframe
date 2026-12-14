@@ -29,6 +29,10 @@ test('holiday weeks get a gold box and cabins stay in the comp note', () => {
   assert.match(css, /\.calday\.hol\.st-booked\.p-abnb/);
   assert.match(css, /#1c1404/);
   assert.match(app, /class="calweek/);
+  assert.match(app, /class="wkcal"/);
+  assert.match(app, /Peak-Event Scorecard/);
+  assert.match(app, /class="evgrid"/);
+  assert.match(css, /\.wkday\{[^}]*overflow-wrap:anywhere/);
   assert.match(app, /A cabin counts as a single-family residence/);
 });
 

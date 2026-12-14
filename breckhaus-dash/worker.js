@@ -676,6 +676,16 @@ async function syncPricingLearningLoop(env, { tid, today, T, out, ctx = null }) 
       lead_profile: plan.lead_profile,
       active_drivers: plan.active_drivers,
       top_moves: plan.top_moves,
+      calendar_nights: [...plan.recommendations].sort((a, b) => (a.stay_date < b.stay_date ? -1 : a.stay_date > b.stay_date ? 1 : 0)).map((r) => ({
+        stay_date: r.stay_date,
+        action: r.action,
+        current_rate: r.current_rate,
+        suggested_rate: r.suggested_rate,
+        delta_pct: r.delta_pct,
+        event_signal: r.event_signal,
+        weather_signal: r.weather_signal,
+        reasoning: r.reasoning,
+      })),
     },
     learning: {
       total_logged: totalLoggedRow ? totalLoggedRow.c : toLog.length,

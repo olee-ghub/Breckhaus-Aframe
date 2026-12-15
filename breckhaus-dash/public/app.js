@@ -370,7 +370,14 @@ function digestAlerts(flags) {
     const windows = [...String(f.title || '').matchAll(/(\d+)d\s+(\d+)%\s+vs\s+(\d+)%/g)];
     if (f.kind === 'pace' && windows.length) {
       const lastYear = new Map([...String(f.why || '').matchAll(/(\d+)d\s+(\d+)%/g)].map((m) => [m[1], m[2]]));
-      pace.push(`<div class="digest"><div class="digesthd">Pace is behind the market</div><table class="pacecmp"><thead><tr><th></th><th>Booked</th><th>Market</th><th>Last year</th></tr></thead><tbody>${windows.map((m) => `<tr><th scope="row">Next ${m[1]} nights</th><td>${m[2]}%</td><td>${m[3]}%</td><td>${lastYear.get(m[1]) ? `${lastYear.get(m[1])}%` : '—'}</td></tr>`).join('')}</tbody></table></div>`);
+      const cards = windows.map((m) => {
+        const booked = Number(m[2]);
+        const market = Number(m[3]);
+        const ly = lastYear.get(m[1]);
+        const behind = Number.isFinite(booked) && Number.isFinite(market) && booked < market;
+        return `<div class="pacewin"><span class="pacewhen">Next ${m[1]} nights</span><div class="pacenums"><div><span>Booked</span><b class="${behind ? 'behind' : ''}">${m[2]}%</b></div><div><span>Market</span><b>${m[3]}%</b></div><div><span>Last year</span><b>${ly ? `${ly}%` : '—'}</b></div></div></div>`;
+      }).join('');
+      pace.push(`<div class="digest"><div class="digesthd">Pace is behind the market</div><div class="pacewindows">${cards}</div></div>`);
       continue;
     }
     const drop = /^([A-Z][a-z]{2}) (\d+)(?:–(\d+))?(?: \((\d+) nts\))?: \$(\d[\d,]*)\s*(?:→|->)\s*\$(\d[\d,]*)(?:\s*\([−-](\d+)%\))?/.exec(f.title || '');
@@ -385,7 +392,7 @@ function digestAlerts(flags) {
     if (text) other.push({ sev: f.sev, text });
   }
   const dropHtml = drops.length
-    ? `<div class="digest"><div class="digesthd">Rates fell since yesterday</div>${drops.map((d) => `<div class="droprow"><span>${esc(d.when)}</span><span class="dropamt"><span class="dropfrom">$${esc(d.from)}</span> → <b>$${esc(d.to)}</b></span>${d.pct ? `<b class="droppct">−${esc(d.pct)}%</b>` : ''}</div>`).join('')}</div>`
+    ? `<div class="digest"><div class="digesthd">Rates fell since yesterday</div><div class="dropgrid"><div class="drophead"><span>Night</span><span>Was</span><span>Now</span><span>Change</span></div>${drops.map((d) => `<div class="droprow"><span>${esc(d.when)}</span><span class="dropfrom">$${esc(d.from)}</span><b>$${esc(d.to)}</b>${d.pct ? `<b class="droppct">−${esc(d.pct)}%</b>` : '<span></span>'}</div>`).join('')}</div></div>`
     : '';
   const otherHtml = other.length
     ? `<ul class="flist">${other.map((a) => `<li class="fli ${esc(a.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(a.text)}</b></div></li>`).join('')}</ul>`
@@ -539,7 +546,16 @@ const P = {
       return { head: title, body: '' };
     }).filter(Boolean);
     const alertHtml = digestAlerts(open);
-    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Alerts today</h2>${alertHtml.html || '<p>No alerts today.</p>'}</section>`;
+    const watch = computeAlertStrip(B).map((a) => {
+      const cut = String(a.text || '').indexOf(':');
+      const label = cut > 0 ? a.text.slice(0, cut).trim() : 'Note';
+      const detail = cut > 0 ? a.text.slice(cut + 1).trim() : a.text;
+      return { sev: a.sev, label, detail };
+    });
+    const watchHtml = watch.length
+      ? `<div class="digest"><div class="digesthd">Also on the radar</div>${watch.map((a) => `<div class="watchrow"><b>${esc(a.label)}</b><span>${esc(a.detail)}</span></div>`).join('')}</div>`
+      : '';
+    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Alerts today</h2><div class="todaystack">${alertHtml.html}${watchHtml}</div>${alertHtml.html || watchHtml ? '' : '<p>No alerts today.</p>'}</section>`;
     const moveLine = `<section class="openblock" id="moves-today"><h2>Moves to make today</h2>${moves.length ? `<ol class="moves">${moves.map((mv) => `<li><b>${esc(mv.head)}</b>${mv.body ? `<div class="why">${esc(mv.body)}</div>` : ''}</li>`).join('')}</ol>` : '<p>Nothing that needs a move today.</p>'}</section>`;
     return {
       pin: `<section id="top" class="cockpit-in">
@@ -550,7 +566,7 @@ const P = {
         ${cell('Weekday occupancy, next 60 days', m ? pct(m.occ) : '—')}
         ${cell('Weekend list price', w && w.list_avg != null ? usd(w.list_avg) : '—')}
         ${cell('Weekday list price', m && m.list_avg != null ? usd(m.list_avg) : '—')}
-        ${cell('Alerts today', String(alertHtml.count))}
+        ${cell('Alerts today', String(alertHtml.count + watch.length))}
       </div>
       ${year}
     </section>`,
@@ -1425,10 +1441,8 @@ function computeAlertStrip(b) {
 function renderAlertStrip() {
   const el = $('#alertstrip');
   if (!el) return;
-  const items = computeAlertStrip(B);
-  if (!items.length) { el.hidden = true; el.innerHTML = ''; return; }
-  el.hidden = false;
-  el.innerHTML = `<div class="astrip-in">${items.map((a) => `<span class="aitem ${esc(a.sev)}">${esc(a.text)}</span>`).join('')}</div>`;
+  el.hidden = true;
+  el.innerHTML = '';
 }
 
 let _spySecs = null, _spyLinks = null, _spyRaf = 0;

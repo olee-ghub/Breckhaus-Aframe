@@ -1126,7 +1126,7 @@ export function midweekFillerProgram({ prices, today }) {
     const targetRate = Math.max(floor, Math.round(listAvg * (1 - discPct / 100)));
     const effDisc = listAvg ? Math.round(100 * (targetRate - listAvg) / listAvg) : 0;
     const promo = daysOut <= 14
-      ? 'Last-minute Front Range local rate (2n min)'
+      ? 'Last-minute Front Range local rate (2-night minimum)'
       : daysOut <= 35
         ? 'Midweek ski-school / remote-work bundle'
         : '3-night Tue–Thu saver (beat lift lines)';
@@ -1453,11 +1453,11 @@ export function scoreRecommendation(rec, idx) {
     if (booked && actualRate >= Math.round(cur * 0.98)) {
       score = actualRate >= sug ? 1.0 : 0.75;
       label = 'win';
-      note = `Booked at $${actualRate}/nt (${actualRate >= cur ? `+$${actualRate - cur}` : `-$${cur - actualRate}`} vs prior $${cur}) — raise signal paid off.`;
+      note = `Booked at $${actualRate} a night (${actualRate >= cur ? `+$${actualRate - cur}` : `-$${cur - actualRate}`} vs prior $${cur}) — raise signal paid off.`;
     } else if (booked) {
       score = 0.20;
       label = 'partial';
-      note = `Booked at $${actualRate}/nt, below the $${sug} raise target — demand held but ceiling was lower.`;
+      note = `Booked at $${actualRate} a night, below the $${sug} raise target — demand held but ceiling was lower.`;
     } else {
       score = -0.85;
       label = 'miss';
@@ -1468,18 +1468,18 @@ export function scoreRecommendation(rec, idx) {
       if (actualRate <= Math.round(cur * 0.96) || !isPeak) {
         score = 0.85;
         label = 'win';
-        note = `Booked at $${actualRate}/nt instead of sitting empty — targeted discount beat the $${counterfactualRate} empty-risk baseline.`;
+        note = `Booked at $${actualRate} a night instead of sitting empty — targeted discount beat the $${counterfactualRate} empty-risk baseline.`;
       } else {
         score = 0.20;
         label = 'partial';
-        note = `Booked at $${actualRate}/nt near original list — night may have filled without cutting.`;
+        note = `Booked at $${actualRate} a night near original list — night may have filled without cutting.`;
       }
     } else {
       // Unbooked after a lower warning: if current_rate was above floor, the warning to cut was directionally right
       if (cur > Number(rec.floor_rate || 525) + 40) {
         score = 0.35;
         label = 'partial';
-        note = `Stayed unbooked at $${cur}/nt — confirms the cut-to-$${sug} warning was needed to clear this date.`;
+        note = `Stayed unbooked at $${cur} a night — confirms the cut-to-$${sug} warning was needed to clear this date.`;
       } else {
         score = -0.45;
         label = 'miss';
@@ -1491,15 +1491,15 @@ export function scoreRecommendation(rec, idx) {
     if (booked && actualRate >= Math.round(cur * 0.95)) {
       score = 0.85;
       label = 'win';
-      note = `Held rate and booked at $${actualRate}/nt — holding firm protected revenue.`;
+      note = `Held rate and booked at $${actualRate} a night — holding firm protected revenue.`;
     } else if (booked) {
       score = 0.30;
       label = 'partial';
-      note = `Booked at $${actualRate}/nt after slight dip below $${cur}.`;
+      note = `Booked at $${actualRate} a night after slight dip below $${cur}.`;
     } else {
       score = isPeak ? -0.35 : -0.65;
       label = 'miss';
-      note = `Held at $${cur}/nt and went unbooked — a sharper lead-time trim could have filled it.`;
+      note = `Held at $${cur} a night and went unbooked — a sharper lead-time trim could have filled it.`;
     }
   }
 
@@ -2019,8 +2019,8 @@ function buildOneAnnualCycle({ startYear, today, reservations, hByDate, pByDate 
         isCheckin = stay.is_checkin;
         isLastNight = stay.is_last_night;
         stayLabel = state === 'owner'
-          ? `Owner stay (${stay.arrive} to ${stay.depart}, ${stay.nights}n)`
-          : `${stay.platform} · ${stay.nights}n (${stay.arrive} to ${stay.depart}${stay.nightly_rate ? ` · $${stay.nightly_rate}/nt` : ''})`;
+          ? `Owner stay (${stay.arrive} to ${stay.depart}, ${stay.nights} ${stay.nights === 1 ? 'night' : 'nights'})`
+          : `${stay.platform} · ${stay.nights} ${stay.nights === 1 ? 'night' : 'nights'} (${stay.arrive} to ${stay.depart}${stay.nightly_rate ? ` · $${stay.nightly_rate} a night` : ''})`;
       } else if (d < t) {
         state = 'open';
         stayLabel = 'Unbooked (past)';

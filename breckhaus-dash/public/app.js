@@ -15,6 +15,12 @@ const stripNeedsYes = (s) => String(s ?? '').replace(/\s*\(\s*needs\s+yes\s*\)/g
 const L = (l) => (String(l || '').trim().toUpperCase() === 'REAL' ? '' : `<span class="tag t-${esc(String(l).split(' ')[0])}">${esc(l)}</span>`);
 const usd = (n) => (n == null ? '—' : `$${Math.round(n).toLocaleString()}`);
 const pct = (n) => (n == null ? '—' : `${Math.round(n)}%`);
+const nightsLabel = (n) => {
+  if (n == null || n === '') return '—';
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '—';
+  return `${v} ${v === 1 ? 'night' : 'nights'}`;
+};
 const sgn = (n) => (n > 0 ? '+' : n < 0 ? '−' : '');
 const dlt = (a, b) => { if (!b) return ''; const d = Math.round(100 * a / b - 100); return `<span class="${d >= 0 ? 'g' : 'r'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(d)}%</span>`; };
 const MT_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -248,7 +254,7 @@ function pickCalDay(dateStr) {
       return;
     }
     if (nights < minNeed) {
-      CAL_STAY.msg = `${md(CAL_STAY.checkin)} requires a ${minNeed}-night minimum stay (${nights}n selected).`;
+      CAL_STAY.msg = `${md(CAL_STAY.checkin)} requires a ${minNeed}-night minimum stay (${nightsLabel(nights)} selected).`;
       redrawCalendar();
       return;
     }
@@ -647,7 +653,7 @@ const P = {
         const evDot = d.event && d.event_tier !== 'mud' ? '<span class="calev" aria-hidden="true"></span>' : '';
         const tipParts = [
           d.date,
-          d.stay_label || (d.state === 'open' ? `Open${guestRate ? ` · ${guestRate}/nt (Hospitable guest checkout rate)` : ''}${d.min_stay ? ` · ${d.min_stay}n min` : ''}` : d.state),
+          d.stay_label || (d.state === 'open' ? `Open${guestRate ? ` · ${guestRate} a night (Hospitable guest checkout rate)` : ''}${d.min_stay ? ` · ${nightsLabel(d.min_stay)} minimum` : ''}` : d.state),
           d.event ? `Event: ${d.event}` : '',
           holiday,
         ].filter(Boolean).join(' · ');
@@ -732,7 +738,7 @@ const P = {
             const liveTag = s.in_progress ? ' <span class="tag t-OK">In house</span>' : '';
             return `<tr>
               <td><b>${esc(md(s.arrive))} – ${esc(md(s.depart))}</b>${liveTag}</td>
-              <td>${s.nights}n</td>
+              <td>${nightsLabel(s.nights)}</td>
               <td>${badge}</td>
               <td>${s.owner_stay ? '—' : usd(s.nightly_rate)}</td>
               <td><b>${s.owner_stay ? '—' : usd(s.total_rev)}</b></td>
@@ -764,10 +770,10 @@ const P = {
       <div class="card">
         <div class="leadline">${esc(leadLine)}</div>
         <div class="mgrid4">
-          <div class="mcell"><span>Cycle Booked</span><b class="g">${sum.booked_nights ?? 0}n</b><em>${sum.occupancy_pct ?? 0}% Occupancy · ${sum.stays_count ?? 0} stays</em></div>
+          <div class="mcell"><span>Cycle Booked</span><b class="g">${nightsLabel(sum.booked_nights ?? 0)}</b><em>${sum.occupancy_pct ?? 0}% Occupancy · ${sum.stays_count ?? 0} stays</em></div>
           <div class="mcell"><span>Cycle Revenue</span><b>${usd(sum.booked_rev)}</b><em>${esc(cyc.label)}</em></div>
-          <div class="mcell"><span>Open Nights</span><b class="ac">${sum.open_nights ?? 0}n</b><em>${cyc.is_current ? 'Available / unbooked in cycle' : 'Unbooked in cycle'}</em></div>
-          <div class="mcell"><span>Blocked / Owner</span><b>${(sum.blocked_nights || 0) + (sum.owner_nights || 0)}n</b><em>${sum.owner_nights || 0} owner · ${sum.blocked_nights || 0} blk${sum.window_nights ? ` · ${sum.window_nights} window` : ''}</em></div>
+          <div class="mcell"><span>Open Nights</span><b class="ac">${nightsLabel(sum.open_nights ?? 0)}</b><em>${cyc.is_current ? 'Available / unbooked in cycle' : 'Unbooked in cycle'}</em></div>
+          <div class="mcell"><span>Blocked / Owner</span><b>${nightsLabel((sum.blocked_nights || 0) + (sum.owner_nights || 0))}</b><em>${nightsLabel(sum.owner_nights || 0)} owner · ${nightsLabel(sum.blocked_nights || 0)} blocked${sum.window_nights ? ` · ${nightsLabel(sum.window_nights)} window` : ''}</em></div>
         </div>
         <div class="calstage">
           <button type="button" class="calarrow" data-calnav="-1"${CAL_OFFSET <= 0 ? ' disabled' : ''} aria-label="Slide calendar backward one month" title="Previous month">‹</button>
@@ -839,7 +845,7 @@ const P = {
         const rateTxt = e.booked_adr ? `Booked ${usd(e.booked_adr)}` : (e.open_list ? `List ${usd(e.open_list)}` : '—');
         const mktTxt = e.mkt_3br_p90 ? `Top 10%: ${usd(e.mkt_3br_p90)}` : (e.mkt_3br_med ? `Med: ${usd(e.mkt_3br_med)}` : `in ${e.days_out}d`);
         return `<div class="evcard ${cls}"><div class="evtop"><b>${esc(e.name)}</b><span class="evst ${cls}">${e.status}</span></div>
-          <div class="evdt">${esc(e.dates)} · ${e.booked}/${e.nights}n${e.sub ? ` · ${esc(e.sub)}` : ''}</div>
+          <div class="evdt">${esc(e.dates)} · ${e.booked} of ${nightsLabel(e.nights)}${e.sub ? ` · ${esc(e.sub)}` : ''}</div>
           <div class="evrt"><b>${rateTxt}</b><span class="lab">${mktTxt}</span></div></div>`;
       }).join('')}</div>
       <div class="note">Key Breckenridge demand windows over the next 12 months. Locked = 100% booked; Open = 0 booked (compare list vs 3BR Top 10% where PriceLabs feed covers dates).</div></div>` : '';
@@ -865,11 +871,11 @@ const P = {
 
     const fillerCard = mf ? (() => {
       const gapRows = (mf.gaps || []).length
-        ? mf.gaps.map((g) => `<div class="rrow"><span><b>${esc(g.from)}${g.from !== g.to ? `–${esc(g.to)}` : ''}</b> (${g.nights}n) · <span class="lab">${esc(g.promo)}</span></span><span>${usd(g.list_avg)} → <b class="ac">${usd(g.filler_rate)}/n</b> <span class="lab">(${usd(g.est_total)})</span></span></div>`).join('')
+        ? mf.gaps.map((g) => `<div class="rrow"><span><b>${esc(g.from)}${g.from !== g.to ? `–${esc(g.to)}` : ''}</b> (${nightsLabel(g.nights)}) · <span class="lab">${esc(g.promo)}</span></span><span>${usd(g.list_avg)} → <b class="ac">${usd(g.filler_rate)} a night</b> <span class="lab">(${usd(g.est_total)})</span></span></div>`).join('')
         : '<div class="g goodmsg">No open Tue–Thu gaps in the next 60 days.</div>';
       return `<div class="card"><h3>Midweek Filler Program (Tue–Thu Gaps)</h3>
         <div class="mgrid3">
-          <div class="mcell"><span>Open Tue–Thu (60d)</span><b class="${mf.open_nights > 12 ? 'a' : 'g'}">${mf.open_nights}/${mf.total_nights}n</b><em>${mf.occupancy_pct}% midweek occupancy</em></div>
+          <div class="mcell"><span>Open Tue–Thu (60 days)</span><b class="${mf.open_nights > 12 ? 'a' : 'g'}">${mf.open_nights} of ${nightsLabel(mf.total_nights)}</b><em>${mf.occupancy_pct}% midweek occupancy</em></div>
           <div class="mcell"><span>Est. Rev / Empty Night</span><b class="ac">${usd(mf.est_per_night)}</b><em>vs ${usd(mf.avg_list)} avg list (${usd(mf.floor)} floor)</em></div>
           <div class="mcell"><span>Fill-Half Upside</span><b class="g">${usd(mf.half_fill_rev)}</b><em>Full fill: ${usd(mf.full_fill_rev)}</em></div>
         </div>
@@ -1069,9 +1075,9 @@ const P = {
         const cur = (w.by_year && w.by_year[curYr]) || { stays: 0, nights: 0, rev: 0 };
         const ly = (w.by_year && w.by_year[curYr - 1]) || { stays: 0, nights: 0, rev: 0 };
         const d = w.rev_delta;
-        return `<div class="mcell"><span>Last ${w.window}d</span><b>${usd(cur.rev)}</b><em>${cur.stays} bk · ${cur.nights}n</em><em class="${d == null ? 'lab' : d >= 0 ? 'g' : 'r'}">${d != null ? `${sgn(d)}${usd(Math.abs(d))} vs LY` : `LY ${usd(ly.rev)}`}</em></div>`;
+        return `<div class="mcell"><span>Last ${w.window} days</span><b>${usd(cur.rev)}</b><em>${cur.stays} bookings · ${nightsLabel(cur.nights)}</em><em class="${d == null ? 'lab' : d >= 0 ? 'g' : 'r'}">${d != null ? `${sgn(d)}${usd(Math.abs(d))} vs last year` : `Last year ${usd(ly.rev)}`}</em></div>`;
       }).join('');
-      const rec = (pk.recent || []).slice(0, 4).map((r) => `<div class="rrow"><span>${esc(md(r.booked))} · <b>${esc(r.platform)}</b></span><span>${esc(md(r.arrive))} (${r.nights}n)</span><b>${usd(r.rev)}</b></div>`).join('');
+      const rec = (pk.recent || []).slice(0, 4).map((r) => `<div class="rrow"><span>${esc(md(r.booked))} · <b>${esc(r.platform)}</b></span><span>${esc(md(r.arrive))} (${nightsLabel(r.nights)})</span><b>${usd(r.rev)}</b></div>`).join('');
       return `<div class="card"><h3>Booking Pickup Velocity (7d / 14d / 30d)</h3>
         <div class="leadline">${esc(pickupLead)}</div>
         <div class="mgrid3">${cells}</div>
@@ -1088,13 +1094,13 @@ const P = {
       <div class="leadline">${esc(wkndLead)}</div>
       <table class="mini"><thead><tr><th>Segment</th><th>YTD<br>Occupancy</th><th>YTD<br>ADR</th><th>Next 60d<br>Occupancy</th><th>Open / Avg</th></tr></thead>
       <tbody>
-        <tr><td><b>Weekend</b> <span class="lab">Fri–Sat</span></td><td><b>${pct(wm.ytd.wknd.occ)}</b></td><td><b>${usd(wm.ytd.wknd.adr)}</b></td><td><b>${pct(wm.next60.wknd.occ)}</b></td><td>${wm.next60.wknd.open}n · ${usd(wm.next60.wknd.list_avg)}</td></tr>
-        <tr><td><b>Midweek</b> <span class="lab">Sun–Thu</span></td><td><b>${pct(wm.ytd.mid.occ)}</b></td><td><b>${usd(wm.ytd.mid.adr)}</b></td><td><b>${pct(wm.next60.mid.occ)}</b></td><td>${wm.next60.mid.open}n · ${usd(wm.next60.mid.list_avg)}</td></tr>
+        <tr><td><b>Weekend</b> <span class="lab">Fri–Sat</span></td><td><b>${pct(wm.ytd.wknd.occ)}</b></td><td><b>${usd(wm.ytd.wknd.adr)}</b></td><td><b>${pct(wm.next60.wknd.occ)}</b></td><td>${nightsLabel(wm.next60.wknd.open)} open · ${usd(wm.next60.wknd.list_avg)}</td></tr>
+        <tr><td><b>Midweek</b> <span class="lab">Sun–Thu</span></td><td><b>${pct(wm.ytd.mid.occ)}</b></td><td><b>${usd(wm.ytd.mid.adr)}</b></td><td><b>${pct(wm.next60.mid.occ)}</b></td><td>${nightsLabel(wm.next60.mid.open)} open · ${usd(wm.next60.mid.list_avg)}</td></tr>
       </tbody></table>
       <div class="alosbar">
-        <div class="mcell"><span>ALOS ${curYr}</span><b>${wm.alos.ytd != null ? `${wm.alos.ytd}n` : '—'}</b><em>avg stay YTD</em></div>
-        <div class="mcell"><span>ALOS ${curYr - 1}</span><b>${wm.alos.ly != null ? `${wm.alos.ly}n` : '—'}</b><em>last year</em></div>
-        <div class="mcell"><span>ALOS ${curYr - 2}</span><b>${wm.alos.y2 != null ? `${wm.alos.y2}n` : '—'}</b><em>2 yrs ago</em></div>
+        <div class="mcell"><span>Average stay ${curYr}</span><b>${wm.alos.ytd != null ? nightsLabel(wm.alos.ytd) : '—'}</b><em>year to date</em></div>
+        <div class="mcell"><span>Average stay ${curYr - 1}</span><b>${wm.alos.ly != null ? nightsLabel(wm.alos.ly) : '—'}</b><em>last year</em></div>
+        <div class="mcell"><span>Average stay ${curYr - 2}</span><b>${wm.alos.y2 != null ? nightsLabel(wm.alos.y2) : '—'}</b><em>two years ago</em></div>
       </div>
       <div class="note">Fri–Sat vs Sun–Thu pricing power and open list averages across the next 60 nights.</div></div>`;
     })() : '';
@@ -1102,13 +1108,13 @@ const P = {
     const gapHtml = gp ? (() => {
       const items = (gp.gaps || []).slice(0, 4);
       const list = items.length
-        ? items.map((g) => `<div class="rrow"><span><b class="${g.kind === 'unbookable' ? 'r' : 'a'}">${g.kind === 'unbookable' ? 'TRAPPED' : 'ORPHAN'}</b> ${esc(g.from)}–${esc(g.to)} (${g.nights}n, min ${g.min_stay}n)</span><b>${usd(g.rev)}</b></div>`).join('')
+        ? items.map((g) => `<div class="rrow"><span><b class="${g.kind === 'unbookable' ? 'r' : 'a'}">${g.kind === 'unbookable' ? 'TRAPPED' : 'ORPHAN'}</b> ${esc(g.from)}–${esc(g.to)} (${nightsLabel(g.nights)}, ${nightsLabel(g.min_stay)} minimum)</span><b>${usd(g.rev)}</b></div>`).join('')
         : '<div class="g goodmsg">No unbookable min-stay traps in the next 90 days.</div>';
       return `<div class="card"><h3>Gap &amp; Min-Stay Risk + Floor Check</h3>
         <div class="mgrid3">
-          <div class="mcell"><span>Trapped gaps</span><b class="${gp.unbookable_nights ? 'r' : 'g'}">${gp.unbookable_nights}n</b><em>${usd(gp.unbookable_rev)} at risk</em></div>
-          <div class="mcell"><span>Orphan ≤3n</span><b class="${gp.tight_nights ? 'a' : ''}">${gp.tight_nights}n</b><em>${usd(gp.tight_rev)} open</em></div>
-          <div class="mcell"><span>Floor-pinned</span><b class="${gp.floor_nights_60 > 10 ? 'a' : ''}">${gp.floor_nights_60}n</b><em>at ${usd(gp.floor_price)} floor (60d)</em></div>
+          <div class="mcell"><span>Trapped gaps</span><b class="${gp.unbookable_nights ? 'r' : 'g'}">${nightsLabel(gp.unbookable_nights)}</b><em>${usd(gp.unbookable_rev)} at risk</em></div>
+          <div class="mcell"><span>Orphan, 3 nights or fewer</span><b class="${gp.tight_nights ? 'a' : ''}">${nightsLabel(gp.tight_nights)}</b><em>${usd(gp.tight_rev)} open</em></div>
+          <div class="mcell"><span>Floor-pinned</span><b class="${gp.floor_nights_60 > 10 ? 'a' : ''}">${nightsLabel(gp.floor_nights_60)}</b><em>at ${usd(gp.floor_price)} floor (60 days)</em></div>
         </div>
         <div class="rlist">${list}</div>
         <div class="note">Open gaps shorter than PriceLabs min_stay (unbookable) + open nights sitting on the ${usd(gp.floor_price)} floor.</div></div>`;
@@ -1142,7 +1148,7 @@ const P = {
       return `<div class="card"><h3>Cancellations &amp; Re-Sold Nights</h3>
         <div class="mgrid3">
           <div class="mcell"><span>Cancelled Stays</span><b class="${cn.cancel_rate_pct >= 20 ? 'a' : ''}">${cn.cancel_rate_pct ?? '—'}%</b><em>${cn.cancelled} of ${cn.accepted + cn.cancelled} bookings</em></div>
-          <div class="mcell"><span>Nights Cancelled</span><b>${cn.cancelled_nights}n</b><em>Also: ${cn.denied} declined · ${cn.expired} expired</em></div>
+          <div class="mcell"><span>Nights Cancelled</span><b>${nightsLabel(cn.cancelled_nights)}</b><em>Also: ${cn.denied} declined · ${cn.expired} expired</em></div>
           <div class="mcell"><span>Re-Sold to Others</span><b class="${cn.rebook_recovery_pct != null && cn.rebook_recovery_pct >= 65 ? 'g' : 'a'}">${cn.rebook_recovery_pct != null ? `${cn.rebook_recovery_pct}%` : '—'}</b><em>${cn.rebooked_nights} rebooked · ${unsold} unsold</em></div>
         </div>
         ${plat ? `<div class="rlist">${plat}</div>` : ''}

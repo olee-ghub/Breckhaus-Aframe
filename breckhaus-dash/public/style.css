@@ -2,17 +2,18 @@
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:var(--bg);color:var(--tx);font:15.5px/1.42 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
 body{padding:env(safe-area-inset-top) 0 0}
-.wrap{max-width:1760px;width:100%;margin:0 auto;padding:12px 22px 44px}
+.wrap{max-width:1760px;width:100%;margin:0 auto;padding:32px 22px 44px}
 main>section{content-visibility:auto;contain-intrinsic-size:auto 480px}
 a{color:var(--ac)}
 header.topbar{position:sticky;top:0;z-index:7;background:rgba(11,15,20,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);margin:0}
 .cockpit{position:sticky;top:58px;z-index:6;background:rgba(11,15,20,.96);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
-.cockpit-in{max-width:1760px;margin:0 auto;padding:12px 22px 18px}
+.cockpit-in{max-width:1760px;margin:0 auto;padding:12px 22px 28px}
 .decision{display:flex;align-items:flex-start;gap:12px;font-size:17px;font-weight:650;line-height:1.35;margin:0 0 10px}
 .reclabel{flex:0 0 auto;font-weight:800}
 .rectext{flex:1;min-width:0;overflow-wrap:anywhere}
-.openblock{margin:0 0 14px}
-.openblock h2{margin-bottom:8px}
+.openblock{margin:0 0 18px}
+.openblock h2{margin-bottom:12px}
+main>.openblock:first-child{margin-top:4px}
 .yhrow{display:flex;align-items:stretch;gap:14px;margin:0 0 14px}
 .yhrow .openblock{margin:0;min-width:0;flex:1 1 auto}
 .yhrow #year-to-date{flex:0 1 320px}
@@ -22,9 +23,10 @@ header.topbar{position:sticky;top:0;z-index:7;background:rgba(11,15,20,.95);back
 @media (min-width:980px){.histgrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:860px){.yhrow{flex-direction:column}.yhrow #year-to-date{flex-basis:auto}}
 .cockpit .yhrow{margin:12px 0 0}
-.cockpit .kcard{padding:12px 14px 16px}
+.cockpit .kcard{padding:16px 18px 22px}
 .cockpit .kpi{font-size:24px}
-.cockpit .kmeta{gap:10px 22px;margin-top:12px;padding-top:12px;line-height:1.45}
+.cockpit .kmeta{gap:14px 36px;margin-top:16px;padding-top:14px;line-height:1.55}
+.cockpit .kmeta span{display:inline-flex;gap:6px;align-items:baseline}
 @media (max-width:860px){
   .cockpit .yhrow{flex-direction:row;overflow-x:auto}
   .cockpit .yhrow .openblock{flex:0 0 auto}

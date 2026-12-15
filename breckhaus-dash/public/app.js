@@ -973,16 +973,6 @@ const P = {
         return `<div class="wkcal">${legend}${head}${weeks.join('')}</div>`;
       })();
 
-      const scoredRows = (lg.recent_scored || []).map((r) => {
-        const stCls = r.outcome_label === 'win' ? 'g' : r.outcome_label === 'miss' ? 'r' : 'a';
-        const stTxt = r.outcome_label === 'win' ? 'This worked' : r.outcome_label === 'miss' ? 'This did not work' : 'This partly worked';
-        const resTxt = r.actual_booked ? `The night booked at ${usd(r.actual_rate)}` : 'The night stayed empty';
-        return `<div class="rrow">
-          <span><b>${esc(md(r.stay_date))}</b> · <span class="${stCls}">${stTxt}</span> · ${actWord(r.action)} from ${usd(r.current_rate)} to ${usd(r.suggested_rate)}${r.event_signal ? ` (${esc(r.event_signal)})` : ''}</span>
-          <span><b>${resTxt}</b></span>
-        </div>`;
-      }).join('') || '<div class="lab">Past recommendations auto-score here the morning after each stay night passes.</div>';
-
       return `<div class="card" id="surgical">
         <h3>Surgical Weekly Pricing Plan</h3>
         <div class="leadline">${esc(leadSentence)}</div>
@@ -992,11 +982,6 @@ const P = {
           <div class="mcell"><span>Live Event &amp; Weather Drivers</span><b>${drv.snow_10d_in != null ? `${drv.snow_10d_in}″ 10d snow` : 'Seasonal'}</b><em>${esc(evNames)} · ${esc(drv.road_status || 'I-70 clear')}</em></div>
         </div>
         ${weekGrid}
-        <div class="spbox">
-          <div class="spboxhd">Nights already checked</div>
-          <p class="leadline">These are suggestions from nights that have already passed, next to what actually happened.</p>
-          <div class="rlist">${scoredRows}</div>
-        </div>
       </div>`;
     })() : '';
 

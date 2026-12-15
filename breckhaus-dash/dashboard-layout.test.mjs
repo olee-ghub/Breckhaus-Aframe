@@ -48,6 +48,7 @@ test('holiday weeks get a gold box and cabins stay in the comp note', () => {
   assert.match(app, /Pace trailing the market/);
   assert.doesNotMatch(app, /<details/);
   assert.doesNotMatch(app, /How past suggestions earn trust/);
+  assert.doesNotMatch(app, /Nights already checked/);
   assert.match(app, /Surgical Weekly Pricing Plan</);
   assert.doesNotMatch(app, /Self-Learning Loop/);
   assert.match(app, /surgicalCard\}\s*\$\{P\.calendar\(\)\}/);

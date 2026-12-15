@@ -395,10 +395,9 @@ function digestAlerts(flags) {
     ? `<div class="digest"><div class="digesthd">Rates fell since yesterday</div><div class="dropgrid"><div class="drophead"><span>Night</span><span>Was</span><span>Now</span><span>Change</span></div>${drops.map((d) => `<div class="droprow"><span>${esc(d.when)}</span><span class="dropfrom">$${esc(d.from)}</span><b>$${esc(d.to)}</b>${d.pct ? `<b class="droppct">−${esc(d.pct)}%</b>` : '<span></span>'}</div>`).join('')}</div></div>`
     : '';
   const otherHtml = other.length
-    ? `<ul class="flist">${other.map((a) => `<li class="fli ${esc(a.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(a.text)}</b></div></li>`).join('')}</ul>`
+    ? `<div class="digest"><div class="digesthd">Other notes</div><ul class="flist">${other.map((a) => `<li class="fli ${esc(a.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(a.text)}</b></div></li>`).join('')}</ul></div>`
     : '';
-  const html = [...pace, dropHtml, otherHtml].filter(Boolean).join('');
-  return { html, count: pace.length + drops.length + other.length };
+  return { paceHtml: pace.join(''), dropHtml, otherHtml, count: pace.length + drops.length + other.length };
 }
 
 function plFeedCard() {
@@ -555,8 +554,13 @@ const P = {
     const watchHtml = watch.length
       ? `<div class="digest"><div class="digesthd">Also on the radar</div>${watch.map((a) => `<div class="watchrow"><b>${esc(a.label)}</b><span>${esc(a.detail)}</span></div>`).join('')}</div>`
       : '';
-    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Alerts today</h2><div class="todaystack">${alertHtml.html}${watchHtml}</div>${alertHtml.html || watchHtml ? '' : '<p>No alerts today.</p>'}</section>`;
-    const moveLine = `<section class="openblock" id="moves-today"><h2>Moves to make today</h2>${moves.length ? `<ol class="moves">${moves.map((mv) => `<li><b>${esc(mv.head)}</b>${mv.body ? `<div class="why">${esc(mv.body)}</div>` : ''}</li>`).join('')}</ol>` : '<p>Nothing that needs a move today.</p>'}</section>`;
+    const pairBits = [alertHtml.dropHtml, watchHtml, alertHtml.otherHtml].filter(Boolean);
+    const pair = pairBits.length ? `<div class="todaypair">${pairBits.join('')}</div>` : '';
+    const moveCards = moves.length
+      ? `<div class="digest" id="moves-today"><div class="digesthd">Moves to make today</div><ol class="moves">${moves.map((mv) => `<li><b>${esc(mv.head)}</b>${mv.body ? `<div class="why">${esc(mv.body)}</div>` : ''}</li>`).join('')}</ol></div>`
+      : `<div class="digest" id="moves-today"><div class="digesthd">Moves to make today</div><p>Nothing that needs a move today.</p></div>`;
+    const hasAlerts = alertHtml.paceHtml || pair;
+    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Today</h2><div class="todaystack">${alertHtml.paceHtml}${pair}${moveCards}</div>${hasAlerts || moves.length ? '' : '<p>No alerts today.</p>'}</section>`;
     return {
       pin: `<section id="top" class="cockpit-in">
       <p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p>
@@ -570,7 +574,7 @@ const P = {
       </div>
       ${year}
     </section>`,
-      open: `${alertBlock}${moveLine}`,
+      open: alertBlock,
     };
   },
 

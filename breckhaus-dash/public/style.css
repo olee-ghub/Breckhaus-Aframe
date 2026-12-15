@@ -34,7 +34,10 @@ main>.openblock:first-child{margin-top:4px}
   .cockpit #history{min-width:520px}
   .cockpit .histgrid{grid-template-columns:repeat(3,minmax(160px,1fr))}
 }
-.todaystack{display:grid;gap:14px}
+.todaystack{display:grid;gap:14px;width:100%}
+#alerts-today{content-visibility:visible;width:100%}
+.todaypair{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,.8fr);gap:14px;align-items:stretch;width:100%}
+.todaypair>.digest:only-child{grid-column:1 / -1}
 .digest{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .digesthd{font-size:15px;font-weight:800;color:var(--tx);margin-bottom:12px;padding-left:10px;border-left:3px solid #e8b923}
 .pacewindows{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
@@ -55,7 +58,7 @@ main>.openblock:first-child{margin-top:4px}
 .watchrow:first-of-type{border-top:0;padding-top:0}
 .watchrow b{font-weight:750}
 .watchrow span{color:var(--mut2);line-height:1.4}
-@media (max-width:800px){.pacewindows{grid-template-columns:1fr}.drophead,.droprow{grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr) minmax(0,.8fr) 64px;column-gap:8px}}
+@media (max-width:980px){.pacewindows,.todaypair,.moves{grid-template-columns:1fr}.drophead,.droprow{grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr) minmax(0,.8fr) 64px;column-gap:8px}}
 .moves li b{display:block;font-weight:750}
 .dstrip{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 @media (min-width:760px){.dstrip{grid-template-columns:repeat(3,1fr)}}
@@ -114,7 +117,7 @@ section>.card,section>.grid{margin-bottom:var(--gap)}section>:last-child{margin-
 .bignote{font-size:17px;line-height:1.38;font-weight:600;letter-spacing:-.2px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.chip{font-size:12.5px;padding:4px 10px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--tx)}
 .chip.high{border-color:var(--r);color:#fecaca}.chip.ok{color:var(--g)}
-.moves{list-style:none;counter-reset:m;display:grid;gap:10px}
+.moves{list-style:none;counter-reset:m;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;width:100%}
 .moves li{counter-increment:m;position:relative;padding:12px 14px 12px 48px;border:1px solid var(--line);border-radius:12px;background:var(--card);font-size:14.5px;line-height:1.4}
 .moves li:before{content:counter(m);position:absolute;left:12px;top:12px;width:24px;height:24px;border-radius:50%;background:var(--card2);color:var(--ac);font-weight:800;font-size:13px;text-align:center;line-height:24px}
 .moves .why{margin-top:4px;font-size:13.5px;color:var(--mut2);line-height:1.4}.num{color:var(--ac);font-weight:650}

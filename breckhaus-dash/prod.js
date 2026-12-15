@@ -2,7 +2,7 @@ import app from './worker.js';
 import { FILES } from './assets.js';
 
 const ALIAS = { '/': '/index.html', '/login': '/login.html' };
-const LONG_CACHE = new Set(['/style.css', '/login.js', '/manifest.webmanifest', '/sw.js']);
+const LONG_CACHE = new Set(['/login.js', '/manifest.webmanifest', '/sw.js']);
 const DECODED = new Map();
 
 function fnv1a(bytes) {

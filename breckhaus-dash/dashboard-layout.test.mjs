@@ -43,11 +43,14 @@ test('holiday weeks get a gold box and cabins stay in the comp note', () => {
   assert.match(app, /id="history"/);
   assert.match(css, /\.yhrow\{[^}]*display:flex/);
   assert.match(css, /\.yhrow #year-to-date\{flex:0 1 320px\}/);
-  assert.match(app, /id="moves-today"/);
+  assert.doesNotMatch(app, /id="moves-today"/);
   assert.match(app, /id="alerts-today"/);
   assert.match(app, /Pace trailing the market/);
   assert.doesNotMatch(app, /<details/);
-  assert.match(app, /Suggestions that work get trusted more the next time/);
+  assert.doesNotMatch(app, /How past suggestions earn trust/);
+  assert.match(app, /Surgical Weekly Pricing Plan</);
+  assert.doesNotMatch(app, /Self-Learning Loop/);
+  assert.match(app, /surgicalCard\}\s*\$\{P\.calendar\(\)\}/);
   assert.match(css, /\.wkday\{[^}]*overflow-wrap:anywhere/);
   assert.match(app, /class="wklegend"/);
   assert.match(app, /wkkey raise/);

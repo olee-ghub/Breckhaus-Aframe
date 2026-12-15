@@ -537,13 +537,6 @@ const P = {
     const year = S
       ? `<div class="yhrow"><section class="openblock" id="year-to-date"><div class="grid">${col('This year to date', 'ytd', 'ly_ytd')}</div></section><section class="openblock" id="history"><div class="grid histgrid">${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best year, ${S.best_year.year}${S.best_year.partial ? ', year to date' : ''}`, 'best_year') : ''}${col(`All time, since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div></section></div>`
       : `<div class="yhrow"><section class="openblock" id="year-to-date"><p>Year to date numbers are not available yet.</p></section><section class="openblock" id="history"><p>History is not available yet.</p></section></div>`;
-    const moves = (B.moves || []).slice(0, 3).map((mv) => {
-      const title = stripNeedsYes(mv.title);
-      if (!title) return null;
-      const cut = title.indexOf(':');
-      if (cut > 0 && cut < 72) return { head: title.slice(0, cut).trim(), body: title.slice(cut + 1).trim() };
-      return { head: title, body: '' };
-    }).filter(Boolean);
     const alertHtml = digestAlerts(open);
     const watch = computeAlertStrip(B).map((a) => {
       const cut = String(a.text || '').indexOf(':');
@@ -556,21 +549,17 @@ const P = {
       : '';
     const pairBits = [alertHtml.dropHtml, watchHtml, alertHtml.otherHtml].filter(Boolean);
     const pair = pairBits.length ? `<div class="todaypair">${pairBits.join('')}</div>` : '';
-    const moveCards = moves.length
-      ? `<div class="digest" id="moves-today"><div class="digesthd">Moves to make today</div><ol class="moves">${moves.map((mv) => `<li><b>${esc(mv.head)}</b>${mv.body ? `<div class="why">${esc(mv.body)}</div>` : ''}</li>`).join('')}</ol></div>`
-      : `<div class="digest" id="moves-today"><div class="digesthd">Moves to make today</div><p>Nothing that needs a move today.</p></div>`;
+    const alertCount = alertHtml.count + watch.length;
     const hasAlerts = alertHtml.paceHtml || pair;
-    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Today</h2><div class="todaystack">${alertHtml.paceHtml}${pair}${moveCards}</div>${hasAlerts || moves.length ? '' : '<p>No alerts today.</p>'}</section>`;
+    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Today</h2><div class="todayhead"><p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p><div class="alertcount"><span>Alerts today</span><b>${alertCount}</b></div></div><div class="todaystack">${alertHtml.paceHtml}${pair}</div>${hasAlerts ? '' : '<p>No alerts today.</p>'}</section>`;
     return {
       pin: `<section id="top" class="cockpit-in">
-      <p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p>
       <div class="dstrip" aria-label="Numbers that need a look today">
         ${cell('Open nights, next 30 days', gaps.open30 != null ? String(gaps.open30) : '—')}
         ${cell('Weekend occupancy, next 60 days', w ? pct(w.occ) : '—')}
         ${cell('Weekday occupancy, next 60 days', m ? pct(m.occ) : '—')}
         ${cell('Weekend list price', w && w.list_avg != null ? usd(w.list_avg) : '—')}
         ${cell('Weekday list price', m && m.list_avg != null ? usd(m.list_avg) : '—')}
-        ${cell('Alerts today', String(alertHtml.count + watch.length))}
       </div>
       ${year}
     </section>`,
@@ -986,28 +975,6 @@ const P = {
         return `<div class="wkcal">${legend}${head}${weeks.join('')}</div>`;
       })();
 
-      const kindWords = {
-        'Event + Powder Surge': 'Raise the rate when a festival lines up with fresh snow',
-        'Peak Event Hold': 'Keep the rate firm on a major holiday or festival',
-        'Weekend Rate Protection': 'Keep Friday and Saturday rates firm',
-        'Urgent Midweek Fill': 'Lower a quiet weekday that is coming up soon',
-        'Comp Gap Defense': 'Adjust when nearby homes are priced far from yours',
-        'Quiet Season Fill': 'Lower the rate in a slow season',
-      };
-      const weightRows = (lg.weights || []).map((w) => {
-        const mult = Number(w.weight_multiplier);
-        const trust = mult >= 1.08 ? 'Trusted more' : mult <= 0.92 ? 'Trusted less' : 'Trusted the same';
-        const wCls = mult >= 1.08 ? 'g' : mult <= 0.92 ? 'a' : '';
-        const checked = w.scored_count ? `${w.scored_count} ${w.scored_count === 1 ? 'night' : 'nights'}` : 'Not checked yet';
-        const worked = w.scored_count ? `${w.hit_rate_pct} percent` : 'Not checked yet';
-        return `<tr>
-          <td><b>${esc(kindWords[w.label] || w.label)}</b></td>
-          <td>${checked}</td>
-          <td>${worked}</td>
-          <td><b class="${wCls}">${trust}</b><span class="lab">${mult.toFixed(2)} times a normal suggestion</span></td>
-        </tr>`;
-      }).join('');
-
       const scoredRows = (lg.recent_scored || []).map((r) => {
         const stCls = r.outcome_label === 'win' ? 'g' : r.outcome_label === 'miss' ? 'r' : 'a';
         const stTxt = r.outcome_label === 'win' ? 'This worked' : r.outcome_label === 'miss' ? 'This did not work' : 'This partly worked';
@@ -1019,7 +986,7 @@ const P = {
       }).join('') || '<div class="lab">Past recommendations auto-score here the morning after each stay night passes.</div>';
 
       return `<div class="card" id="surgical">
-        <h3>Surgical Weekly Pricing Plan &amp; Self-Learning Loop</h3>
+        <h3>Surgical Weekly Pricing Plan</h3>
         <div class="leadline">${esc(leadSentence)}</div>
         <div class="mgrid3">
           <div class="mcell"><span>Top Ranked Move</span><b class="${topMove && topMove.action === 'raise' ? 'g' : topMove && topMove.action === 'lower' ? 'ac' : ''}">${topMove ? `${actLabel(topMove.action)} ${esc(topMove.date_label)}` : 'Hold steady'}</b><em>${topMove ? `${usd(topMove.current_rate)} → ${usd(topMove.suggested_rate)} · score ${topMove.priority_score}` : `${pl.open_nights_scanned} open nights scanned`}</em></div>
@@ -1027,25 +994,18 @@ const P = {
           <div class="mcell"><span>Live Event &amp; Weather Drivers</span><b>${drv.snow_10d_in != null ? `${drv.snow_10d_in}″ 10d snow` : 'Seasonal'}</b><em>${esc(evNames)} · ${esc(drv.road_status || 'I-70 clear')}</em></div>
         </div>
         ${weekGrid}
-        <div class="grid cols2 spfoot">
-          <div class="spbox">
-            <div class="spboxhd">How past suggestions earn trust</div>
-            <p class="leadline">Each suggestion is remembered. After that night passes, it is checked against what actually happened. Suggestions that work get trusted more the next time.</p>
-            <table class="mini trusttbl"><thead><tr><th>Kind of suggestion</th><th>Nights checked</th><th>Share that worked</th><th>Trust now</th></tr></thead><tbody>${weightRows}</tbody></table>
-          </div>
-          <div class="spbox">
-            <div class="spboxhd">Nights already checked</div>
-            <p class="leadline">These are suggestions from nights that have already passed, next to what actually happened.</p>
-            <div class="rlist">${scoredRows}</div>
-          </div>
+        <div class="spbox">
+          <div class="spboxhd">Nights already checked</div>
+          <p class="leadline">These are suggestions from nights that have already passed, next to what actually happened.</p>
+          <div class="rlist">${scoredRows}</div>
         </div>
-        <div class="note">Each suggestion is remembered, then checked against whether the night booked. Suggestions that work get trusted more next time. This page only shows ideas. It does not change your rates by itself.</div>
       </div>`;
     })() : '';
 
     return `<section id="pricing">
       ${pnlCard}
       ${surgicalCard}
+      ${P.calendar()}
       ${eventsHtml}
       <div class="grid cols2">${snowCard}${fillerCard}</div>
       ${stratCard}</section>`;
@@ -1460,7 +1420,6 @@ function render() {
   $('#main').innerHTML = [
     top.open,
     `<section id="weekly"><h2>Weekly pricing and trends - Price recommendations</h2>${P.pricing()}${P.pace()}</section>`,
-    P.calendar(),
     P.market(),
     P.outlook(),
     P.ideas(),

@@ -533,10 +533,10 @@ const P = {
     const decision = B.decision || (B.suggestion ? stripNeedsYes(B.suggestion.text) : 'No pricing recommendation yet.');
     const cell = (label, value) => `<div class="dcell"><span>${label}</span><b>${value}</b></div>`;
     const col = (title, k, vs) => `<div class="card kcard"><h3>${title}</h3><div class="kpi">${usd(S[k].revenue)}${vs ? `<small>${dlt(S[k].revenue, S[vs].revenue)}</small>` : ''}</div>
-      <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>Average nightly rate <b>${usd(S[k].adr)}</b></span><span>Revenue per available night <b>${usd(S[k].revpar)}</b></span><span>Nights <b>${S[k].nights}</b></span></div></div>`;
+      <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>Nights <b>${S[k].nights}</b></span><span>Nightly rate <b>${usd(S[k].adr)}</b></span><span>Per available night <b>${usd(S[k].revpar)}</b></span></div></div>`;
     const year = S
-      ? `<div class="yhrow"><section class="openblock" id="year-to-date"><h2>Year to date</h2><div class="grid">${col('This year to date', 'ytd', 'ly_ytd')}</div></section><section class="openblock" id="history"><h2>History</h2><div class="grid histgrid">${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best year, ${S.best_year.year}${S.best_year.partial ? ', year to date' : ''}`, 'best_year') : ''}${col(`All time, since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div></section></div>`
-      : `<div class="yhrow"><section class="openblock" id="year-to-date"><h2>Year to date</h2><p>Year to date numbers are not available yet.</p></section><section class="openblock" id="history"><h2>History</h2><p>History is not available yet.</p></section></div>`;
+      ? `<div class="yhrow"><section class="openblock" id="year-to-date"><div class="grid">${col('This year to date', 'ytd', 'ly_ytd')}</div></section><section class="openblock" id="history"><div class="grid histgrid">${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best year, ${S.best_year.year}${S.best_year.partial ? ', year to date' : ''}`, 'best_year') : ''}${col(`All time, since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div></section></div>`
+      : `<div class="yhrow"><section class="openblock" id="year-to-date"><p>Year to date numbers are not available yet.</p></section><section class="openblock" id="history"><p>History is not available yet.</p></section></div>`;
     const moves = (B.moves || []).slice(0, 3).map((mv) => {
       const title = stripNeedsYes(mv.title);
       if (!title) return null;

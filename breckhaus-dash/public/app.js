@@ -551,18 +551,16 @@ const P = {
     const pair = pairBits.length ? `<div class="todaypair">${pairBits.join('')}</div>` : '';
     const alertCount = alertHtml.count + watch.length;
     const hasAlerts = alertHtml.paceHtml || pair;
-    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Today</h2><div class="todayhead"><p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p><div class="alertcount"><span>Alerts today</span><b>${alertCount}</b></div></div><div class="todaystack">${alertHtml.paceHtml}${pair}</div>${hasAlerts ? '' : '<p>No alerts today.</p>'}</section>`;
-    return {
-      pin: `<section id="top" class="cockpit-in">
-      <div class="dstrip" aria-label="Numbers that need a look today">
+    const numbers = `<div class="dstrip" aria-label="Numbers that need a look today">
         ${cell('Open nights, next 30 days', gaps.open30 != null ? String(gaps.open30) : '—')}
         ${cell('Weekend occupancy, next 60 days', w ? pct(w.occ) : '—')}
         ${cell('Weekday occupancy, next 60 days', m ? pct(m.occ) : '—')}
         ${cell('Weekend list price', w && w.list_avg != null ? usd(w.list_avg) : '—')}
         ${cell('Weekday list price', m && m.list_avg != null ? usd(m.list_avg) : '—')}
-      </div>
-      ${year}
-    </section>`,
+      </div>`;
+    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Today</h2><div class="todayhead"><p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p><div class="alertcount"><span>Alerts today</span><b>${alertCount}</b></div></div>${numbers}<div class="todaystack">${alertHtml.paceHtml}${pair}</div>${hasAlerts ? '' : '<p>No alerts today.</p>'}</section>`;
+    return {
+      pin: `<section id="top" class="cockpit-in">${year}</section>`,
       open: alertBlock,
     };
   },

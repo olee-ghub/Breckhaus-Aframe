@@ -23,7 +23,7 @@ main>.openblock:first-child{margin-top:4px}
 .yhrow .kcard{min-width:0;overflow-wrap:anywhere}
 @media (min-width:980px){.histgrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:860px){.yhrow{flex-direction:column}.yhrow #year-to-date{flex-basis:auto}}
-.cockpit .yhrow{margin:6px 0 0;gap:8px}
+.cockpit .yhrow{margin:0;gap:8px}
 .cockpit .kcard{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"title kpi" "meta meta";align-items:baseline;column-gap:8px;row-gap:2px;padding:6px 10px 7px}
 .cockpit .kcard h3{grid-area:title;margin:0;font-size:11px}
 .cockpit .kpi{grid-area:kpi;font-size:18px;white-space:nowrap}
@@ -69,6 +69,7 @@ main>.openblock:first-child{margin-top:4px}
 @media (min-width:1120px){.dstrip{grid-template-columns:repeat(5,1fr)}}
 .todayhead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0 0 12px}
 .todayhead .decision{margin:0;flex:1}
+#alerts-today .dstrip{margin:0 0 12px}
 .alertcount{flex:0 0 auto;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;min-width:96px}
 .alertcount span{display:block;color:var(--mut2);font-size:11px;line-height:1.2}
 .alertcount b{display:block;font-size:18px;margin-top:1px}

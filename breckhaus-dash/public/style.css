@@ -25,9 +25,10 @@ main>.openblock:first-child{margin-top:4px}
 @media (max-width:860px){.yhrow{flex-direction:column}.yhrow #year-to-date{flex-basis:auto}}
 .cockpit .yhrow{margin:0;gap:8px}
 .cockpit .kcard{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"title kpi" "meta meta";align-items:baseline;column-gap:8px;row-gap:2px;padding:6px 10px 7px}
-.cockpit .kcard h3{grid-area:title;margin:0;font-size:11px}
-.cockpit .kpi{grid-area:kpi;font-size:18px;white-space:nowrap}
-.cockpit .kmeta{grid-area:meta;display:flex;flex-wrap:wrap;gap:1px 10px;margin:0;padding:0;border:0;line-height:1.25;font-size:12px}
+.cockpit .kcard h3{grid-area:title;margin:0;font-size:13.2px}
+.cockpit .kpi{grid-area:kpi;font-size:21.6px;white-space:nowrap}
+.cockpit .kpi small{font-size:16.2px}
+.cockpit .kmeta{grid-area:meta;display:flex;flex-wrap:wrap;gap:1px 10px;margin:0;padding:0;border:0;line-height:1.25;font-size:14.4px}
 .cockpit .kmeta span{display:inline-flex;gap:4px;min-width:0;white-space:nowrap}
 .cockpit #year-to-date{flex:1 1 0}
 .cockpit #history{flex:3 1 0}

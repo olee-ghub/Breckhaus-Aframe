@@ -169,10 +169,8 @@ test("Reserve dialog and dashboard show a subtle aria-busy progress bar with zer
   assert.match(inject, /el\.hidden=false;\s*el\.setAttribute\('aria-busy','true'\)/);
   assert.equal(/Getting the live price/i.test(inject), false);
 
-  const dashCss = fs.readFileSync(new URL("../breckhaus-dash/public/style.css", import.meta.url), "utf8");
   const dashJs = fs.readFileSync(new URL("../breckhaus-dash/public/app.js", import.meta.url), "utf8");
-  assert.match(dashCss, /@keyframes calqbar/);
-  assert.match(dashCss, /\.calqbox\[aria-busy="true"\]::before/);
-  assert.match(dashJs, /id="cal-quote-box"\$\{CAL_QUOTE\.state === 'loading' \? ' aria-busy="true"' : ''\}/);
+  assert.doesNotMatch(dashJs, /Hospitable Checkout Mirror/);
+  assert.doesNotMatch(dashJs, /cal-quote-box/);
   assert.equal(/Loading live Hospitable checkout quote/i.test(dashJs), false);
 });

@@ -458,6 +458,8 @@ export function marketTable({ today, prices, pricesAsOf, oldPrices, oldAsOf, idx
         row.diff_as_of = wkBooked ? wkAsOf : null;
       }
       row.stale = toDay(cur.as_of) < t - 3;
+      const noListedRate = row.weekend == null && row.avg30 == null && row.avg60 == null && !latestWk && !latestA30 && !latestA60;
+      row.rates_booked = noListedRate && cur.booked_next30 != null && cur.booked_next30 > 0;
       if (list.length > 1) {
         const rev = list.slice().reverse();
         const s30 = rev.map((x) => x.avg30).filter((x) => x != null);

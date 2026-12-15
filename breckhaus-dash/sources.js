@@ -575,7 +575,7 @@ export function parseKestrelCalendarRows(rows, active, today) {
   const toD = (s) => (typeof s === 'string' && /^\d{4}-\d{2}-\d{2}/.test(s) ? Math.floor(Date.parse(s.slice(0, 10) + 'T00:00:00Z') / 86400000) : NaN);
   const map = new Map();
   for (const c of active || []) {
-    map.set(String(c.comp_id), { comp_id: String(c.comp_id), as_of: today, wk: null, rates30: [], rates60: [], booked_next30: null });
+    map.set(String(c.comp_id), { comp_id: String(c.comp_id), as_of: today, wk: null, wkBooked: false, rates30: [], rates60: [], booked30: 0, booked60: 0, booked_next30: null });
   }
   const clamp = (x) => (Number.isFinite(x) && x >= 100 && x <= 6000 ? Math.round(x) : null);
   for (const r of rows || []) {
@@ -585,7 +585,7 @@ export function parseKestrelCalendarRows(rows, active, today) {
     const id = String(r.id || r.listing_id || (m ? m[1] : ''));
     if (!id) continue;
     let rec = map.get(id);
-    if (!rec) { rec = { comp_id: id, as_of: today, wk: null, rates30: [], rates60: [], booked_next30: null }; map.set(id, rec); }
+    if (!rec) { rec = { comp_id: id, as_of: today, wk: null, wkBooked: false, rates30: [], rates60: [], booked30: 0, booked60: 0, booked_next30: null }; map.set(id, rec); }
     if (r.type === 'calendar' || (r.nights_30 != null && r.available_30 != null)) {
       const n30 = Number(r.nights_30), a30 = Number(r.available_30);
       if (Number.isFinite(n30) && n30 > 0 && Number.isFinite(a30) && a30 >= 0) {
@@ -596,25 +596,41 @@ export function parseKestrelCalendarRows(rows, active, today) {
       }
       continue;
     }
-    if (r.type === 'status' || r.available === false) continue;
+    const ci = String(r.check_in || r.checkIn || '').slice(0, 10);
+    const off = toD(ci) - t;
+    const in30 = !ci || !Number.isFinite(off) || (off >= 0 && off <= 30);
+    const in60 = !ci || !Number.isFinite(off) || (off >= 0 && off <= 60);
+    const isWk = ci === friIso;
+    if (r.type === 'status' || r.available === false) {
+      if (isWk) rec.wkBooked = true;
+      if (in30) rec.booked30 += 1;
+      if (in60) rec.booked60 += 1;
+      continue;
+    }
     const rawNightly = r.price_nightly_effective ?? r.price_nightly ?? (Number.isFinite(Number(r.price_total)) && Number(r.nights) > 0 ? Number(r.price_total) / Number(r.nights) : null);
     const rate = clamp(Number(rawNightly));
     if (rate == null) continue;
-    const ci = String(r.check_in || r.checkIn || '').slice(0, 10);
-    const off = toD(ci) - t;
-    if (ci === friIso && rec.wk == null) rec.wk = rate;
-    if (!Number.isFinite(off) || (off >= 0 && off <= 30)) rec.rates30.push(rate);
-    if (!Number.isFinite(off) || (off >= 0 && off <= 60)) rec.rates60.push(rate);
+    if (isWk && rec.wk == null) rec.wk = rate;
+    if (in30) rec.rates30.push(rate);
+    if (in60) rec.rates60.push(rate);
   }
   const avg = (arr) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null);
-  return [...map.values()].map((rec) => ({
-    comp_id: rec.comp_id,
-    as_of: today,
-    weekend_rate: rec.wk ?? rec.rates30[0] ?? rec.rates60[0] ?? null,
-    avg30: avg(rec.rates30),
-    avg60: avg(rec.rates60),
-    booked_next30: rec.booked_next30,
-  }));
+  return [...map.values()].map((rec) => {
+    const weekend = rec.wk ?? rec.rates30[0] ?? rec.rates60[0] ?? null;
+    const avg30 = avg(rec.rates30);
+    const avg60 = avg(rec.rates60);
+    const noRate = weekend == null && avg30 == null && avg60 == null;
+    const sawBooked = rec.wkBooked || rec.booked30 > 0 || rec.booked60 > 0 || (rec.booked_next30 != null && rec.booked_next30 > 0);
+    return {
+      comp_id: rec.comp_id,
+      as_of: today,
+      weekend_rate: weekend,
+      avg30,
+      avg60,
+      booked_next30: rec.booked_next30,
+      rates_booked: noRate && sawBooked,
+    };
+  });
 }
 
 export async function fetchApifyCompRates(token, comps, today) {

@@ -357,6 +357,42 @@ function plainAlert(f) {
   return [stripNeedsYes(f.title), stripNeedsYes(f.why)].filter(Boolean).join('. ');
 }
 const flagRow = (f) => `<li class="fli ${esc(f.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(plainAlert(f))}</b></div></li>`;
+function dollars(raw) {
+  const n = Number(String(raw).replace(/,/g, ''));
+  return Number.isFinite(n) ? n.toLocaleString('en-US') : String(raw);
+}
+function digestAlerts(flags) {
+  const pace = [];
+  const drops = [];
+  const other = [];
+  for (const f of flags || []) {
+    if (!f || /^pace-ly-\d+$/.test(f.id || '')) continue;
+    const windows = [...String(f.title || '').matchAll(/(\d+)d\s+(\d+)%\s+vs\s+(\d+)%/g)];
+    if (f.kind === 'pace' && windows.length) {
+      const lastYear = new Map([...String(f.why || '').matchAll(/(\d+)d\s+(\d+)%/g)].map((m) => [m[1], m[2]]));
+      pace.push(`<div class="digest"><div class="digesthd">Pace is behind the market</div><table class="pacecmp"><thead><tr><th></th><th>Booked</th><th>Market</th><th>Last year</th></tr></thead><tbody>${windows.map((m) => `<tr><th scope="row">Next ${m[1]} nights</th><td>${m[2]}%</td><td>${m[3]}%</td><td>${lastYear.get(m[1]) ? `${lastYear.get(m[1])}%` : '—'}</td></tr>`).join('')}</tbody></table></div>`);
+      continue;
+    }
+    const drop = /^([A-Z][a-z]{2}) (\d+)(?:–(\d+))?(?: \((\d+) nts\))?: \$(\d[\d,]*)\s*(?:→|->)\s*\$(\d[\d,]*)(?:\s*\([−-](\d+)%\))?/.exec(f.title || '');
+    if (f.kind === 'rate_drop' && drop) {
+      const when = drop[3]
+        ? `${MONTH_FULL[drop[1]] || drop[1]} ${drop[2]}–${drop[3]}${drop[4] ? `, ${drop[4]} nights` : ''}`
+        : `${MONTH_FULL[drop[1]] || drop[1]} ${drop[2]}`;
+      drops.push({ sev: f.sev, when, from: dollars(drop[5]), to: dollars(drop[6]), pct: drop[7] });
+      continue;
+    }
+    const text = plainAlert(f);
+    if (text) other.push({ sev: f.sev, text });
+  }
+  const dropHtml = drops.length
+    ? `<div class="digest"><div class="digesthd">Rates fell since yesterday</div>${drops.map((d) => `<div class="droprow"><span>${esc(d.when)}</span><span class="dropamt"><span class="dropfrom">$${esc(d.from)}</span> → <b>$${esc(d.to)}</b></span>${d.pct ? `<b class="droppct">−${esc(d.pct)}%</b>` : ''}</div>`).join('')}</div>`
+    : '';
+  const otherHtml = other.length
+    ? `<ul class="flist">${other.map((a) => `<li class="fli ${esc(a.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(a.text)}</b></div></li>`).join('')}</ul>`
+    : '';
+  const html = [...pace, dropHtml, otherHtml].filter(Boolean).join('');
+  return { html, count: pace.length + drops.length + other.length };
+}
 
 function plFeedCard() {
   const f = B.market_percentiles, nights = f && f.nights;
@@ -495,10 +531,16 @@ const P = {
     const year = S
       ? `<div class="yhrow"><section class="openblock" id="year-to-date"><h2>Year to date</h2><div class="grid">${col('This year to date', 'ytd', 'ly_ytd')}</div></section><section class="openblock" id="history"><h2>History</h2><div class="grid histgrid">${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best year, ${S.best_year.year}${S.best_year.partial ? ', year to date' : ''}`, 'best_year') : ''}${col(`All time, since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div></section></div>`
       : `<div class="yhrow"><section class="openblock" id="year-to-date"><h2>Year to date</h2><p>Year to date numbers are not available yet.</p></section><section class="openblock" id="history"><h2>History</h2><p>History is not available yet.</p></section></div>`;
-    const moves = (B.moves || []).slice(0, 3).map((mv) => stripNeedsYes(mv.title)).filter(Boolean);
-    const alerts = open.map((f) => ({ sev: f.sev, text: plainAlert(f) })).filter((a) => a.text);
-    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Alerts today</h2>${alerts.length ? `<ul class="flist">${alerts.map((a) => `<li class="fli ${esc(a.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(a.text)}</b></div></li>`).join('')}</ul>` : '<p>No alerts today.</p>'}</section>`;
-    const moveLine = `<section class="openblock" id="moves-today"><h2>Moves to make today</h2>${moves.length ? `<ol class="moves">${moves.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>` : '<p>Nothing that needs a move today.</p>'}</section>`;
+    const moves = (B.moves || []).slice(0, 3).map((mv) => {
+      const title = stripNeedsYes(mv.title);
+      if (!title) return null;
+      const cut = title.indexOf(':');
+      if (cut > 0 && cut < 72) return { head: title.slice(0, cut).trim(), body: title.slice(cut + 1).trim() };
+      return { head: title, body: '' };
+    }).filter(Boolean);
+    const alertHtml = digestAlerts(open);
+    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Alerts today</h2>${alertHtml.html || '<p>No alerts today.</p>'}</section>`;
+    const moveLine = `<section class="openblock" id="moves-today"><h2>Moves to make today</h2>${moves.length ? `<ol class="moves">${moves.map((mv) => `<li><b>${esc(mv.head)}</b>${mv.body ? `<div class="why">${esc(mv.body)}</div>` : ''}</li>`).join('')}</ol>` : '<p>Nothing that needs a move today.</p>'}</section>`;
     return {
       pin: `<section id="top" class="cockpit-in">
       <p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p>
@@ -508,10 +550,11 @@ const P = {
         ${cell('Weekday occupancy, next 60 days', m ? pct(m.occ) : '—')}
         ${cell('Weekend list price', w && w.list_avg != null ? usd(w.list_avg) : '—')}
         ${cell('Weekday list price', m && m.list_avg != null ? usd(m.list_avg) : '—')}
-        ${cell('Alerts today', String(alerts.length))}
+        ${cell('Alerts today', String(alertHtml.count))}
       </div>
+      ${year}
     </section>`,
-      open: `${alertBlock}${moveLine}${year}`,
+      open: `${alertBlock}${moveLine}`,
     };
   },
 
@@ -980,7 +1023,7 @@ const P = {
       </div>`;
     })() : '';
 
-    return `<section id="pricing"><h2>Price recommendations</h2>
+    return `<section id="pricing">
       ${pnlCard}
       ${surgicalCard}
       ${eventsHtml}
@@ -1398,7 +1441,7 @@ function render() {
   if (cockpit) cockpit.innerHTML = top.pin;
   $('#main').innerHTML = [
     top.open,
-    `<section id="weekly"><h2>Weekly pricing and trends</h2>${P.pricing()}${P.pace()}</section>`,
+    `<section id="weekly"><h2>Weekly pricing and trends - Price recommendations</h2>${P.pricing()}${P.pace()}</section>`,
     P.calendar(),
     P.market(),
     P.outlook(),

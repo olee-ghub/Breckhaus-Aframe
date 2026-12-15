@@ -9,6 +9,12 @@ const html = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8
 
 test('the page is one scroll with a pinned decision and no section tabs', () => {
   assert.match(app, /id="weekly"/);
+  assert.match(app, /Weekly pricing and trends - Price recommendations/);
+  assert.match(css, /h2\{[^}]*#e8b923/);
+  assert.match(css, /h3\{[^}]*#f5c542/);
+  assert.match(app, /Pace is behind the market/);
+  assert.match(app, /Rates fell since yesterday/);
+  assert.match(app, /\$\{year\}\s*<\/section>/);
   assert.match(app, /class="reclabel">Recommendation</);
   assert.match(app, /class="dstrip"/);
   assert.doesNotMatch(app, /SECS\.map\(\(\[id, t\]\) => `<a href="#\$\{id\}"/);

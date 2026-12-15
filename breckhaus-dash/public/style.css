@@ -21,6 +21,26 @@ header.topbar{position:sticky;top:0;z-index:7;background:rgba(11,15,20,.95);back
 .yhrow .kcard{min-width:0;overflow-wrap:anywhere}
 @media (min-width:980px){.histgrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:860px){.yhrow{flex-direction:column}.yhrow #year-to-date{flex-basis:auto}}
+.cockpit .yhrow{margin:12px 0 0}
+.cockpit .kcard{padding:10px 12px}
+.cockpit .kpi{font-size:24px}
+@media (max-width:860px){
+  .cockpit .yhrow{flex-direction:row;overflow-x:auto}
+  .cockpit .yhrow .openblock{flex:0 0 auto}
+  .cockpit #year-to-date{min-width:220px}
+  .cockpit #history{min-width:520px}
+  .cockpit .histgrid{grid-template-columns:repeat(3,minmax(160px,1fr))}
+}
+.digest{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 8px}
+.digesthd{font-size:15px;font-weight:800;color:var(--tx);margin-bottom:8px;padding-left:10px;border-left:3px solid #e8b923}
+.pacecmp{width:100%;border-collapse:collapse;font-size:14px}
+.pacecmp th,.pacecmp td{text-align:left;padding:3px 16px 3px 0;font-weight:700}
+.pacecmp thead th{color:var(--mut);font-size:11px;font-weight:700;letter-spacing:.35px;text-transform:uppercase}
+.pacecmp tbody th{font-weight:650;color:var(--tx)}
+.droprow{display:grid;grid-template-columns:minmax(108px,auto) 1fr auto;gap:8px 14px;align-items:baseline;padding:5px 0;border-top:1px solid var(--line);font-size:14.5px}
+.dropfrom{color:var(--mut2);font-weight:550}
+.droppct{color:#fbbf24;font-weight:800}
+.moves li b{display:block;font-weight:750}
 .dstrip{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 @media (min-width:760px){.dstrip{grid-template-columns:repeat(3,1fr)}}
 @media (min-width:1120px){.dstrip{grid-template-columns:repeat(6,1fr)}}
@@ -34,8 +54,8 @@ details.grow[open] summary{margin-bottom:8px}
 .topbar-in{max-width:1760px;width:100%;margin:0 auto;padding:8px 22px;display:flex;align-items:center;justify-content:space-between;gap:10px 20px;flex-wrap:wrap}
 .brand{min-width:0;display:flex;flex-direction:row;align-items:center;gap:6px 14px;flex-wrap:wrap}
 h1{font-size:21.85px;font-weight:800;letter-spacing:-.45px;line-height:1.1;white-space:nowrap}
-h2{font-size:18.5px;font-weight:750;letter-spacing:-.25px;margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-h3{font-size:12px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.6px;margin:0 0 8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+h2{font-size:20px;font-weight:800;letter-spacing:-.2px;margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--tx);padding:1px 0 1px 10px;border-left:3px solid #e8b923}
+h3{font-size:13px;font-weight:800;color:#f5c542;text-transform:uppercase;letter-spacing:.7px;margin:0 0 8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 section{margin-bottom:var(--sec-gap);scroll-margin-top:96px}
 .astrip{background:rgba(18,25,34,.96);border-bottom:1px solid var(--line)}
 .astrip[hidden]{display:none}
@@ -200,7 +220,7 @@ table.mk.pln{min-width:560px;font-size:13px}
 .okline{background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.3);color:#bbf7d0;border-radius:9px;padding:8px 10px;font-size:13px;margin-bottom:8px}
 .otis{font-size:12px;color:var(--mut);padding-top:7px;border-top:1px solid var(--line);line-height:1.4}.otis b{color:var(--tx)}
 .demblock{padding:8px 0;border-bottom:1px solid var(--line)}.demblock:first-of-type{padding-top:0}.demblock:last-of-type{border-bottom:0;padding-bottom:0}
-.demhd{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;margin-bottom:5px}
+.demhd{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px;font-weight:800;color:#f5c542;margin-bottom:6px}
 .demrow{display:flex;align-items:center;gap:10px;justify-content:space-between;font-size:13px;padding:3px 0}
 .demk{flex:1;color:var(--mut);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* revops + zooming-out business health */
@@ -272,7 +292,7 @@ table.mk.pln{min-width:560px;font-size:13px}
 .spmeta b{color:var(--tx)}
 .spfoot{margin-top:12px}
 .spbox{background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
-.spboxhd{font-size:12.5px;font-weight:750;margin-bottom:6px;color:var(--tx)}
+.spboxhd{font-size:15px;font-weight:800;margin-bottom:8px;color:var(--tx);padding-left:10px;border-left:3px solid #e8b923}
 .trusttbl td,.trusttbl th{white-space:normal;overflow-wrap:anywhere}
 /* Hospitable 3-month carousel calendar */
 .mgrid4{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px}

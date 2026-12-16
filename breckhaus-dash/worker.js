@@ -866,6 +866,27 @@ async function setupPassword(req, env) {
   pwState.del(t.id);
   return json({ ok: true }, 200, await OK_COOKIE(env, t.id));
 }
+// Replace the breckhaus passcode. No email is sent. The shared sign-in email is required.
+// Uses the same IP and tenant lockout keys as sign-in, and does not clear them.
+async function resetPassword(req, env) {
+  const ip = ipKey(req.headers.get('cf-connecting-ip') || 'local');
+  const b = await body(req);
+  const tid = 'breckhaus';
+  const keys = [`ip:${ip}`, `tenant:${tid}`];
+  if (await throttled(env, keys)) return err(429, 'too many attempts; wait 10 minutes');
+  if (!env.SESSION_SECRET) return err(503, 'login not configured');
+  const t = await env.DB.prepare('SELECT id,password_hash FROM tenants WHERE id=?').bind(tid).first();
+  if (!t) { await recordFail(env, keys); return err(401, 'not allowed'); }
+  if (!t.password_hash) return json({ setup_required: true, error: 'password setup required' }, 409);
+  if (!emailMatches(env, b.email)) { await recordFail(env, keys); return err(401, 'email not recognised'); }
+  if (typeof b.password !== 'string' || b.password.length < 12 || b.password.length > 1024) return err(400, 'password must be at least 12 characters');
+  if (typeof b.confirm !== 'string' || b.confirm !== b.password) return err(400, 'passwords do not match');
+  const hash = await hashPassword(b.password);
+  const r = await env.DB.prepare('UPDATE tenants SET password_hash=?, password_set_at=? WHERE id=? AND password_hash IS NOT NULL').bind(hash, Date.now(), tid).run();
+  if (!r.meta.changes) return err(409, 'password setup required');
+  pwState.del(tid);
+  return json({ ok: true }, 200, await OK_COOKIE(env, tid));
+}
 
 function bearerToken(req) {
   const h = req.headers.get('authorization') || '';
@@ -995,6 +1016,7 @@ export default {
       if (url.pathname === '/api/bot-ingest') return secure(req.method === 'POST' ? await botIngest(req, env) : err(405, 'method not allowed'));
       if (url.pathname === '/api/login' && req.method === 'POST') return secure(await login(req, env));
       if (url.pathname === '/api/setup-password' && req.method === 'POST') return secure(await setupPassword(req, env));
+      if (url.pathname === '/api/reset-password' && req.method === 'POST') return secure(await resetPassword(req, env));
       if (url.pathname === '/api/auth-state' && req.method === 'GET') return secure(await authState(env));
       if (PUBLIC.has(url.pathname) || url.pathname.startsWith('/icons/')) return secure(await env.ASSETS.fetch(req));
       const s = await readSession(env, req);

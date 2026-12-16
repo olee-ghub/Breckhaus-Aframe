@@ -357,7 +357,7 @@ label{font-size:12.5px;color:var(--mut);display:block;margin-bottom:3px}
 .err{color:var(--r);font-size:14px}
 .swipe{display:none;color:var(--mut);font-size:12.5px;margin:-2px 0 6px}
 /* login (shared stylesheet) */
-.login{max-width:380px;margin:16vh auto;padding:0 16px}.login .card{display:grid;gap:14px}.login .row{display:flex;justify-content:space-between;align-items:center}.login [hidden]{display:none!important}.login form.grid{gap:12px}.login button{background:var(--ac);border-color:var(--ac);color:#06121f;padding:12px}
+.login{max-width:380px;margin:16vh auto;padding:0 16px}.login .card{display:grid;gap:14px}.login .row{display:flex;justify-content:space-between;align-items:center}.login [hidden]{display:none!important}.login form.grid{gap:12px}.login button{background:var(--ac);border-color:var(--ac);color:#06121f;padding:12px}.login button.ghost{background:transparent;border-color:transparent;color:var(--mut2);padding:4px;font-weight:600}
 @media (max-width:700px){
   .wrap{padding:12px 12px 54px}
   .topbar-in{padding:8px 12px}

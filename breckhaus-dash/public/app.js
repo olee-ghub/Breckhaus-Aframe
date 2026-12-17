@@ -425,7 +425,7 @@ function demandCard() {
       <div class="demrow"><span class="demk">YTD Thru ${esc(tn.latest_month)}</span><b>2026: ${numK(tn.ytd_2026)}</b><span class="lab">2025: ${numK(tn.ytd_2025)} · 2024: ${numK(tn.ytd_2024)}</span><span class="${tn.ytd_yoy_pct != null && tn.ytd_yoy_pct >= 0 ? 'g' : 'r'}">${tn.ytd_yoy_pct != null ? `${sgn(tn.ytd_yoy_pct)}${Math.abs(tn.ytd_yoy_pct)}% YoY` : ''}</span></div></div>`
     : '';
 
-  return `<div class="card"><h3>Ski &amp; Demand Leading Indicators ${L('REAL')}</h3>${skiHtml}${trendsHtml}${wikiHtml}${tunnelHtml}
+  return `<div class="card lede lede-demand"><h3>Ski &amp; Demand Leading Indicators ${L('REAL')}</h3>${skiHtml}${trendsHtml}${wikiHtml}${tunnelHtml}
     <div class="note">OnTheSnow Breckenridge + USDA SNOTEL Hoosier Pass + SerpAPI Google Trends + Wikimedia + CDOT Eisenhower Tunnel.</div></div>`;
 }
 
@@ -576,7 +576,7 @@ function revenueManagerHtml() {
         ? `Holding the higher rate still nets more. Volume only wins if empty nights fall to ${be.overtake_empty_nights} or fewer.`
         : `On a typical month, lowering weekdays and keeping weekends firm nets about ${usd(Math.abs(p.net_diff))} more than weekend-only pricing.`;
     const box = (side, title, lines, win) => `<div class="pnlbox${win ? ' win' : ''}"><div class="pnlhd"><b>${title}</b>${win ? '<span class="tag t-OK">Nets more</span>' : '<span class="tag">Other path</span>'}</div><div class="rlist">${lines}</div></div>`;
-    return `<div class="card" id="advisor-compare">
+    return `<div class="card lede lede-overview" id="advisor-compare">
       <h3>Hard line vs. volume</h3>
       <div class="leadline">${esc(lead)}</div>
       <div class="grid cols2 pnlgrid">
@@ -671,11 +671,9 @@ const P = {
     const floor = (B.surgical_pricing && B.surgical_pricing.plan && B.surgical_pricing.plan.floor)
       || (B.pnl && B.pnl.typical_month && B.pnl.typical_month.floor);
     $('#tname').textContent = 'Breckhaus';
-    $('#asof').innerHTML = `${feedPill}
-      ${floor ? `<span>Floor <b>${usd(floor)}/n</b></span>` : ''}
-      <span>No live rate writes</span>
-      <span class="gold">Updated ${esc(mt(new Date().toISOString()))}</span>
-      ${ds ? `<span>Sync <b class="${ds.stale ? 'r' : 'g'}">${esc(ds.date)}</b></span>` : ''}`;
+    const guard = `${floor ? `<span>Floor <b>${usd(floor)}/n</b></span>` : ''}<span>No live rate writes</span>`;
+    const fresh = `<span class="gold">Updated ${esc(mt(new Date().toISOString()))}</span>${ds ? `<span>Sync <b class="${ds.stale ? 'r' : 'g'}">${esc(ds.date)}</b></span>` : ''}`;
+    $('#asof').innerHTML = `<span class="sg"><span class="sglab">Sources</span>${feedPill}</span><span class="sg"><span class="sglab">Guardrails</span>${guard}</span><span class="sg"><span class="sglab">Freshness</span>${fresh}</span>`;
   },
 
   // Stage 1: Today (Morning Pulse — 4 headline KPIs first, then clean 2-column Daily Brief + Consolidated Moves & Alerts)
@@ -694,7 +692,7 @@ const P = {
       noteText = noteText.replace(/\s*Suggested action:[\s\S]*$/i, '').trim();
     }
     const paceInner = P.pace().replace(/^<section id="pace">/, '').replace(/<\/section>$/, '');
-    return `<section id="top">${revenueManagerHtml()}<h2 style="margin-top:18px">Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
+    return `<section id="top">${revenueManagerHtml()}<div class="chapter"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
       <div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best Year · ${S.best_year.year}${S.best_year.partial ? ' (YTD)' : ''}`, 'best_year') : ''}${col(`All time · since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div>
       <div class="grid cols2">
         <div class="card"><h3>Daily brief ${L('BOT')}</h3>${noteText ? `<div class="bignote">${esc(noteText)}</div>` : '<div class="lab">No brief yet.</div>'}
@@ -703,7 +701,7 @@ const P = {
           ${mv.length ? `<ol class="moves">${mv.map((m) => `<li>${esc(stripNeedsYes(m.title))}<div class="why"><span class="num">${esc(m.number)}</span></div></li>`).join('')}</ol>` : '<div class="lab">No moves today: nothing triggered a rule.</div>'}
           ${open.length ? `<h3 class="subhd">PriceLabs &amp; pace alerts · ${open.length}</h3><ul class="flist">${open.map(flagRow).join('')}</ul>` : ''}
           <div class="note">Display only — each distinct alert appears once. Make any rate or min-stay changes directly in PriceLabs.</div></div>
-      </div>${paceInner}</section>`;
+      </div></div><div class="chapter">${paceInner}</div></section>`;
   },
 
   // Hospitable Annual Cycle (Oct 1 – Sep 30) Calendar — auto-rolls Oct 1, 3 months displayed in a row with carousel + inline cycle selector
@@ -898,7 +896,7 @@ const P = {
           <button type="button" class="btn calbtn" data-calnav="reset"${isDefaultPos ? ' disabled' : ''}>${resetLabel}</button>
         </div>
       </div>
-      <div class="card">
+      <div class="card lede lede-stays">
         <div class="leadline">${esc(leadLine)}</div>
         <div class="mgrid4">
           <div class="mcell"><span>Cycle Booked</span><b class="g">${sum.booked_nights ?? 0}n</b><em>${sum.occupancy_pct ?? 0}% Occupancy · ${sum.stays_count ?? 0} stays</em></div>
@@ -906,6 +904,8 @@ const P = {
           <div class="mcell"><span>Open Nights</span><b class="ac">${sum.open_nights ?? 0}n</b><em>${cyc.is_current ? 'Available / unbooked in cycle' : 'Unbooked in cycle'}</em></div>
           <div class="mcell"><span>Blocked / Owner</span><b>${(sum.blocked_nights || 0) + (sum.owner_nights || 0)}n</b><em>${sum.owner_nights || 0} owner · ${sum.blocked_nights || 0} blk${sum.window_nights ? ` · ${sum.window_nights} window` : ''}</em></div>
         </div>
+      </div>
+      <div class="card">
         <div class="calstage">
           <button type="button" class="calarrow" data-calnav="-1"${CAL_OFFSET <= 0 ? ' disabled' : ''} aria-label="Slide calendar backward one month" title="Previous month">‹</button>
           <div class="calgrid3">${shown.map(renderMonth).join('')}</div>
@@ -946,7 +946,7 @@ const P = {
       const winTag = (side) => (p.winner === side ? '<span class="tag t-OK">Recommended</span>' : '<span class="tag">Alternative</span>');
       const netCls = (n) => (n >= 0 ? 'g' : 'r');
       const signedUsd = (n) => (n < 0 ? `−${usd(Math.abs(n))}` : usd(n));
-      return `<div class="card" id="pnl">
+      return `<div class="card lede lede-price" id="pnl">
         <h3>Weekend vs. Weekday Pricing Decision · Typical 30-day month (${tm.booked_nights} booked / ${tm.empty_nights} empty avg)</h3>
         <div class="grid cols2 pnlgrid">
           <div class="pnlbox${p.winner === 'A' ? ' win' : ''}">
@@ -1141,7 +1141,7 @@ const P = {
       return 'Booking pace is tracking close to last year — stay steady on weekends and watch open midweek gaps.';
     })();
 
-    const paceCard = `<div class="card"><h3>3-Year Booking Pace (2024 vs 2025 vs 2026)</h3>
+    const paceCard = `<div class="card lede lede-pace"><h3>3-Year Booking Pace (2024 vs 2025 vs 2026)</h3>
       <div class="leadline">${esc(paceLead)}</div>
       <div class="pace">${tile(30)}${tile(60)}${tile(90)}</div>
       ${pace3YrChart(p3)}
@@ -1358,7 +1358,7 @@ const P = {
         : 'You are priced right in line with or below your nearby cabins — you have room to hold firm on high-demand weekends.';
     })();
     return `<section id="market"><div class="sechd"><h2>Five closest comps</h2>${modeToggle}</div>
-      <div class="card">${mkLead ? `<div class="leadline">${esc(mkLead)}</div>` : ''}<div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property (3BR A-Frame / Cabin / Chalet)</th><th>Area</th><th>${allIn ? '3n Weekend Total' : 'This weekend'}</th><th>${allIn ? '3n (30d avg)' : '30-day avg'}</th><th>${allIn ? '3n (60d avg)' : '60-day avg'}</th><th>7d change</th><th>$ diff vs Breckhaus</th><th>% diff</th><th>Booked next 30</th></tr></thead>
+      <div class="card lede lede-comps">${mkLead ? `<div class="leadline">${esc(mkLead)}</div>` : ''}<div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property (3BR A-Frame / Cabin / Chalet)</th><th>Area</th><th>${allIn ? '3n Weekend Total' : 'This weekend'}</th><th>${allIn ? '3n (30d avg)' : '30-day avg'}</th><th>${allIn ? '3n (60d avg)' : '60-day avg'}</th><th>7d change</th><th>$ diff vs Breckhaus</th><th>% diff</th><th>Booked next 30</th></tr></thead>
       <tbody>${rows.length ? line(rows[0]) + refRowHtml + rows.slice(1).map(line).join('') : ''}</tbody></table></div>
       <div class="note">${esc(modeNote)}</div>
       ${rp ? `<div class="sumline"><b>Market (${esc(mkt3)} ${L('SNAPSHOT')} ${esc(md(B.sources.revenue_pulse.as_of))}):</b> 3BR ADR ${usd(rp.adr.mkt3)}, occupancy ${rp.occ.mkt3}%, booked 60d ${rp.booked60.mkt}% · 4BR ADR ${usd(rp.adr.mkt4)}, occupancy ${rp.occ.mkt4}% · Breckhaus ADR ${usd(rp.adr.me)}, occupancy ${rp.occ.me}%, booked 60d ${rp.booked60.me}%. <b>Sauna:</b> ${esc(rp.sauna)} core comps have one${(B.tenant.amenities || []).includes('sauna') ? ', you do' : ''}.</div>` : ''}</div>
@@ -1392,7 +1392,7 @@ const P = {
     const notable = days.filter((d) => d.why && (d.snow_in >= 1 || d.rain_in >= 0.1 || d.precip_type === 'mix' || (d.wind_mph != null && d.wind_mph >= 20) || (d.wind_gust_mph != null && d.wind_gust_mph >= 35) || /peak|Thanksgiving|Mild/i.test(d.why))).slice(0, 4);
 
     return `<section id="outlook"><h2>Weather, Live Traffic (I-70 &amp; US-285) &amp; Demand ${L(w.label)} ${nowStrip}</h2>
-      <div class="card">
+      <div class="card lede lede-weather">
         <h3>10-Day Breckenridge Forecast <span class="lab">${esc((w.sources || []).join(' + '))} · sky, high/low °F, all precip &amp; chance, wind (gusts)</span></h3>
         ${alertStrip}
         <div class="wxs">${days.map((d) => {

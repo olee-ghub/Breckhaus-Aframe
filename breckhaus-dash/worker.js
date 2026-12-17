@@ -675,6 +675,11 @@ async function syncPricingLearningLoop(env, { tid, today, T, out, ctx = null }) 
       lead_profile: plan.lead_profile,
       active_drivers: plan.active_drivers,
       top_moves: plan.top_moves,
+      nights: (plan.recommendations || []).map((r) => ({
+        d: r.stay_date, a: r.action, t: r.strategy_tag, lead: r.lead_days,
+        rate: r.current_rate, sug: r.suggested_rate, wknd: !!(r.inputs && r.inputs.is_wknd),
+        hit: r.strategy_hit_rate, n: r.strategy_scored, label: r.date_label,
+      })),
     },
     learning: {
       total_logged: totalLoggedRow ? totalLoggedRow.c : toLog.length,

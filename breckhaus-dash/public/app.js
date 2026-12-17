@@ -440,6 +440,118 @@ function pace30Snapshot() {
   return { c, ly, gap: c != null && ly != null ? Math.round(c - ly) : null };
 }
 
+const TONE_LABEL = {
+  booked: 'Booked', owner: 'Owner', blocked: 'Blocked', window: 'Window',
+  orphan: 'Orphan', minstay: 'Min stay', lastmin: 'Last minute', comp: 'Comp',
+  raise: 'Raise', low: 'Low rate', lower: 'Lower', weekend: 'Weekend', weekday: 'Weekday', hold: 'Hold',
+};
+
+function nextIso(s) {
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return Number.isFinite(t) ? new Date(t + 864e5).toISOString().slice(0, 10) : '';
+}
+
+function orphanDateSet(days) {
+  const seq = (days || []).filter((d) => d && d.date && !d.is_past).slice().sort((a, b) => (a.date < b.date ? -1 : 1));
+  const set = new Set();
+  let i = 0;
+  while (i < seq.length) {
+    if (seq[i].state !== 'open') { i++; continue; }
+    let j = i;
+    while (j < seq.length && seq[j].state === 'open' && (j === i || nextIso(seq[j - 1].date) === seq[j].date)) j++;
+    const run = seq.slice(i, j);
+    const left = i > 0 && seq[i - 1].state !== 'open' && nextIso(seq[i - 1].date) === seq[i].date;
+    const right = j < seq.length && seq[j].state !== 'open' && nextIso(run[run.length - 1].date) === seq[j].date;
+    const minStay = Math.max(...run.map((d) => Number(d.min_stay) || 2));
+    if (left && right && run.length < minStay) for (const d of run) set.add(d.date);
+    i = j;
+  }
+  return set;
+}
+
+function toneFromNight(night, floor) {
+  if (!night) return null;
+  const near = floor && night.rate != null && night.rate <= floor + 15;
+  if (night.a === 'raise') return 'raise';
+  if (night.a === 'lower' && night.lead != null && night.lead <= 14) return 'lastmin';
+  if (night.a === 'lower' && night.t === 'comp_undercut_defend') return 'comp';
+  if (night.a === 'lower' && near) return 'low';
+  if (night.a === 'lower') return 'lower';
+  if (night.a === 'hold' && night.minStay >= 3 && (night.t === 'peak_event_hold' || night.t === 'weekend_protect')) return 'minstay';
+  if (night.a === 'hold' && (night.t === 'weekend_protect' || night.wknd)) return 'weekend';
+  if (night.a === 'hold' && (night.t === 'peak_event_hold' || night.t === 'event_weather_surge')) return 'hold';
+  if (night.a === 'hold') return 'weekday';
+  return 'hold';
+}
+
+function buildPriceTones(days, nights, floor) {
+  const by = new Map((nights || []).filter((n) => n && n.d).map((n) => [n.d, n]));
+  const orphans = orphanDateSet(days);
+  const tones = new Map();
+  for (const d of days || []) {
+    if (!d || !d.date) continue;
+    if (d.is_past && d.state !== 'booked') { tones.set(d.date, 'past'); continue; }
+    if (d.state === 'booked') { tones.set(d.date, 'booked'); continue; }
+    if (d.state === 'owner') { tones.set(d.date, 'owner'); continue; }
+    if (d.state === 'blocked') { tones.set(d.date, 'blocked'); continue; }
+    if (d.state === 'window') { tones.set(d.date, 'window'); continue; }
+    if (orphans.has(d.date)) { tones.set(d.date, 'orphan'); continue; }
+    const n = by.get(d.date);
+    const rate = n && n.rate != null ? n.rate : d.price;
+    const near = floor && rate != null && rate <= floor + 15;
+    const wknd = n ? !!n.wknd : (d.dow === 5 || d.dow === 6);
+    const minStay = Number(d.min_stay) || 0;
+    if (n) tones.set(d.date, toneFromNight({ ...n, minStay, rate }, floor));
+    else if (near) tones.set(d.date, 'low');
+    else if (minStay >= 3) tones.set(d.date, 'minstay');
+    else if (wknd) tones.set(d.date, 'weekend');
+    else tones.set(d.date, 'weekday');
+  }
+  return tones;
+}
+
+function deskConfidence(hit, scored) {
+  if (!scored) return 'watch';
+  if (hit >= 55 && scored >= 3) return 'act';
+  if (hit < 40 && scored >= 3) return 'ignore';
+  return 'watch';
+}
+
+function planNights(B) {
+  const plan = (B.surgical_pricing && B.surgical_pricing.plan) || {};
+  if (Array.isArray(plan.nights) && plan.nights.length) return plan.nights;
+  return (plan.top_moves || []).map((m) => ({
+    d: m.stay_date, a: m.action, t: m.strategy_tag, lead: m.lead_days,
+    rate: m.current_rate, sug: m.suggested_rate,
+    wknd: m.inputs ? !!m.inputs.is_wknd : /fri|sat/i.test(m.dow || ''),
+    hit: m.strategy_hit_rate, n: m.strategy_scored, label: m.date_label,
+  }));
+}
+
+function buildRevenueDesk(B) {
+  const plan = (B.surgical_pricing && B.surgical_pricing.plan) || {};
+  const floor = plan.floor || (B.pnl && B.pnl.typical_month && B.pnl.typical_month.floor) || null;
+  const rows = [];
+  for (const night of planNights(B)) {
+    if (!night || !night.d) continue;
+    const gap = Math.abs((night.sug ?? night.rate ?? 0) - (night.rate ?? 0));
+    const scored = Number(night.n) || 0;
+    const hit = scored && night.hit != null ? Number(night.hit) / 100 : 0.5;
+    const tone = toneFromNight({ ...night, minStay: 0 }, floor);
+    rows.push({
+      front: 'Pricing',
+      tone,
+      title: `${TONE_LABEL[tone] || night.a} · ${night.label || night.d}`,
+      detail: night.sug != null ? `${usd(night.rate)} → ${usd(night.sug)}` : usd(night.rate),
+      expected: Math.round((gap || 0) * hit),
+      prior: !scored,
+      confidence: deskConfidence(night.hit, scored),
+    });
+  }
+  rows.sort((a, b) => b.expected - a.expected);
+  return { floor, rows: rows.slice(0, 50), shown: Math.min(50, rows.length), total: rows.length };
+}
+
 function revenueManagerHtml() {
   const signed = (n) => (n < 0 ? `−${usd(Math.abs(n))}` : usd(n));
   const p = B.pnl;
@@ -509,10 +621,35 @@ function revenueManagerHtml() {
 
   const cardHtml = cards.slice(0, 3).map((c) => `<article class="rmcard ${c.tone}"><div class="rmpill">${c.pill}</div><h3>${esc(c.title)}</h3><p>${esc(c.body)}</p><p class="rmmeta"><b>Risk.</b> ${esc(c.risk)} <b>Reward.</b> ${esc(c.reward)}</p><p class="rmmeta"><b>Do this.</b> ${esc(c.action)}</p></article>`).join('');
 
+  const desk = buildRevenueDesk(B);
+  const ch = B.channels && B.channels.share;
+  const directNow = ch && ch.ytd && ch.ytd.direct ? ch.ytd.direct.rev_pct : null;
+  const directLy = ch && ch.ly && ch.ly.direct ? ch.ly.direct.rev_pct : null;
+  const airNow = ch && ch.ytd && ch.ytd.airbnb ? ch.ytd.airbnb.rev_pct : null;
+  const ytdAdr = B.stats && B.stats.ytd ? B.stats.ytd.adr : null;
+  const feeKeep = ytdAdr ? Math.round(ytdAdr * (0.155 - 0.029)) : null;
+  const am = (B.tenant && B.tenant.amenities) || [];
+  const saunaCount = B.rp && B.rp.sauna != null ? B.rp.sauna : null;
+  const hasSauna = am.map((x) => String(x).toLowerCase()).includes('sauna');
+  const monthRev = B.pnl && B.pnl.typical_month ? B.pnl.typical_month.avg_monthly_revenue : null;
+  const copyImpact = monthRev ? Math.round(monthRev * 0.06 * 0.5) : null;
+  const paceLine = pace.gap != null ? `Next 30 nights are ${pct(pace.c)} booked, ${sgn(pace.gap)}${Math.abs(pace.gap)} pts versus last year.` : 'Pace versus last year is not in this sync.';
+  const front = (pill, title, body, impact, conf) => `<article class="rmcard"><div class="rmpill">${pill}</div><h3>${esc(title)}</h3><p>${esc(body)}</p><p class="rmmeta"><b>${impact}</b> · confidence ${conf}. Nothing here changes a listing or a rate.</p></article>`;
+  const fronts = [
+    front('DEMAND', 'Demand across channels', `${paceLine} Airbnb is ${airNow != null ? airNow + '%' : '—'} of this year’s revenue. Direct is ${directNow != null ? directNow + '%' : '—'}${directLy != null ? ` versus ${directLy}% last year` : ''}.`, pace.gap != null && pace.gap < -2 && B.pnl ? `About ${usd(Math.abs(B.pnl.net_diff))} on the monthly comparison` : 'Use the comparison above', pace.gap != null && pace.gap < -2 ? 'act' : 'watch'),
+    front('DIRECT', 'Direct-booking conversion', feeKeep != null ? `A night that books direct instead of Airbnb keeps about ${usd(feeKeep)} more of the YTD ADR (15.5% versus 2.9% host fee).` : 'Direct share appears after Hospitable stay history loads.', feeKeep != null ? `${usd(feeKeep)} per shifted night` : 'Waiting on ADR', directNow != null && directLy != null && directNow + 2 < directLy ? 'act' : 'watch'),
+    front('AMENITY', 'Amenity gap versus comps', saunaCount != null ? `${saunaCount} core comps list a sauna. ${hasSauna ? 'You have one, so the gap is presentation, not the amenity.' : 'You do not list one. That is the gap versus the comps that do.'}` : 'Comp amenity counts appear with the market snapshot.', hasSauna ? 'No build spend' : 'Gap is the sauna', hasSauna ? 'watch' : 'act'),
+    front('COPY', 'Listing copy test', hasSauna ? 'Test the title and first line with the sauna and hot tub before the town name. The 6% ADR allowance in the comp model is an assumption, not a finished test.' : 'Test the title on the amenity guests cannot get at the cheaper cabin.', copyImpact != null ? `${usd(copyImpact)} prior on a typical month` : 'Prior only', 'watch'),
+    front('PHOTO', 'Lead photo test', 'Put the same amenity in the first photo as in the title, then leave it for a booking cycle. The learning loop scores price nights today. It does not yet see which photo was live, so this test stays at the prior.', copyImpact != null ? `${usd(copyImpact)} prior, same assumption` : 'Prior only', 'watch'),
+    front('REVIEWS', 'Review velocity', 'No review feed is connected. Hospitable stays, PriceLabs, and comps do not include new-review counts, so there is nothing to rank.', '$0 until a review feed exists', 'ignore'),
+  ].join('');
+  const deskRows = desk.rows.map((r, i) => `<div class="deskrow"><span class="deskrank">${i + 1}</span><div><b>${esc(r.title)}</b><div class="lab">${esc(r.detail)}${r.prior ? ' · 50% prior until scored' : ''}</div></div><div class="deskimp">${usd(r.expected)}<small>expected</small></div><span class="deskconf ${r.confidence}">${r.confidence}</span></div>`).join('');
+  const deskHtml = `<div class="card"><h3>Fifty moves, ranked</h3><p class="rmlead">Pricing nights come first in the rank when the dollar is larger. ${desk.shown} of ${desk.total} priced moves are listed. Unscored strategies use a 50% prior, the same neutral the learning loop starts from. Act when a strategy has scored at least 3 nights and won 55% or more. Ignore when it has scored 3 and won under 40%.</p><div class="desklist">${deskRows || '<div class="lab">Nightly moves appear after the pricing engine runs.</div>'}</div></div>`;
+
   return `<div class="rmhead"><h2>Revenue manager</h2><span class="pillro">Strictly read-only</span></div>
     <p class="rmlead">Reading Hospitable pace, the PriceLabs floor, the five closest comps, the 10-day snow, and every recommendation already scored. The comparison below is the decision. Nothing here changes a rate.</p>
     ${compare}
-    <div class="rmgrid" style="margin-top:12px">${learn}${cardHtml}</div>`;
+    <div class="rmdesk">${deskHtml}<div class="deskfronts">${learn}${cardHtml}${fronts}</div></div>`;
 }
 
 const P = {
@@ -531,9 +668,13 @@ const P = {
     const feedPill = delayed.length === 0
       ? `<span class="sdot ok">${liveCount}/${feeds.length} feeds live</span>`
       : `<span class="sdot warn">${liveCount}/${feeds.length} live · delayed: ${esc(delayed.join(', '))}</span>`;
-    $('#tname').textContent = 'Breckhaus Revenue Room';
+    const floor = (B.surgical_pricing && B.surgical_pricing.plan && B.surgical_pricing.plan.floor)
+      || (B.pnl && B.pnl.typical_month && B.pnl.typical_month.floor);
+    $('#tname').textContent = 'Breckhaus';
     $('#asof').innerHTML = `${feedPill}
-      <span class="gold">Page last updated ${esc(mt(new Date().toISOString()))}</span>
+      ${floor ? `<span>Floor <b>${usd(floor)}/n</b></span>` : ''}
+      <span>No live rate writes</span>
+      <span class="gold">Updated ${esc(mt(new Date().toISOString()))}</span>
       ${ds ? `<span>Sync <b class="${ds.stale ? 'r' : 'g'}">${esc(ds.date)}</b></span>` : ''}`;
   },
 
@@ -612,10 +753,16 @@ const P = {
       for (const n of CAL_QUOTE.quote.nightly) quotedNightMap.set(n.date, n.amount);
     }
 
+    const allDays = months.flatMap((m) => m.days || []);
+    const tonePlan = (B.surgical_pricing && B.surgical_pricing.plan) || {};
+    const toneFloor = tonePlan.floor || (B.pnl && B.pnl.typical_month && B.pnl.typical_month.floor) || null;
+    const tones = buildPriceTones(allDays, planNights(B), toneFloor);
     const renderMonth = (m) => {
       const blanks = Array.from({ length: m.first_dow }, () => '<div class="calday empty" aria-hidden="true"></div>').join('');
       const cells = (m.days || []).map((d) => {
+        const tone = tones.get(d.date);
         const cls = ['calday', `st-${d.state}`];
+        if (tone && tone !== 'past') cls.push(`px-${tone}`);
         if (d.state === 'booked' && d.platform) cls.push(platCls(d.platform));
         if (d.is_past) cls.push('past');
         if (d.is_today) cls.push('today');
@@ -649,7 +796,8 @@ const P = {
           d.event ? `Event: ${d.event}` : '',
         ].filter(Boolean).join(' · ');
         const attr = pickable ? ` data-calday="${esc(d.date)}" role="button" tabindex="0"` : '';
-        return `<div class="${cls.join(' ')}"${attr} title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`;
+        const tag = tone && tone !== 'past' && TONE_LABEL[tone] ? `<span class="caltag">${TONE_LABEL[tone]}</span>` : '';
+        return `<div class="${cls.join(' ')}"${attr} title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span>${tag}</div>`;
       }).join('');
       const ms = m.summary || {};
       const blkCnt = (ms.blocked_nights || 0) + (ms.owner_nights || 0);
@@ -764,14 +912,19 @@ const P = {
           <button type="button" class="calarrow" data-calnav="1"${CAL_OFFSET >= maxOff ? ' disabled' : ''} aria-label="Slide calendar forward one month" title="Next month">›</button>
         </div>
         <div class="calleg">
-          <span><i class="sw p-abnb"></i>Airbnb</span>
-          <span><i class="sw p-dir"></i>Direct Book</span>
-          <span><i class="sw p-vrbo"></i>Vrbo</span>
-          <span><i class="sw p-other"></i>Other Channel</span>
-          <span><i class="sw st-owner"></i>Owner Stay</span>
-          <span><i class="sw st-blocked"></i>Blocked</span>
-          <span><i class="sw st-window"></i>Outside Window</span>
-          <span><i class="sw st-open"></i>Open + Hospitable Rate</span>
+          <span><i class="sw px-booked"></i>Booked</span>
+          <span><i class="sw px-orphan"></i>Orphan</span>
+          <span><i class="sw px-low"></i>Low rate</span>
+          <span><i class="sw px-lower"></i>Lower</span>
+          <span><i class="sw px-raise"></i>Raise</span>
+          <span><i class="sw px-hold"></i>Hold</span>
+          <span><i class="sw px-minstay"></i>Min-stay hold</span>
+          <span><i class="sw px-lastmin"></i>Last minute</span>
+          <span><i class="sw px-weekend"></i>Weekend</span>
+          <span><i class="sw px-weekday"></i>Weekday</span>
+          <span><i class="sw px-comp"></i>Comp adjust</span>
+          <span><i class="sw px-owner"></i>Owner</span>
+          <span><i class="sw px-blocked"></i>Blocked</span>
           <span><i class="sw sw-ev"></i>Peak / Festival</span>
           <span><i class="sw sw-td"></i>Today</span>
         </div>

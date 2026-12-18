@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Breckhaus Revenue Co-Pilot</title><link rel="stylesheet" href="/style.css?v=20261217e"><link rel="preload" href="/app.js?v=20261217e" as="script"><link rel="manifest" href="/manifest.webmanifest">
+<title>Breckhaus Revenue Co-Pilot</title><link rel="stylesheet" href="/style.css?v=20261218c"><link rel="preload" href="/app.js?v=20261218c" as="script"><link rel="manifest" href="/manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Breckhaus">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="#111111">
 <link rel="icon" href="/icons/icon-192.png"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png"></head><body>
@@ -9,4 +9,13 @@
 <div class="wrap">
 <main id="main"></main>
 </div>
-<script src="/app.js?v=20261217e"></script></body></html>
+<aside id="chatdock" class="chatdock" hidden>
+  <div class="chathead"><b>Talk it through</b><button type="button" class="btn" id="chatclose">Close</button></div>
+  <div id="chatlog" class="chatlog" aria-live="polite"></div>
+  <form id="chatform" class="chatform">
+    <label class="sr" for="chatq">Ask about this week's play</label>
+    <textarea id="chatq" rows="2" maxlength="800" placeholder="Ask about this week's play"></textarea>
+    <button class="btn" type="submit">Send</button>
+  </form>
+</aside>
+<script src="/app.js?v=20261218c"></script></body></html>

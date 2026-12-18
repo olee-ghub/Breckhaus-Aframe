@@ -15,9 +15,30 @@ const stripNeedsYes = (s) => String(s ?? '').replace(/\s*\(\s*needs\s+yes\s*\)/g
 const L = (l) => (String(l || '').trim().toUpperCase() === 'REAL' ? '' : `<span class="tag t-${esc(String(l).split(' ')[0])}">${esc(l)}</span>`);
 const usd = (n) => (n == null ? '—' : `$${Math.round(n).toLocaleString()}`);
 const pct = (n) => (n == null ? '—' : `${Math.round(n)}%`);
+const nightsLabel = (n) => {
+  if (n == null || n === '') return '—';
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '—';
+  return `${v} ${v === 1 ? 'night' : 'nights'}`;
+};
 const sgn = (n) => (n > 0 ? '+' : n < 0 ? '−' : '');
 const dlt = (a, b) => { if (!b) return ''; const d = Math.round(100 * a / b - 100); return `<span class="${d >= 0 ? 'g' : 'r'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(d)}%</span>`; };
 const MT_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+function holidayName(iso) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!match) return '';
+  const year = Number(match[1]);
+  const utc = Date.UTC(year, Number(match[2]) - 1, Number(match[3]));
+  const sunday = utc - new Date(utc).getUTCDay() * 86400000;
+  const weekOf = (y, monthIndex, day) => {
+    const anchor = Date.UTC(y, monthIndex, day);
+    return anchor - new Date(anchor).getUTCDay() * 86400000;
+  };
+  if (sunday === weekOf(year, 11, 17) || sunday === weekOf(year - 1, 11, 17)) return 'Ullr Fest';
+  if (sunday === weekOf(year, 11, 25) || sunday === weekOf(year - 1, 11, 25)) return 'Christmas';
+  if (sunday === weekOf(year, 0, 1) || sunday === weekOf(year + 1, 0, 1)) return 'New Year';
+  return '';
+}
 const UTC_DOW_FMT = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' });
 const mt = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? MT_FMT.format(new Date(t)) + ' MT' : String(iso || ''); };
 const md = (s) => { const m = /^\d{4}-(\d\d)-(\d\d)/.exec(s || ''); return m ? `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m[1] - 1]} ${+m[2]}` : ''; };
@@ -26,222 +47,15 @@ let B = null;
 let MK_MODE = 'nightly'; // 'nightly' | 'allin3'
 let CAL_CYCLE = null; // selected Oct–Sep annual cycle start year (null -> auto default_cycle)
 let CAL_OFFSET = null; // 0..9 within selected 12-month Oct–Sep cycle (null -> cycle default_offset)
-let CAL_STAY = { checkin: null, checkout: null, adults: 2, children: 0, msg: '', initialized: false };
-let CAL_QUOTE = { key: '', state: 'idle', quote: null, checkoutUrl: '', msg: '', seq: 0 };
-const CAL_QUOTE_MEMO = new Map();
-const CAL_QUOTE_FLIGHTS = new Map();
-const CAL_QUOTE_MEMO_MS = 45000;
-let CAL_HOVER_TIMER = 0;
 
-function fmtUsdCents(cents) {
-  const n = Math.round(Number(cents));
-  if (!Number.isFinite(n)) return null;
-  const sign = n < 0 ? '-' : '';
-  const abs = Math.abs(n);
-  const dollars = Math.floor(abs / 100);
-  const rem = abs % 100;
-  return `${sign}$${String(dollars).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${rem < 10 ? '0' : ''}${rem}`;
-}
-
-function calQuoteAddsUp(view) {
-  if (!view || !Array.isArray(view.rows) || !view.rows.length || !view.total) return false;
-  let sum = 0;
-  for (const row of view.rows) {
-    if (!row || typeof row.cents !== 'number' || row.amount !== fmtUsdCents(row.cents)) return false;
-    sum += row.cents;
-  }
-  if (view.total.amount !== fmtUsdCents(view.total.cents)) return false;
-  return sum === view.total.cents;
-}
-
-function warmHospitableCheckout(url) {
-  if (!document.head) return;
-  if (!$('#bh-cal-pc')) {
-    const dp = document.createElement('link'); dp.id = 'bh-cal-dp'; dp.rel = 'dns-prefetch'; dp.href = 'https://booking.hospitable.com';
-    const pc = document.createElement('link'); pc.id = 'bh-cal-pc'; pc.rel = 'preconnect'; pc.href = 'https://booking.hospitable.com'; pc.crossOrigin = '';
-    const fpc = document.createElement('link'); fpc.id = 'bh-cal-fpc'; fpc.rel = 'preconnect'; fpc.href = 'https://cdn.fonts.net'; fpc.crossOrigin = '';
-    document.head.appendChild(dp); document.head.appendChild(pc); document.head.appendChild(fpc);
-  }
-  const prev = $('#bh-cal-pf');
-  const prevSp = $('#bh-cal-spec');
-  if (!url) {
-    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
-    if (prevSp && prevSp.parentNode) prevSp.parentNode.removeChild(prevSp);
-    return;
-  }
-  const pf = prev || Object.assign(document.createElement('link'), { id: 'bh-cal-pf', rel: 'prefetch', as: 'document' });
-  pf.href = url;
-  if (!prev) document.head.appendChild(pf);
-  try {
-    if (typeof HTMLScriptElement === 'function' && HTMLScriptElement.supports && HTMLScriptElement.supports('speculationrules')) {
-      if (prevSp && prevSp.parentNode) prevSp.parentNode.removeChild(prevSp);
-      const sp = document.createElement('script');
-      sp.id = 'bh-cal-spec';
-      sp.type = 'speculationrules';
-      sp.textContent = JSON.stringify({ prefetch: [{ source: 'list', urls: [url], eagerness: 'immediate' }] });
-      document.head.appendChild(sp);
-    }
-  } catch {}
-}
-
-let CAL_DAY_MAP = new Map();
-function rebuildCalDayMap() {
-  const map = new Map();
-  const hc = B && B.hospitable_calendar;
-  if (hc && hc.cycles) {
-    for (const cyc of Object.values(hc.cycles)) {
-      for (const m of (cyc && cyc.months) || []) {
-        for (const d of m.days || []) map.set(d.date, d);
-      }
-    }
-  }
-  CAL_DAY_MAP = map;
-}
-function calDayMap() { return CAL_DAY_MAP; }
-
-function calStayKey() {
-  return (CAL_STAY.checkin && CAL_STAY.checkout && CAL_STAY.checkout > CAL_STAY.checkin)
-    ? `${CAL_STAY.checkin}|${CAL_STAY.checkout}|${CAL_STAY.adults}|${CAL_STAY.children}`
-    : '';
-}
-
-function redrawCalendar() {
-  const sec = $('#calendar');
-  if (sec) sec.outerHTML = P.calendar();
-}
-
-function getCalMemo(key) {
-  const m = CAL_QUOTE_MEMO.get(key);
-  if (!m || !m.quote || Date.now() - m.at >= CAL_QUOTE_MEMO_MS || !calQuoteAddsUp(m.quote)) return null;
-  return m;
-}
-
-function requestCalQuoteRaw(key) {
-  if (CAL_QUOTE_FLIGHTS.has(key)) return CAL_QUOTE_FLIGHTS.get(key);
-  const [checkin, checkout, adults, children] = key.split('|');
-  const qUrl = `/api/quote?checkin=${encodeURIComponent(checkin)}&checkout=${encodeURIComponent(checkout)}&adults=${encodeURIComponent(adults)}&children=${encodeURIComponent(children)}`;
-  const p = fetch(qUrl, { method: 'GET', cache: 'no-store', credentials: 'same-origin', headers: { accept: 'application/json' } })
-    .then(async (r) => {
-      if (r.status === 401) { location.href = '/login'; return { auth: true }; }
-      const j = await r.json().catch(() => ({ ok: false }));
-      const q = j && j.ok === true ? j.quote : null;
-      if (q && q.checkin === checkin && q.checkout === checkout && String(q.adults) === adults && String(q.children) === children && calQuoteAddsUp(q)) {
-        if (CAL_QUOTE_MEMO.size >= 8) CAL_QUOTE_MEMO.delete(CAL_QUOTE_MEMO.keys().next().value);
-        const entry = { quote: q, checkoutUrl: j.checkout_url || '', at: Date.now() };
-        CAL_QUOTE_MEMO.set(key, entry);
-        return { ok: true, ...entry };
-      }
-      return { ok: false, msg: (j && j.error === 'dates_unavailable' && j.message) ? j.message : 'Could not confirm the live Hospitable checkout price right now.' };
-    })
-    .catch(() => ({ ok: false, msg: 'Could not reach Hospitable live quote right now.' }))
-    .finally(() => { if (CAL_QUOTE_FLIGHTS.get(key) === p) CAL_QUOTE_FLIGHTS.delete(key); });
-  CAL_QUOTE_FLIGHTS.set(key, p);
-  return p;
-}
-
-function speculateCalCheckout(dateStr) {
-  if (!CAL_STAY.checkin || CAL_STAY.checkout || !dateStr || dateStr <= CAL_STAY.checkin) return;
-  const days = calDayMap();
-  const startInfo = days.get(CAL_STAY.checkin);
-  const endInfo = days.get(dateStr);
-  if (!endInfo || endInfo.is_past || endInfo.closed_checkout) return;
-  const sMs = Date.parse(`${CAL_STAY.checkin}T00:00:00Z`), eMs = Date.parse(`${dateStr}T00:00:00Z`);
-  const nights = Math.round((eMs - sMs) / 864e5);
-  if (nights < ((startInfo && startInfo.min_stay) || 2)) return;
-  for (let k = 0; k < nights; k++) {
-    const di = days.get(new Date(sMs + k * 864e5).toISOString().slice(0, 10));
-    if (!di || di.state !== 'open') return;
-  }
-  const key = `${CAL_STAY.checkin}|${dateStr}|${CAL_STAY.adults}|${CAL_STAY.children}`;
-  if (getCalMemo(key) || CAL_QUOTE_FLIGHTS.has(key)) return;
-  requestCalQuoteRaw(key);
-}
-
-async function fetchCalQuote(force = false) {
-  const key = calStayKey();
-  if (!key) {
-    CAL_QUOTE = { key: '', state: 'idle', quote: null, checkoutUrl: '', msg: '', seq: CAL_QUOTE.seq + 1 };
-    warmHospitableCheckout('');
-    redrawCalendar();
-    return;
-  }
-  if (!force && CAL_QUOTE.key === key && (CAL_QUOTE.state === 'loading' || CAL_QUOTE.state === 'ready')) return;
-  if (!force) {
-    const memo = getCalMemo(key);
-    if (memo) {
-      CAL_QUOTE = { key, state: 'ready', quote: memo.quote, checkoutUrl: memo.checkoutUrl, msg: '', seq: CAL_QUOTE.seq + 1 };
-      warmHospitableCheckout(memo.checkoutUrl);
-      redrawCalendar();
-      return;
-    }
-  }
-  const seq = ++CAL_QUOTE.seq;
-  CAL_QUOTE = { key, state: 'loading', quote: null, checkoutUrl: '', msg: '', seq };
-  warmHospitableCheckout('');
-  redrawCalendar();
-  const out = await requestCalQuoteRaw(key);
-  if (!out || out.auth || seq !== CAL_QUOTE.seq || key !== calStayKey()) return;
-  if (out.ok) {
-    CAL_QUOTE = { key, state: 'ready', quote: out.quote, checkoutUrl: out.checkoutUrl, msg: '', seq };
-    warmHospitableCheckout(out.checkoutUrl);
-  } else {
-    CAL_QUOTE = { key, state: 'error', quote: null, checkoutUrl: '', msg: out.msg, seq };
-  }
-  redrawCalendar();
-}
-
-function pickCalDay(dateStr) {
-  const days = calDayMap();
-  const info = days.get(dateStr);
-  if (!info || info.is_past) return;
-  CAL_STAY.msg = '';
-  const hasStart = CAL_STAY.checkin && !CAL_STAY.checkout;
-  if (hasStart && dateStr > CAL_STAY.checkin) {
-    const startInfo = days.get(CAL_STAY.checkin);
-    const sMs = Date.parse(`${CAL_STAY.checkin}T00:00:00Z`), eMs = Date.parse(`${dateStr}T00:00:00Z`);
-    const nights = Math.round((eMs - sMs) / 864e5);
-    const minNeed = (startInfo && startInfo.min_stay) || 2;
-    if (info.closed_checkout) {
-      CAL_STAY.msg = `Check-out not offered on ${md(dateStr)}. Pick another departure date.`;
-      redrawCalendar();
-      return;
-    }
-    let allOpen = nights > 0;
-    for (let k = 0; k < nights; k++) {
-      const ds = new Date(sMs + k * 864e5).toISOString().slice(0, 10);
-      const di = days.get(ds);
-      if (!di || di.state !== 'open') { allOpen = false; break; }
-    }
-    if (!allOpen) {
-      if (info.state === 'open' && !info.closed_checkin) {
-        CAL_STAY.checkin = dateStr; CAL_STAY.checkout = null;
-        CAL_STAY.msg = 'Stay range crossed a booked or blocked night — started new check-in instead.';
-      } else {
-        CAL_STAY.msg = 'Cannot select across booked or blocked nights.';
-      }
-      fetchCalQuote(true);
-      return;
-    }
-    if (nights < minNeed) {
-      CAL_STAY.msg = `${md(CAL_STAY.checkin)} requires a ${minNeed}-night minimum stay (${nights}n selected).`;
-      redrawCalendar();
-      return;
-    }
-    CAL_STAY.checkout = dateStr;
-    fetchCalQuote(false);
-    return;
-  }
-  if (info.state !== 'open') return;
-  if (info.closed_checkin) {
-    CAL_STAY.msg = `Check-in not offered on ${md(dateStr)}.`;
-    redrawCalendar();
-    return;
-  }
-  CAL_STAY.checkin = dateStr;
-  CAL_STAY.checkout = null;
-  CAL_QUOTE = { key: '', state: 'idle', quote: null, checkoutUrl: '', msg: '', seq: CAL_QUOTE.seq + 1 };
-  warmHospitableCheckout('');
-  redrawCalendar();
+// Calendar cells always show a dollar sign and a thousands comma ($1,034.80),
+// including on tablet and mobile. Status words (Booked, Open) pass through.
+function calCellPrice(text) {
+  const raw = String(text ?? '').trim();
+  const m = raw.match(/^(-)?\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?$/);
+  if (!m) return raw;
+  const grouped = m[2].replace(/,/g, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${m[1] || ''}$${grouped}${m[3] || ''}`;
 }
 
 async function api(path, opts) {
@@ -250,7 +64,7 @@ async function api(path, opts) {
   const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); return j;
 }
 const widths = (root = document) => root.querySelectorAll('[data-w]').forEach((el) => { el.style.width = Math.max(0, Math.min(100, +el.dataset.w)) + '%'; });
-const navHtml = () => SECS.map(([id, t]) => `<a href="#${id}" data-s="${id}">${t}</a>`).join('') + '<button id="refreshBtn" class="navbtn" type="button">Refresh page</button>';
+const navHtml = () => '<button id="refreshBtn" class="navbtn" type="button">Refresh page</button>';
 
 // tiny inline SVG trend line (attributes only; CSP forbids inline style)
 function spark(vals, label) {
@@ -311,7 +125,69 @@ function plChart(nights, set, title) {
   return `<div class="plchart"><h3>${esc(title)}</h3><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${series.map(line).join('')}${labels}</svg><div class="pllegs">${legend}</div></div>`;
 }
 
-const flagRow = (f) => `<li class="fli ${esc(f.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(stripNeedsYes(f.title))}</b>${f.why ? `<span class="lab"> · ${esc(stripNeedsYes(f.why))}</span>` : ''}</div></li>`;
+const MONTH_FULL = { Jan: 'January', Feb: 'February', Mar: 'March', Apr: 'April', May: 'May', Jun: 'June', Jul: 'July', Aug: 'August', Sep: 'September', Oct: 'October', Nov: 'November', Dec: 'December' };
+function plainAlert(f) {
+  if (!f || /^pace-ly-\d+$/.test(f.id || '')) return '';
+  const pace = [...String(f.title || '').matchAll(/(\d+)d\s+(\d+)%\s+vs\s+(\d+)%/g)];
+  if (f.kind === 'pace' && pace.length) {
+    const bits = pace.map((m, i) => (i === 0
+      ? `next ${m[1]} nights ${m[2]} percent booked versus ${m[3]} percent market`
+      : `next ${m[1]} nights ${m[2]} versus ${m[3]}`));
+    const lastYear = [...String(f.why || '').matchAll(/(\d+)d\s+(\d+)%/g)].map((m) => m[2]);
+    const compared = lastYear.length ? `, compared to last year ${lastYear.join(', ').replace(/, ([^,]+)$/, ', and $1')} percent` : '';
+    return `Pace trailing the market — ${bits.join(', ')}${compared}.`;
+  }
+  const drop = /([A-Z][a-z]{2}) (\d+): \$(\d[\d,]*)\s*(?:→|->)\s*\$(\d[\d,]*)\s*\([−-](\d+)%\)/.exec(f.title || '');
+  if (f.kind === 'rate_drop' && drop) {
+    const from = Number(drop[3].replace(/,/g, '')).toLocaleString('en-US');
+    const to = Number(drop[4].replace(/,/g, '')).toLocaleString('en-US');
+    return `${MONTH_FULL[drop[1]] || drop[1]} ${drop[2]} rate dropped from ${from} to ${to} dollars, down ${drop[5]} percent from yesterday's snapshot.`;
+  }
+  return [stripNeedsYes(f.title), stripNeedsYes(f.why)].filter(Boolean).join('. ');
+}
+const flagRow = (f) => `<li class="fli ${esc(f.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(plainAlert(f))}</b></div></li>`;
+function dollars(raw) {
+  const n = Number(String(raw).replace(/,/g, ''));
+  return Number.isFinite(n) ? n.toLocaleString('en-US') : String(raw);
+}
+function digestAlerts(flags) {
+  const pace = [];
+  const drops = [];
+  const other = [];
+  for (const f of flags || []) {
+    if (!f || /^pace-ly-\d+$/.test(f.id || '')) continue;
+    const windows = [...String(f.title || '').matchAll(/(\d+)d\s+(\d+)%\s+vs\s+(\d+)%/g)];
+    if (f.kind === 'pace' && windows.length) {
+      const lastYear = new Map([...String(f.why || '').matchAll(/(\d+)d\s+(\d+)%/g)].map((m) => [m[1], m[2]]));
+      const cards = windows.map((m) => {
+        const booked = Number(m[2]);
+        const market = Number(m[3]);
+        const ly = lastYear.get(m[1]);
+        const behind = Number.isFinite(booked) && Number.isFinite(market) && booked < market;
+        return `<div class="pacewin"><span class="pacewhen">Next ${m[1]} nights</span><div class="pacenums"><div><span>Booked</span><b class="${behind ? 'behind' : ''}">${m[2]}%</b></div><div><span>Market</span><b>${m[3]}%</b></div><div><span>Last year</span><b>${ly ? `${ly}%` : '—'}</b></div></div></div>`;
+      }).join('');
+      pace.push(`<div class="digest"><div class="digesthd">Pace is behind the market</div><div class="pacewindows">${cards}</div></div>`);
+      continue;
+    }
+    const drop = /^([A-Z][a-z]{2}) (\d+)(?:–(\d+))?(?: \((\d+) nts\))?: \$(\d[\d,]*)\s*(?:→|->)\s*\$(\d[\d,]*)(?:\s*\([−-](\d+)%\))?/.exec(f.title || '');
+    if (f.kind === 'rate_drop' && drop) {
+      const when = drop[3]
+        ? `${MONTH_FULL[drop[1]] || drop[1]} ${drop[2]}–${drop[3]}${drop[4] ? `, ${drop[4]} nights` : ''}`
+        : `${MONTH_FULL[drop[1]] || drop[1]} ${drop[2]}`;
+      drops.push({ sev: f.sev, when, from: dollars(drop[5]), to: dollars(drop[6]), pct: drop[7] });
+      continue;
+    }
+    const text = plainAlert(f);
+    if (text) other.push({ sev: f.sev, text });
+  }
+  const dropHtml = drops.length
+    ? `<div class="digest"><div class="digesthd">Rates fell since yesterday</div><div class="dropgrid"><div class="drophead"><span>Night</span><span>Was</span><span>Now</span><span>Change</span></div>${drops.map((d) => `<div class="droprow"><span>${esc(d.when)}</span><span class="dropfrom">$${esc(d.from)}</span><b>$${esc(d.to)}</b>${d.pct ? `<b class="droppct">−${esc(d.pct)}%</b>` : '<span></span>'}</div>`).join('')}</div></div>`
+    : '';
+  const otherHtml = other.length
+    ? `<div class="digest"><div class="digesthd">Other notes</div><ul class="flist">${other.map((a) => `<li class="fli ${esc(a.sev)}"><span class="fdot"></span><div class="ft"><b>${esc(a.text)}</b></div></li>`).join('')}</ul></div>`
+    : '';
+  return { paceHtml: pace.join(''), dropHtml, otherHtml, count: pace.length + drops.length + other.length };
+}
 
 function plFeedCard() {
   const f = B.market_percentiles, nights = f && f.nights;
@@ -436,31 +312,46 @@ const P = {
       ${ds ? `<span>Sync <b class="${ds.stale ? 'r' : 'g'}">${esc(ds.date)}</b></span>` : ''}`;
   },
 
-  // Stage 1: Today (Morning Pulse — 4 headline KPIs first, then clean 2-column Daily Brief + Consolidated Moves & Alerts)
+  // Pinned decision and today's numbers. Year history opens in place.
   top() {
     const S = B.stats;
-    const col = (title, k, vs) => `<div class="card kcard"><h3>${title}</h3><div class="kpi">${usd(S[k].revenue)}${vs ? `<small>${dlt(S[k].revenue, S[vs].revenue)}</small>` : ''}</div>
-      <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>ADR <b>${usd(S[k].adr)}</b></span><span>RevPAR <b>${usd(S[k].revpar)}</b></span><span>Nights <b>${S[k].nights}</b></span></div></div>`;
+    const split = B.revops && B.revops.wknd_mid && B.revops.wknd_mid.next60;
+    const w = split && split.wknd, m = split && split.mid;
+    const gaps = B.gaps || {};
     const open = B.flags || [];
-    const hasPaceFlag = open.some((f) => f.kind === 'pace');
-    const rawMoves = (B.moves || []).slice(0, 5);
-    // Avoid repeating the same pace warning in both Today's moves and Alerts & flags
-    const mv = rawMoves.filter((m) => !(hasPaceFlag && (m.kind === 'pace_behind' || /pace is behind/i.test(m.title || ''))));
-    // Trim redundant "Suggested action: ..." tail from Daily note when Today's moves already carries it
-    let noteText = B.suggestion ? stripNeedsYes(B.suggestion.text) : '';
-    if (noteText && mv.length) {
-      noteText = noteText.replace(/\s*Suggested action:[\s\S]*$/i, '').trim();
-    }
-    return `<section id="top"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
-      <div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best Year · ${S.best_year.year}${S.best_year.partial ? ' (YTD)' : ''}`, 'best_year') : ''}${col(`All time · since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div>
-      <div class="grid cols2">
-        <div class="card"><h3>Daily brief ${L('BOT')}</h3>${noteText ? `<div class="bignote">${esc(noteText)}</div>` : '<div class="lab">No brief yet.</div>'}
-          <div class="note">Urgent triggers (below-floor rates, 14-day midweek gaps, comp undercuts) appear in the single strip above when active.</div></div>
-        <div class="card"><h3>Today's moves &amp; alerts</h3>
-          ${mv.length ? `<ol class="moves">${mv.map((m) => `<li>${esc(stripNeedsYes(m.title))}<div class="why"><span class="num">${esc(m.number)}</span></div></li>`).join('')}</ol>` : '<div class="lab">No moves today: nothing triggered a rule.</div>'}
-          ${open.length ? `<h3 class="subhd">PriceLabs &amp; pace alerts · ${open.length}</h3><ul class="flist">${open.map(flagRow).join('')}</ul>` : ''}
-          <div class="note">Display only — each distinct alert appears once. Make any rate or min-stay changes directly in PriceLabs.</div></div>
-      </div></section>`;
+    const decision = B.decision || (B.suggestion ? stripNeedsYes(B.suggestion.text) : 'No pricing recommendation yet.');
+    const cell = (label, value) => `<div class="dcell"><span>${label}</span><b>${value}</b></div>`;
+    const col = (title, k, vs) => `<div class="card kcard"><h3>${title}</h3><div class="kpi">${usd(S[k].revenue)}${vs ? `<small>${dlt(S[k].revenue, S[vs].revenue)}</small>` : ''}</div>
+      <div class="kmeta"><span>Occupancy <b>${pct(S[k].occupancy)}</b></span><span>Nights <b>${S[k].nights}</b></span><span>Nightly rate <b>${usd(S[k].adr)}</b></span><span>Per available night <b>${usd(S[k].revpar)}</b></span></div></div>`;
+    const year = S
+      ? `<div class="yhrow"><section class="openblock" id="year-to-date"><div class="grid">${col('Year to date', 'ytd', 'ly_ytd')}</div></section><section class="openblock" id="history"><div class="grid histgrid">${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best year, ${S.best_year.year}${S.best_year.partial ? ', year to date' : ''}`, 'best_year') : ''}${col(`All time, since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div></section></div>`
+      : `<div class="yhrow"><section class="openblock" id="year-to-date"><p>Year to date numbers are not available yet.</p></section><section class="openblock" id="history"><p>History is not available yet.</p></section></div>`;
+    const alertHtml = digestAlerts(open);
+    const watch = computeAlertStrip(B).map((a) => {
+      const cut = String(a.text || '').indexOf(':');
+      const label = cut > 0 ? a.text.slice(0, cut).trim() : 'Note';
+      const detail = cut > 0 ? a.text.slice(cut + 1).trim() : a.text;
+      return { sev: a.sev, label, detail };
+    });
+    const watchHtml = watch.length
+      ? `<div class="digest"><div class="digesthd">Also on the radar</div>${watch.map((a) => `<div class="watchrow"><b>${esc(a.label)}</b><span>${esc(a.detail)}</span></div>`).join('')}</div>`
+      : '';
+    const pairBits = [alertHtml.dropHtml, watchHtml, alertHtml.otherHtml].filter(Boolean);
+    const pair = pairBits.length ? `<div class="todaypair">${pairBits.join('')}</div>` : '';
+    const alertCount = alertHtml.count + watch.length;
+    const hasAlerts = alertHtml.paceHtml || pair;
+    const numbers = `<div class="dstrip" aria-label="Numbers that need a look today">
+        ${cell('Open nights, next 30 days', gaps.open30 != null ? String(gaps.open30) : '—')}
+        ${cell('Weekend occupancy, next 60 days', w ? pct(w.occ) : '—')}
+        ${cell('Weekday occupancy, next 60 days', m ? pct(m.occ) : '—')}
+        ${cell('Weekend list price', w && w.list_avg != null ? usd(w.list_avg) : '—')}
+        ${cell('Weekday list price', m && m.list_avg != null ? usd(m.list_avg) : '—')}
+      </div>`;
+    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Today<span class="alertcount"><span>Alerts today</span><b>${alertCount}</b></span></h2><div class="todayhead"><p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p></div>${numbers}<div class="todaystack">${alertHtml.paceHtml}${pair}</div>${hasAlerts ? '' : '<p>No alerts today.</p>'}</section>`;
+    return {
+      pin: `<section id="top" class="cockpit-in">${year}</section>`,
+      open: alertBlock,
+    };
   },
 
   // Hospitable Annual Cycle (Oct 1 – Sep 30) Calendar — auto-rolls Oct 1, 3 months displayed in a row with carousel + inline cycle selector
@@ -503,107 +394,58 @@ const P = {
         ? `Hospitable Calendar + Reservations API${hc.as_of ? ` · synced ${mt(hc.as_of)}` : ''}`
         : `Hospitable Reservations${B.sources && B.sources.hospitable && B.sources.hospitable.synced ? ` · synced ${mt(B.sources.hospitable.synced)}` : ''}`;
 
-    const leadLine = `${cyc.label} annual cycle (auto-rolls every Oct 1): ${sum.booked_nights ?? 0} nights booked (${sum.occupancy_pct ?? 0}% Occupancy · ${usd(sum.booked_rev)} across ${sum.stays_count ?? 0} paid stays) and ${sum.open_nights ?? 0} open nights — open nights display Hospitable’s live guest checkout rate to the cent; click any open check-in & check-out dates for Hospitable’s exact checkout breakdown.`;
-
-    const quotedNightMap = new Map();
-    if (CAL_QUOTE.state === 'ready' && CAL_QUOTE.quote && CAL_QUOTE.key === calStayKey() && Array.isArray(CAL_QUOTE.quote.nightly)) {
-      for (const n of CAL_QUOTE.quote.nightly) quotedNightMap.set(n.date, n.amount);
-    }
+    const leadLine = `${cyc.label} annual cycle (auto-rolls every Oct 1): ${sum.booked_nights ?? 0} nights booked (${sum.occupancy_pct ?? 0}% Occupancy · ${usd(sum.booked_rev)} across ${sum.stays_count ?? 0} paid stays) and ${sum.open_nights ?? 0} open nights. Open nights show Hospitable’s guest rate.`;
 
     const renderMonth = (m) => {
-      const blanks = Array.from({ length: m.first_dow }, () => '<div class="calday empty" aria-hidden="true"></div>').join('');
+      const blanks = Array.from({ length: m.first_dow }, () => ({ html: '<div class="calday empty" aria-hidden="true"></div>', holiday: '' }));
       const cells = (m.days || []).map((d) => {
         const cls = ['calday', `st-${d.state}`];
         if (d.state === 'booked' && d.platform) cls.push(platCls(d.platform));
         if (d.is_past) cls.push('past');
+        const holiday = holidayName(d.date);
+        if (holiday) cls.push('hol');
         if (d.is_today) cls.push('today');
         if (d.is_checkin) cls.push('ci');
         if (d.is_last_night) cls.push('ln');
         if (d.has_checkout) cls.push('co');
-        const isSelStart = CAL_STAY.checkin === d.date;
-        const isSelEnd = CAL_STAY.checkout === d.date;
-        const isSelIn = CAL_STAY.checkin && CAL_STAY.checkout && d.date > CAL_STAY.checkin && d.date < CAL_STAY.checkout;
-        if (isSelStart) cls.push('sel-s');
-        if (isSelEnd) cls.push('sel-e');
-        if (isSelIn) cls.push('sel-in');
-        const canPickCheckout = Boolean(CAL_STAY.checkin && !CAL_STAY.checkout && d.date > CAL_STAY.checkin && !d.is_past && !d.closed_checkout);
-        const pickable = (!d.is_past && d.state === 'open') || canPickCheckout;
-        if (pickable) cls.push('pickable');
-        const quotedAmt = quotedNightMap.get(d.date);
-        const guestRate = quotedAmt || d.price_formatted || null;
+        const guestRate = d.price_formatted || null;
         const rateTxt = d.state === 'booked'
-          ? (d.nightly_rate ? `$${d.nightly_rate}` : 'Booked')
+          ? (d.nightly_rate ? calCellPrice(d.nightly_rate) : 'Booked')
           : d.state === 'owner'
             ? 'Owner'
             : d.state === 'window'
               ? 'Window'
               : d.state === 'blocked'
                 ? 'Blocked'
-                : (guestRate || (d.is_past ? '—' : 'Open'));
+                : (guestRate ? calCellPrice(guestRate) : (d.is_past ? '—' : 'Open'));
         const evDot = d.event && d.event_tier !== 'mud' ? '<span class="calev" aria-hidden="true"></span>' : '';
         const tipParts = [
           d.date,
-          d.stay_label || (d.state === 'open' ? `Open${guestRate ? ` · ${guestRate}/nt (Hospitable guest checkout rate)` : ''}${d.min_stay ? ` · ${d.min_stay}n min` : ''}` : d.state),
+          d.stay_label || (d.state === 'open' ? `Open${guestRate ? ` · ${guestRate} a night (Hospitable guest checkout rate)` : ''}${d.min_stay ? ` · ${nightsLabel(d.min_stay)} minimum` : ''}` : d.state),
           d.event ? `Event: ${d.event}` : '',
+          holiday,
         ].filter(Boolean).join(' · ');
-        const attr = pickable ? ` data-calday="${esc(d.date)}" role="button" tabindex="0"` : '';
-        return `<div class="${cls.join(' ')}"${attr} title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`;
-      }).join('');
+        return { html: `<div class="${cls.join(' ')}" title="${esc(tipParts)}"><span class="calnum">${d.day_num}${evDot}</span><span class="calrt">${esc(rateTxt)}</span></div>`, holiday };
+      });
+      const slots = blanks.concat(cells);
+      while (slots.length % 7) slots.push({ html: '<div class="calday empty" aria-hidden="true"></div>', holiday: '' });
+      const weeks = [];
+      for (let i = 0; i < slots.length; i += 7) {
+        const week = slots.slice(i, i + 7);
+        const name = week.map((slot) => slot.holiday).find(Boolean) || '';
+        weeks.push(`<div class="calweek${name ? ' holweek' : ''}"${name ? ` title="${esc(name)}"` : ''}>${week.map((slot) => slot.html).join('')}</div>`);
+      }
       const ms = m.summary || {};
       const blkCnt = (ms.blocked_nights || 0) + (ms.owner_nights || 0);
       return `<div class="calmo">
         <div class="calmohd">
           <b>${esc(m.label)}</b>
-          <span class="calmostats"><b class="${ms.occupancy_pct >= 50 ? 'g' : ms.occupancy_pct >= 25 ? 'ac' : ''}">${ms.occupancy_pct}% Occupancy</b> · ${ms.booked_nights} bk · ${ms.open_nights} open${blkCnt > 0 ? ` · ${blkCnt} blk` : ''}</span>
+          <span class="calmostats"><b class="${ms.occupancy_pct >= 50 ? 'g' : ms.occupancy_pct >= 25 ? 'ac' : ''}">${ms.occupancy_pct}% booked</b> · ${ms.booked_nights} booked · ${ms.open_nights} open${blkCnt > 0 ? ` · ${blkCnt} blocked` : ''}</span>
         </div>
         <div class="caldow"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div>
-        <div class="caldays">${blanks}${cells}</div>
+        <div class="caldays">${weeks.join('')}</div>
       </div>`;
     };
-
-    const qView = (CAL_QUOTE.state === 'ready' && CAL_QUOTE.quote && CAL_QUOTE.key === calStayKey() && calQuoteAddsUp(CAL_QUOTE.quote))
-      ? CAL_QUOTE.quote
-      : null;
-    const stayLabel = CAL_STAY.checkin && CAL_STAY.checkout
-      ? `${md(CAL_STAY.checkin)} – ${md(CAL_STAY.checkout)} (${Math.round((Date.parse(`${CAL_STAY.checkout}T00:00:00Z`) - Date.parse(`${CAL_STAY.checkin}T00:00:00Z`)) / 864e5)} nights)`
-      : CAL_STAY.checkin
-        ? `Check-in ${md(CAL_STAY.checkin)} — click a check-out date`
-        : 'Click any open check-in & check-out dates on the calendar';
-    const totGuests = CAL_STAY.adults + CAL_STAY.children;
-    const quoteBody = qView
-      ? `<div class="calqgrid">
-          <div class="calqrows" aria-label="Hospitable checkout price breakdown">
-            ${qView.rows.map((r) => `<div class="calqrow${r.cents < 0 ? ' is-disc' : ''}"><span>${esc(r.label)}</span><span>${esc(r.amount)}</span></div>`).join('')}
-            <div class="calqrow is-total"><span>${esc(qView.total.label)}</span><span>${esc(qView.total.amount)}</span></div>
-            ${qView.deposit ? `<div class="calqrow is-dep"><span>${esc(qView.deposit.label)}</span><span>${esc(qView.deposit.amount)}</span></div>` : ''}
-          </div>
-          <div class="calqnights">
-            <div class="lab">Quoted nightly breakdown (verified to the cent · matches Hospitable checkout)</div>
-            <div class="calqnlist">${qView.nightly.map((n) => `<span class="calqchip">${esc(md(n.date))}<b>${esc(n.amount)}</b></span>`).join('')}</div>
-          </div>
-        </div>`
-      : CAL_QUOTE.state === 'loading'
-        ? ''
-        : CAL_QUOTE.state === 'error'
-          ? `<div class="calqmsg">${esc(CAL_QUOTE.msg || 'Could not confirm live Hospitable checkout price right now.')}</div>`
-          : '<div class="lab">Select check-in and check-out dates above to inspect Hospitable’s live checkout breakdown (nightly subtotal, cleaning fee, discounts, service fee, estimated taxes, total, and refundable security deposit).</div>';
-
-    const checkoutMirrorHtml = `<div class="calqbox" id="cal-quote-box"${CAL_QUOTE.state === 'loading' ? ' aria-busy="true"' : ''}>
-      <div class="calqhd">
-        <div class="calqtitle">
-          <b>Hospitable Checkout Mirror</b>
-          <span class="lab">${esc(stayLabel)}</span>
-        </div>
-        <div class="calqctrls">
-          <span class="calqg">Adults <button type="button" data-calg="a" data-calv="-1"${CAL_STAY.adults <= 1 ? ' disabled' : ''} aria-label="Fewer adults">−</button><b>${CAL_STAY.adults}</b><button type="button" data-calg="a" data-calv="1"${totGuests >= 8 ? ' disabled' : ''} aria-label="More adults">+</button></span>
-          <span class="calqg">Children <button type="button" data-calg="c" data-calv="-1"${CAL_STAY.children <= 0 ? ' disabled' : ''} aria-label="Fewer children">−</button><b>${CAL_STAY.children}</b><button type="button" data-calg="c" data-calv="1"${totGuests >= 8 ? ' disabled' : ''} aria-label="More children">+</button></span>
-          ${CAL_STAY.checkin ? '<button type="button" class="btn calbtn" data-calclear="1">Clear</button>' : ''}
-          ${qView && CAL_QUOTE.checkoutUrl ? `<a class="calqcta" href="${esc(CAL_QUOTE.checkoutUrl)}" target="_blank" rel="noopener noreferrer">Open Hospitable Checkout →</a>` : ''}
-        </div>
-      </div>
-      ${CAL_STAY.msg ? `<div class="calqmsg">${esc(CAL_STAY.msg)}</div>` : ''}
-      ${quoteBody}
-    </div>`;
 
     const staysList = (cyc.stays || []).slice(0, 12);
     const staysHeading = cyc.stays_kind === 'upcoming'
@@ -619,7 +461,7 @@ const P = {
             const liveTag = s.in_progress ? ' <span class="tag t-OK">In house</span>' : '';
             return `<tr>
               <td><b>${esc(md(s.arrive))} – ${esc(md(s.depart))}</b>${liveTag}</td>
-              <td>${s.nights}n</td>
+              <td>${nightsLabel(s.nights)}</td>
               <td>${badge}</td>
               <td>${s.owner_stay ? '—' : usd(s.nightly_rate)}</td>
               <td><b>${s.owner_stay ? '—' : usd(s.total_rev)}</b></td>
@@ -651,10 +493,10 @@ const P = {
       <div class="card">
         <div class="leadline">${esc(leadLine)}</div>
         <div class="mgrid4">
-          <div class="mcell"><span>Cycle Booked</span><b class="g">${sum.booked_nights ?? 0}n</b><em>${sum.occupancy_pct ?? 0}% Occupancy · ${sum.stays_count ?? 0} stays</em></div>
+          <div class="mcell"><span>Cycle Booked</span><b class="g">${nightsLabel(sum.booked_nights ?? 0)}</b><em>${sum.occupancy_pct ?? 0}% Occupancy · ${sum.stays_count ?? 0} stays</em></div>
           <div class="mcell"><span>Cycle Revenue</span><b>${usd(sum.booked_rev)}</b><em>${esc(cyc.label)}</em></div>
-          <div class="mcell"><span>Open Nights</span><b class="ac">${sum.open_nights ?? 0}n</b><em>${cyc.is_current ? 'Available / unbooked in cycle' : 'Unbooked in cycle'}</em></div>
-          <div class="mcell"><span>Blocked / Owner</span><b>${(sum.blocked_nights || 0) + (sum.owner_nights || 0)}n</b><em>${sum.owner_nights || 0} owner · ${sum.blocked_nights || 0} blk${sum.window_nights ? ` · ${sum.window_nights} window` : ''}</em></div>
+          <div class="mcell"><span>Open Nights</span><b class="ac">${nightsLabel(sum.open_nights ?? 0)}</b><em>${cyc.is_current ? 'Available / unbooked in cycle' : 'Unbooked in cycle'}</em></div>
+          <div class="mcell"><span>Blocked / Owner</span><b>${nightsLabel((sum.blocked_nights || 0) + (sum.owner_nights || 0))}</b><em>${nightsLabel(sum.owner_nights || 0)} owner · ${nightsLabel(sum.blocked_nights || 0)} blocked${sum.window_nights ? ` · ${nightsLabel(sum.window_nights)} window` : ''}</em></div>
         </div>
         <div class="calstage">
           <button type="button" class="calarrow" data-calnav="-1"${CAL_OFFSET <= 0 ? ' disabled' : ''} aria-label="Slide calendar backward one month" title="Previous month">‹</button>
@@ -670,10 +512,10 @@ const P = {
           <span><i class="sw st-blocked"></i>Blocked</span>
           <span><i class="sw st-window"></i>Outside Window</span>
           <span><i class="sw st-open"></i>Open + Hospitable Rate</span>
+          <span><i class="sw sw-hol"></i>Ullr Fest week, Christmas week, and New Year week</span>
           <span><i class="sw sw-ev"></i>Peak / Festival</span>
           <span><i class="sw sw-td"></i>Today</span>
         </div>
-        ${checkoutMirrorHtml}
         ${staysHtml}
         <div class="note">Pulled read-only from ${esc(syncText)}. Single annual cycle (${esc(cyc.label)}), automatically rolling forward every October 1. Hover any date for stay or min-stay details.</div>
       </div>
@@ -725,7 +567,7 @@ const P = {
         const rateTxt = e.booked_adr ? `Booked ${usd(e.booked_adr)}` : (e.open_list ? `List ${usd(e.open_list)}` : '—');
         const mktTxt = e.mkt_3br_p90 ? `Top 10%: ${usd(e.mkt_3br_p90)}` : (e.mkt_3br_med ? `Med: ${usd(e.mkt_3br_med)}` : `in ${e.days_out}d`);
         return `<div class="evcard ${cls}"><div class="evtop"><b>${esc(e.name)}</b><span class="evst ${cls}">${e.status}</span></div>
-          <div class="evdt">${esc(e.dates)} · ${e.booked}/${e.nights}n${e.sub ? ` · ${esc(e.sub)}` : ''}</div>
+          <div class="evdt">${esc(e.dates)} · ${e.booked} of ${nightsLabel(e.nights)}${e.sub ? ` · ${esc(e.sub)}` : ''}</div>
           <div class="evrt"><b>${rateTxt}</b><span class="lab">${mktTxt}</span></div></div>`;
       }).join('')}</div>
       <div class="note">Key Breckenridge demand windows over the next 12 months. Locked = 100% booked; Open = 0 booked (compare list vs 3BR Top 10% where PriceLabs feed covers dates).</div></div>` : '';
@@ -751,11 +593,11 @@ const P = {
 
     const fillerCard = mf ? (() => {
       const gapRows = (mf.gaps || []).length
-        ? mf.gaps.map((g) => `<div class="rrow"><span><b>${esc(g.from)}${g.from !== g.to ? `–${esc(g.to)}` : ''}</b> (${g.nights}n) · <span class="lab">${esc(g.promo)}</span></span><span>${usd(g.list_avg)} → <b class="ac">${usd(g.filler_rate)}/n</b> <span class="lab">(${usd(g.est_total)})</span></span></div>`).join('')
+        ? mf.gaps.map((g) => `<div class="rrow"><span><b>${esc(g.from)}${g.from !== g.to ? `–${esc(g.to)}` : ''}</b> (${nightsLabel(g.nights)}) · <span class="lab">${esc(g.promo)}</span></span><span>${usd(g.list_avg)} → <b class="ac">${usd(g.filler_rate)} a night</b> <span class="lab">(${usd(g.est_total)})</span></span></div>`).join('')
         : '<div class="g goodmsg">No open Tue–Thu gaps in the next 60 days.</div>';
       return `<div class="card"><h3>Midweek Filler Program (Tue–Thu Gaps)</h3>
         <div class="mgrid3">
-          <div class="mcell"><span>Open Tue–Thu (60d)</span><b class="${mf.open_nights > 12 ? 'a' : 'g'}">${mf.open_nights}/${mf.total_nights}n</b><em>${mf.occupancy_pct}% midweek occupancy</em></div>
+          <div class="mcell"><span>Open Tue–Thu (60 days)</span><b class="${mf.open_nights > 12 ? 'a' : 'g'}">${mf.open_nights} of ${nightsLabel(mf.total_nights)}</b><em>${mf.occupancy_pct}% midweek occupancy</em></div>
           <div class="mcell"><span>Est. Rev / Empty Night</span><b class="ac">${usd(mf.est_per_night)}</b><em>vs ${usd(mf.avg_list)} avg list (${usd(mf.floor)} floor)</em></div>
           <div class="mcell"><span>Fill-Half Upside</span><b class="g">${usd(mf.half_fill_rev)}</b><em>Full fill: ${usd(mf.full_fill_rev)}</em></div>
         </div>
@@ -785,69 +627,96 @@ const P = {
 
       const actCls = (a) => (a === 'raise' ? 'sp-raise' : a === 'lower' ? 'sp-lower' : 'sp-hold');
       const actLabel = (a) => (a === 'raise' ? 'RAISE' : a === 'lower' ? 'LOWER' : 'HOLD');
-
-      const moveRows = (pl.top_moves || []).map((m, idx) => {
-        const dTxt = m.delta_pct === 0 ? 'hold' : `${sgn(m.delta_pct)}${Math.abs(m.delta_pct)}%`;
-        const tags = [
-          m.event_signal ? `<span class="sptag${m.event_tier === 'mud' ? ' mud' : ' ev'}">${esc(m.event_signal)}</span>` : '',
-          m.weather_signal ? `<span class="sptag wx">${esc(m.weather_signal)}</span>` : '',
-        ].filter(Boolean).join('');
-        return `<div class="spmove">
-          <div class="sphead">
-            <div class="spwhen"><span class="sprank">#${idx + 1}</span><b>${esc(m.date_label)}</b><span class="spact ${actCls(m.action)}">${actLabel(m.action)}</span>${tags}</div>
-            <div class="sprate">${usd(m.current_rate)} → <b class="${m.action === 'raise' ? 'g' : m.action === 'lower' ? 'ac' : ''}">${usd(m.suggested_rate)}</b> <span class="lab">(${dTxt})</span></div>
-          </div>
-          <div class="spwhy">${esc(m.reasoning)}</div>
-          <div class="spmeta">${esc(m.strategy_label)} · <b>${Number(m.learned_weight || 1).toFixed(2)}×</b> learned weight (${m.strategy_scored ? `${m.strategy_hit_rate}% win rate over ${m.strategy_scored}n` : 'baseline 1.00×'}) · ${m.lead_days}d out${m.mkt_median ? ` · 3BR med ${usd(m.mkt_median)}` : ''}</div>
+      const actWord = (a) => (a === 'raise' ? 'Raise' : a === 'lower' ? 'Lower' : 'Hold');
+      const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+      const isoUtc = (iso) => {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+        return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : null;
+      };
+      const utcIso = (utc) => {
+        const d = new Date(utc);
+        return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+      };
+      const rankByDate = new Map((pl.top_moves || []).map((m, idx) => [m.stay_date, idx + 1]));
+      const nights = (Array.isArray(pl.calendar_nights) && pl.calendar_nights.length ? pl.calendar_nights : (pl.top_moves || []))
+        .filter((n) => n && isoUtc(n.stay_date) != null)
+        .slice()
+        .sort((a, b) => (a.stay_date < b.stay_date ? -1 : 1));
+      const weekGrid = (() => {
+        if (!nights.length) return '<div class="lab">No open nights found in the next 45 days.</div>';
+        const byDate = new Map(nights.map((n) => [n.stay_date, n]));
+        const counts = nights.reduce((acc, n) => {
+          const key = n.action === 'raise' || n.action === 'lower' ? n.action : 'hold';
+          acc[key] += 1;
+          return acc;
+        }, { raise: 0, lower: 0, hold: 0 });
+        let cursor = isoUtc(nights[0].stay_date);
+        let end = isoUtc(nights[nights.length - 1].stay_date);
+        cursor -= new Date(cursor).getUTCDay() * 86400000;
+        end += (6 - new Date(end).getUTCDay()) * 86400000;
+        const SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+        const legend = `<div class="wklegend" aria-label="Rate change categories">
+          <span class="wkkey raise"><i></i>Raise ${counts.raise}</span>
+          <span class="wkkey lower"><i></i>Lower ${counts.lower}</span>
+          <span class="wkkey hold"><i></i>Hold ${counts.hold}</span>
+          <span class="wkkey empty"><i></i>No open night</span>
         </div>`;
-      }).join('') || '<div class="lab">No open nights found in the next 45 days.</div>';
-
-      const weightRows = (lg.weights || []).map((w) => {
-        const wCls = w.weight_multiplier >= 1.08 ? 'g' : w.weight_multiplier <= 0.92 ? 'a' : '';
-        return `<tr>
-          <td><b>${esc(w.label)}</b></td>
-          <td>${w.scored_count}n</td>
-          <td>${w.scored_count ? `${w.hit_rate_pct}%` : '—'}</td>
-          <td><b class="${wCls}">${Number(w.weight_multiplier).toFixed(2)}×</b></td>
-        </tr>`;
-      }).join('');
-
-      const scoredRows = (lg.recent_scored || []).map((r) => {
-        const stCls = r.outcome_label === 'win' ? 'g' : r.outcome_label === 'miss' ? 'r' : 'a';
-        const stTxt = r.outcome_label === 'win' ? 'WIN' : r.outcome_label === 'miss' ? 'MISS' : 'PARTIAL';
-        const resTxt = r.actual_booked ? `Booked ${usd(r.actual_rate)}` : 'Unbooked';
-        return `<div class="rrow">
-          <span><b>${esc(md(r.stay_date))}</b> · <span class="${stCls}">${stTxt}</span> · ${esc(actLabel(r.action))} ${usd(r.current_rate)}→${usd(r.suggested_rate)}${r.event_signal ? ` (${esc(r.event_signal)})` : ''}</span>
-          <span><b>${resTxt}</b></span>
-        </div>`;
-      }).join('') || '<div class="lab">Past recommendations auto-score here the morning after each stay night passes.</div>';
+        const head = `<div class="wkhead">${WEEKDAYS.map((name) => `<span>${name}</span>`).join('')}</div>`;
+        const weeks = [];
+        for (let weekStart = cursor; weekStart <= end; weekStart += 7 * 86400000) {
+          const days = [];
+          for (let i = 0; i < 7; i++) {
+            const iso = utcIso(weekStart + i * 86400000);
+            const night = byDate.get(iso);
+            const when = `${SHORT[i]} ${md(iso)}`;
+            if (!night) {
+              days.push(`<div class="wkday wkempty" title="No open-night rate change"><span class="wkwhen">${esc(when)}</span></div>`);
+              continue;
+            }
+            const rank = rankByDate.get(iso);
+            const action = night.action || 'hold';
+            const changed = night.delta_pct !== 0 && night.current_rate !== night.suggested_rate;
+            const change = `${sgn(night.delta_pct)}${Math.abs(night.delta_pct)}%`;
+            const price = changed
+              ? `<span class="wkprice"><span class="wkcur">${usd(night.current_rate)}</span> → <b class="wknew">${usd(night.suggested_rate)}</b></span>`
+              : `<span class="wkprice"><b>${usd(night.current_rate)}</b></span>`;
+            const tip = [
+              rank ? `Rank ${rank}` : '',
+              `${WEEKDAYS[i]} ${md(iso)}`,
+              `${actWord(action)} from ${usd(night.current_rate)} to ${usd(night.suggested_rate)}${changed ? `, ${change}` : ', no change'}`,
+              night.event_signal,
+              night.weather_signal,
+              night.reasoning,
+            ].filter(Boolean).join('. ');
+            days.push(`<div class="wkday ${esc(action)}" title="${esc(tip)}">
+              <span class="wktopline"><span class="wkwhen">${esc(when)}</span>${rank ? `<span class="wkrank">${rank}</span>` : ''}</span>
+              <span class="wkactline"><b class="wkact ${actCls(action)}">${actWord(action)}</b>${changed ? `<b class="wkdelta">${esc(change)}</b>` : ''}</span>
+              ${price}
+              ${night.event_signal ? `<span class="wksig">${esc(night.event_signal)}</span>` : ''}
+              ${night.weather_signal ? `<span class="wksig wkweather">${esc(night.weather_signal)}</span>` : ''}
+            </div>`);
+          }
+          weeks.push(`<div class="wkweek">${days.join('')}</div>`);
+        }
+        return `<div class="wkcal">${legend}${head}${weeks.join('')}</div>`;
+      })();
 
       return `<div class="card" id="surgical">
-        <h3>Surgical Weekly Pricing Plan &amp; Self-Learning Loop</h3>
+        <h3>Surgical Weekly Pricing Plan</h3>
         <div class="leadline">${esc(leadSentence)}</div>
         <div class="mgrid3">
           <div class="mcell"><span>Top Ranked Move</span><b class="${topMove && topMove.action === 'raise' ? 'g' : topMove && topMove.action === 'lower' ? 'ac' : ''}">${topMove ? `${actLabel(topMove.action)} ${esc(topMove.date_label)}` : 'Hold steady'}</b><em>${topMove ? `${usd(topMove.current_rate)} → ${usd(topMove.suggested_rate)} · score ${topMove.priority_score}` : `${pl.open_nights_scanned} open nights scanned`}</em></div>
           <div class="mcell"><span>Learning Accuracy</span><b class="${lg.overall_hit_rate_pct != null && lg.overall_hit_rate_pct >= 60 ? 'g' : 'a'}">${lg.overall_hit_rate_pct != null ? `${lg.overall_hit_rate_pct}%` : '—'}</b><em>${lg.total_scored || 0} scored · ${lg.total_logged || 0} logged in D1</em></div>
           <div class="mcell"><span>Live Event &amp; Weather Drivers</span><b>${drv.snow_10d_in != null ? `${drv.snow_10d_in}″ 10d snow` : 'Seasonal'}</b><em>${esc(evNames)} · ${esc(drv.road_status || 'I-70 clear')}</em></div>
         </div>
-        <div class="splist">${moveRows}</div>
-        <div class="grid cols2 spfoot">
-          <div class="spbox">
-            <div class="spboxhd">Learned Strategy Weights <span class="lab">(auto-fed into weekly ranking)</span></div>
-            <table class="mini"><thead><tr><th>Signal Strategy</th><th>Scored</th><th>Win Rate</th><th>Weight</th></tr></thead><tbody>${weightRows}</tbody></table>
-          </div>
-          <div class="spbox">
-            <div class="spboxhd">Recently Auto-Scored Nights <span class="lab">(booked vs counterfactual)</span></div>
-            <div class="rlist">${scoredRows}</div>
-          </div>
-        </div>
-        <div class="note">Every recommendation is logged in D1 with inputs &amp; reasoning, automatically scored against Hospitable bookings after each stay night passes, and fed back into strategy weights. Uses live Hospitable, PriceLabs, Apify comps, CDOT, SNOTEL, OnTheSnow, NWS/Open-Meteo, and Summit County events — display only, never pushes rates automatically.</div>
+        ${weekGrid}
       </div>`;
     })() : '';
 
-    return `<section id="pricing"><h2>Pricing Playbook</h2>
+    return `<section id="pricing">
       ${pnlCard}
       ${surgicalCard}
+      ${P.calendar()}
       ${eventsHtml}
       <div class="grid cols2">${snowCard}${fillerCard}</div>
       ${stratCard}</section>`;
@@ -928,9 +797,9 @@ const P = {
         const cur = (w.by_year && w.by_year[curYr]) || { stays: 0, nights: 0, rev: 0 };
         const ly = (w.by_year && w.by_year[curYr - 1]) || { stays: 0, nights: 0, rev: 0 };
         const d = w.rev_delta;
-        return `<div class="mcell"><span>Last ${w.window}d</span><b>${usd(cur.rev)}</b><em>${cur.stays} bk · ${cur.nights}n</em><em class="${d == null ? 'lab' : d >= 0 ? 'g' : 'r'}">${d != null ? `${sgn(d)}${usd(Math.abs(d))} vs LY` : `LY ${usd(ly.rev)}`}</em></div>`;
+        return `<div class="mcell"><span>Last ${w.window} days</span><b>${usd(cur.rev)}</b><em>${cur.stays} bookings · ${nightsLabel(cur.nights)}</em><em class="${d == null ? 'lab' : d >= 0 ? 'g' : 'r'}">${d != null ? `${sgn(d)}${usd(Math.abs(d))} vs last year` : `Last year ${usd(ly.rev)}`}</em></div>`;
       }).join('');
-      const rec = (pk.recent || []).slice(0, 4).map((r) => `<div class="rrow"><span>${esc(md(r.booked))} · <b>${esc(r.platform)}</b></span><span>${esc(md(r.arrive))} (${r.nights}n)</span><b>${usd(r.rev)}</b></div>`).join('');
+      const rec = (pk.recent || []).slice(0, 4).map((r) => `<div class="rrow"><span>${esc(md(r.booked))} · <b>${esc(r.platform)}</b></span><span>${esc(md(r.arrive))} (${nightsLabel(r.nights)})</span><b>${usd(r.rev)}</b></div>`).join('');
       return `<div class="card"><h3>Booking Pickup Velocity (7d / 14d / 30d)</h3>
         <div class="leadline">${esc(pickupLead)}</div>
         <div class="mgrid3">${cells}</div>
@@ -947,13 +816,13 @@ const P = {
       <div class="leadline">${esc(wkndLead)}</div>
       <table class="mini"><thead><tr><th>Segment</th><th>YTD<br>Occupancy</th><th>YTD<br>ADR</th><th>Next 60d<br>Occupancy</th><th>Open / Avg</th></tr></thead>
       <tbody>
-        <tr><td><b>Weekend</b> <span class="lab">Fri–Sat</span></td><td><b>${pct(wm.ytd.wknd.occ)}</b></td><td><b>${usd(wm.ytd.wknd.adr)}</b></td><td><b>${pct(wm.next60.wknd.occ)}</b></td><td>${wm.next60.wknd.open}n · ${usd(wm.next60.wknd.list_avg)}</td></tr>
-        <tr><td><b>Midweek</b> <span class="lab">Sun–Thu</span></td><td><b>${pct(wm.ytd.mid.occ)}</b></td><td><b>${usd(wm.ytd.mid.adr)}</b></td><td><b>${pct(wm.next60.mid.occ)}</b></td><td>${wm.next60.mid.open}n · ${usd(wm.next60.mid.list_avg)}</td></tr>
+        <tr><td><b>Weekend</b> <span class="lab">Fri–Sat</span></td><td><b>${pct(wm.ytd.wknd.occ)}</b></td><td><b>${usd(wm.ytd.wknd.adr)}</b></td><td><b>${pct(wm.next60.wknd.occ)}</b></td><td>${nightsLabel(wm.next60.wknd.open)} open · ${usd(wm.next60.wknd.list_avg)}</td></tr>
+        <tr><td><b>Midweek</b> <span class="lab">Sun–Thu</span></td><td><b>${pct(wm.ytd.mid.occ)}</b></td><td><b>${usd(wm.ytd.mid.adr)}</b></td><td><b>${pct(wm.next60.mid.occ)}</b></td><td>${nightsLabel(wm.next60.mid.open)} open · ${usd(wm.next60.mid.list_avg)}</td></tr>
       </tbody></table>
       <div class="alosbar">
-        <div class="mcell"><span>ALOS ${curYr}</span><b>${wm.alos.ytd != null ? `${wm.alos.ytd}n` : '—'}</b><em>avg stay YTD</em></div>
-        <div class="mcell"><span>ALOS ${curYr - 1}</span><b>${wm.alos.ly != null ? `${wm.alos.ly}n` : '—'}</b><em>last year</em></div>
-        <div class="mcell"><span>ALOS ${curYr - 2}</span><b>${wm.alos.y2 != null ? `${wm.alos.y2}n` : '—'}</b><em>2 yrs ago</em></div>
+        <div class="mcell"><span>Average stay ${curYr}</span><b>${wm.alos.ytd != null ? nightsLabel(wm.alos.ytd) : '—'}</b><em>year to date</em></div>
+        <div class="mcell"><span>Average stay ${curYr - 1}</span><b>${wm.alos.ly != null ? nightsLabel(wm.alos.ly) : '—'}</b><em>last year</em></div>
+        <div class="mcell"><span>Average stay ${curYr - 2}</span><b>${wm.alos.y2 != null ? nightsLabel(wm.alos.y2) : '—'}</b><em>two years ago</em></div>
       </div>
       <div class="note">Fri–Sat vs Sun–Thu pricing power and open list averages across the next 60 nights.</div></div>`;
     })() : '';
@@ -961,13 +830,13 @@ const P = {
     const gapHtml = gp ? (() => {
       const items = (gp.gaps || []).slice(0, 4);
       const list = items.length
-        ? items.map((g) => `<div class="rrow"><span><b class="${g.kind === 'unbookable' ? 'r' : 'a'}">${g.kind === 'unbookable' ? 'TRAPPED' : 'ORPHAN'}</b> ${esc(g.from)}–${esc(g.to)} (${g.nights}n, min ${g.min_stay}n)</span><b>${usd(g.rev)}</b></div>`).join('')
+        ? items.map((g) => `<div class="rrow"><span><b class="${g.kind === 'unbookable' ? 'r' : 'a'}">${g.kind === 'unbookable' ? 'TRAPPED' : 'ORPHAN'}</b> ${esc(g.from)}–${esc(g.to)} (${nightsLabel(g.nights)}, ${nightsLabel(g.min_stay)} minimum)</span><b>${usd(g.rev)}</b></div>`).join('')
         : '<div class="g goodmsg">No unbookable min-stay traps in the next 90 days.</div>';
       return `<div class="card"><h3>Gap &amp; Min-Stay Risk + Floor Check</h3>
         <div class="mgrid3">
-          <div class="mcell"><span>Trapped gaps</span><b class="${gp.unbookable_nights ? 'r' : 'g'}">${gp.unbookable_nights}n</b><em>${usd(gp.unbookable_rev)} at risk</em></div>
-          <div class="mcell"><span>Orphan ≤3n</span><b class="${gp.tight_nights ? 'a' : ''}">${gp.tight_nights}n</b><em>${usd(gp.tight_rev)} open</em></div>
-          <div class="mcell"><span>Floor-pinned</span><b class="${gp.floor_nights_60 > 10 ? 'a' : ''}">${gp.floor_nights_60}n</b><em>at ${usd(gp.floor_price)} floor (60d)</em></div>
+          <div class="mcell"><span>Trapped gaps</span><b class="${gp.unbookable_nights ? 'r' : 'g'}">${nightsLabel(gp.unbookable_nights)}</b><em>${usd(gp.unbookable_rev)} at risk</em></div>
+          <div class="mcell"><span>Orphan, 3 nights or fewer</span><b class="${gp.tight_nights ? 'a' : ''}">${nightsLabel(gp.tight_nights)}</b><em>${usd(gp.tight_rev)} open</em></div>
+          <div class="mcell"><span>Floor-pinned</span><b class="${gp.floor_nights_60 > 10 ? 'a' : ''}">${nightsLabel(gp.floor_nights_60)}</b><em>at ${usd(gp.floor_price)} floor (60 days)</em></div>
         </div>
         <div class="rlist">${list}</div>
         <div class="note">Open gaps shorter than PriceLabs min_stay (unbookable) + open nights sitting on the ${usd(gp.floor_price)} floor.</div></div>`;
@@ -1001,7 +870,7 @@ const P = {
       return `<div class="card"><h3>Cancellations &amp; Re-Sold Nights</h3>
         <div class="mgrid3">
           <div class="mcell"><span>Cancelled Stays</span><b class="${cn.cancel_rate_pct >= 20 ? 'a' : ''}">${cn.cancel_rate_pct ?? '—'}%</b><em>${cn.cancelled} of ${cn.accepted + cn.cancelled} bookings</em></div>
-          <div class="mcell"><span>Nights Cancelled</span><b>${cn.cancelled_nights}n</b><em>Also: ${cn.denied} declined · ${cn.expired} expired</em></div>
+          <div class="mcell"><span>Nights Cancelled</span><b>${nightsLabel(cn.cancelled_nights)}</b><em>Also: ${cn.denied} declined · ${cn.expired} expired</em></div>
           <div class="mcell"><span>Re-Sold to Others</span><b class="${cn.rebook_recovery_pct != null && cn.rebook_recovery_pct >= 65 ? 'g' : 'a'}">${cn.rebook_recovery_pct != null ? `${cn.rebook_recovery_pct}%` : '—'}</b><em>${cn.rebooked_nights} rebooked · ${unsold} unsold</em></div>
         </div>
         ${plat ? `<div class="rlist">${plat}</div>` : ''}
@@ -1009,7 +878,7 @@ const P = {
         <div class="note">${cn.rebooked_nights} of ${cn.cancelled_nights} cancelled nights were later rebooked by another paying guest (${unsold} went unsold).</div></div>`;
     })() : '';
 
-    return `<section id="pace"><h2>Booking Pace &amp; Business Health ${L(B.sources.hospitable.label)}</h2>
+    return `<section id="pace"><h2>Booking pace</h2>
       <div class="grid cols2">${paceCard}${convCard}</div>
       <div class="grid cols3">${pickupHtml}${wkndHtml}${gapHtml}</div>
       <div class="grid cols2">${leadsHtml}${cancelCard}</div></section>`;
@@ -1070,29 +939,33 @@ const P = {
     const line = (r) => {
       if (r.kind === 'me') {
         const w = xform(r.weekend, true), a30 = xform(r.avg30, true), a60 = xform(r.avg60, true);
-        return `<tr class="me"><td><div class="nm"><span>${esc(r.name)}<small class="specs">3BR · 3BA · sleeps 8 · A-Frame${allIn ? ' · $450 clean + $0 guest fee' : ''}</small></span>${spark(r.spark, 'Breckhaus next 60 nights')}</div></td><td>${esc(r.area)}</td><td>${money(w)}<span class="lab">${esc(r.weekend_label)}${r.weekend_booked ? ' · booked' : ''}</span></td><td>${money(a30)}</td><td>${money(a60)}</td><td>${chg(r)}</td><td>—</td><td>—</td><td>${occPill(r.booked30, Math.round(100 * r.booked30 / 30))}</td></tr>`;
+        return `<tr class="me"><td><div class="nm"><span>${esc(r.name)}<small class="specs">3 bedrooms, 3 bathrooms, 2,700 square feet, single-family A-frame${allIn ? ', 450 dollar cleaning fee' : ''}</small></span>${spark(r.spark, 'Breckhaus next 60 nights')}</div></td><td>${esc(r.area)}</td><td>${money(w)}<span class="lab">${esc(r.weekend_label)}${r.weekend_booked ? ' · booked' : ''}</span></td><td>${money(a30)}</td><td>${money(a60)}</td><td>${chg(r)}</td><td>—</td><td>—</td><td>${occPill(r.booked30, Math.round(100 * r.booked30 / 30))}</td></tr>`;
       }
       if (r.kind === 'placeholder') return `<tr class="ph"><td>${esc(r.name)}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
       const nm = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.name)}</a>` : esc(r.name);
-      const specs = `${r.beds || 3}BR · ${r.baths || 3}BA · sleeps ${r.sleeps || 8}`;
+      const sqftTxt = r.sqft != null ? `, ${Number(r.sqft).toLocaleString('en-US')} square feet` : '';
+      const specs = `${r.beds == null ? 'bedrooms not listed' : `${r.beds} bedrooms`}, ${r.baths == null ? 'bathrooms not listed' : `${r.baths} bathrooms`}${sqftTxt}${r.home_type ? `, ${r.home_type}` : ''}`;
       const w = xform(r.weekend, false), a30 = xform(r.avg30, false), a60 = xform(r.avg60, false);
       const diffVal = allIn ? (w != null && meWkVal ? w - meWkVal : null) : r.diff;
       const diffPct = allIn ? (diffVal != null && meWkVal ? Math.round(100 * diffVal / meWkVal) : null) : r.diff_pct;
       const dd = diffVal == null ? '—' : `<span class="${diffVal >= 0 ? 'g' : 'r'}">${sgn(diffVal)}$${Math.abs(Math.round(diffVal))}</span>`;
       const dp = diffPct == null ? '—' : `<span class="${diffPct >= 0 ? 'g' : 'r'}">${sgn(diffPct)}${Math.abs(Math.round(diffPct))}%</span>`;
-      const wkCell = r.pending ? `<span class="lab">${apifyRan ? 'Booked on dates checked' : 'Pending first pull'}</span>` : `${money(w)}${r.weekend_booked && r.weekend_as_of ? `<span class="lab">booked · last ${esc(md(r.weekend_as_of))}</span>` : ''}`;
+      const bookedCell = '<span class="lab">Booked</span>';
+      const priceOrBooked = (val) => (val != null ? money(val) : (r.rates_booked ? bookedCell : '—'));
+      const wkCell = r.pending
+        ? `<span class="lab">${apifyRan ? 'Booked' : 'Pending first pull'}</span>`
+        : (w != null ? `${money(w)}${r.weekend_booked && r.weekend_as_of ? `<span class="lab">booked · last ${esc(md(r.weekend_as_of))}</span>` : ''}` : priceOrBooked(null));
       const sparkLabel = r.spark_kind === 'booked30' ? `${r.name} 30d booked trend` : r.spark_kind === 'weekend' ? `${r.name} weekend rate` : `${r.name} 30d avg`;
-      return `<tr><td><div class="nm"><span>${nm}<small class="specs">${esc(specs)}</small></span>${spark(r.spark, sparkLabel)}</div></td><td>${esc(r.area || '—')}</td><td>${wkCell}</td><td>${money(a30)}${r.stale ? `<span class="lab">as of ${esc(md(r.as_of))}</span>` : ''}</td><td>${money(a60)}</td><td>${chg(r)}</td><td>${dd}${r.diff_as_of ? `<span class="lab">last ${esc(md(r.diff_as_of))}</span>` : ''}</td><td>${dp}</td><td>${occPill(r.booked30, r.occ30_pct)}</td></tr>`;
+      return `<tr><td><div class="nm"><span>${nm}<small class="specs">${esc(specs)}</small></span>${spark(r.spark, sparkLabel)}</div></td><td>${esc(r.area || '—')}</td><td>${wkCell}</td><td>${priceOrBooked(a30)}${r.stale && a30 != null ? `<span class="lab">as of ${esc(md(r.as_of))}</span>` : ''}</td><td>${priceOrBooked(a60)}</td><td>${r.rates_booked ? bookedCell : chg(r)}</td><td>${r.rates_booked ? bookedCell : `${dd}${r.diff_as_of ? `<span class="lab">last ${esc(md(r.diff_as_of))}</span>` : ''}`}</td><td>${r.rates_booked ? bookedCell : dp}</td><td>${occPill(r.booked30, r.occ30_pct)}</td></tr>`;
     };
-    const mkt3 = mk ? `${mk.compset.compset_size} 3BR listings (PriceLabs)` : '3BR market';
-    const exclNote = excl.length ? ` Apples-to-apples filter excluded: ${excl.map((x) => `${x.name} (townhouse)`).join(', ')}.` : '';
+    const mkt3 = mk ? `${mk.compset.compset_size} 3-bedroom listings in PriceLabs` : '3-bedroom market';
     const modeToggle = `<div class="seg" role="group" aria-label="Price comparison mode">
       <button type="button" data-mkmode="nightly" class="${!allIn ? 'on' : ''}">Nightly Base</button>
       <button type="button" data-mkmode="allin3" class="${allIn ? 'on' : ''}">All-In 3-Night Checkout</button>
     </div>`;
     const modeNote = allIn
       ? `All-In 3-Night Checkout = 3 × nightly + cleaning ($${myClean} Breckhaus / est. $${compClean} comps) + guest service fee (${myGuestPct}% Breckhaus host-only / est. ${compGuestPct}% comps) + ${taxPct}% Breck lodging tax.`
-      : `Detached Breckenridge / Blue River 3BR A-frames, cabins, and chalets sleeping 8–10 (no condos or townhomes).${exclNote} Switch to “All-In 3-Night Checkout” above to see what a guest actually pays after fees & tax.`;
+      : 'The ten homes are the closest 3-bedroom and 4-bedroom houses and cabins. A cabin counts as a single-family residence. The target is about 2,700 square feet, 3 bathrooms, in Blue River or Bracken Ridge.';
     const mkLead = (() => {
       const comps = rows.slice(1).filter((r) => r && r.kind !== 'placeholder' && !r.pending);
       const priced = comps.map((r) => xform(r.weekend ?? r.avg30, false)).filter((v) => v != null);
@@ -1102,8 +975,8 @@ const P = {
         ? `You are priced higher than ${cheaper} of ${priced.length} priced nearby cabins right now — keep leading with your sauna and hot tub on weekends, and trim open weekdays if they stay quiet.`
         : 'You are priced right in line with or below your nearby cabins — you have room to hold firm on high-demand weekends.';
     })();
-    return `<section id="market"><div class="sechd"><h2>Market Comparison · ${rows.length - 1} Apples-to-Apples Comps</h2>${modeToggle}</div>
-      <div class="card">${mkLead ? `<div class="leadline">${esc(mkLead)}</div>` : ''}<div class="swipe">Swipe sideways for all columns →</div><div class="tw"><table class="mk"><thead><tr><th>Property (3BR A-Frame / Cabin / Chalet)</th><th>Area</th><th>${allIn ? '3n Weekend Total' : 'This weekend'}</th><th>${allIn ? '3n (30d avg)' : '30-day avg'}</th><th>${allIn ? '3n (60d avg)' : '60-day avg'}</th><th>7d change</th><th>$ diff vs Breckhaus</th><th>% diff</th><th>Booked next 30</th></tr></thead>
+    return `<section id="market"><div class="sechd"><h2>Comparable homes · ${Math.max(0, rows.length - 1)}</h2>${modeToggle}</div>
+      <div class="card">${mkLead ? `<div class="leadline">${esc(mkLead)}</div>` : ''}<div class="swipe">Swipe sideways for all columns</div><div class="tw"><table class="mk"><thead><tr><th>Property</th><th>Neighborhood</th><th>${allIn ? '3-night weekend total' : 'This weekend'}</th><th>${allIn ? '3-night average, next 30 days' : '30-day average'}</th><th>${allIn ? '3-night average, next 60 days' : '60-day average'}</th><th>7-day change</th><th>Dollar difference versus Breckhaus</th><th>Percent difference</th><th>Nights booked in the next 30 days</th></tr></thead>
       <tbody>${rows.length ? line(rows[0]) + refRowHtml + rows.slice(1).map(line).join('') : ''}</tbody></table></div>
       <div class="note">${esc(modeNote)}</div>
       ${rp ? `<div class="sumline"><b>Market (${esc(mkt3)} ${L('SNAPSHOT')} ${esc(md(B.sources.revenue_pulse.as_of))}):</b> 3BR ADR ${usd(rp.adr.mkt3)}, occupancy ${rp.occ.mkt3}%, booked 60d ${rp.booked60.mkt}% · 4BR ADR ${usd(rp.adr.mkt4)}, occupancy ${rp.occ.mkt4}% · Breckhaus ADR ${usd(rp.adr.me)}, occupancy ${rp.occ.me}%, booked 60d ${rp.booked60.me}%. <b>Sauna:</b> ${esc(rp.sauna)} core comps have one${(B.tenant.amenities || []).includes('sauna') ? ', you do' : ''}.</div>` : ''}</div>
@@ -1247,10 +1120,8 @@ function computeAlertStrip(b) {
 function renderAlertStrip() {
   const el = $('#alertstrip');
   if (!el) return;
-  const items = computeAlertStrip(B);
-  if (!items.length) { el.hidden = true; el.innerHTML = ''; return; }
-  el.hidden = false;
-  el.innerHTML = `<div class="astrip-in">${items.map((a) => `<span class="aitem ${esc(a.sev)}">${esc(a.text)}</span>`).join('')}</div>`;
+  el.hidden = true;
+  el.innerHTML = '';
 }
 
 let _spySecs = null, _spyLinks = null, _spyRaf = 0;
@@ -1258,48 +1129,27 @@ function render() {
   if (!B) return; const ui = saveUI();
   P.header();
   renderAlertStrip();
-  $('#main').innerHTML = ['top', 'calendar', 'pricing', 'pace', 'market', 'outlook', 'ideas'].map((id) => P[id]()).join('');
+  const cockpit = $('#cockpit');
+  const top = P.top();
+  if (cockpit) cockpit.innerHTML = top.pin;
+  $('#main').innerHTML = [
+    top.open,
+    `<section id="weekly"><h2>Pricing strategy</h2>${P.pricing()}${P.pace()}</section>`,
+    P.market(),
+    P.outlook(),
+    P.ideas(),
+  ].join('');
   _spySecs = null;
   widths($('#main')); restoreUI(ui);
-  if (location.hash && !ui) {
-    const target = document.getElementById(location.hash.slice(1));
-    if (target) target.scrollIntoView({ behavior: 'auto' });
-  }
-  spy();
 }
 async function load() {
   try { B = await api('/api/bundle'); } catch (e) { if (e.message !== 'login') $('#main').innerHTML = `<div class="card err">Could not load: ${esc(e.message)}</div>`; return; }
-  rebuildCalDayMap();
-  if (!CAL_STAY.initialized && B && B.hospitable_calendar && B.hospitable_calendar.default_quote_stay) {
-    const def = B.hospitable_calendar.default_quote_stay;
-    CAL_STAY = { checkin: def.checkin, checkout: def.checkout, adults: def.adults || 2, children: def.children || 0, msg: '', initialized: true };
-  }
   render();
-  if (calStayKey()) fetchCalQuote(false);
 }
 
 document.addEventListener('click', async (e) => {
-  const dayEl = e.target.closest('[data-calday]');
-  if (dayEl) {
-    pickCalDay(dayEl.dataset.calday);
-    return;
-  }
   const t = e.target.closest('button'); if (!t) return;
   try {
-    if (t.dataset.calg) {
-      const delta = Number(t.dataset.calv);
-      if (t.dataset.calg === 'a') CAL_STAY.adults = Math.max(1, Math.min(8 - CAL_STAY.children, CAL_STAY.adults + delta));
-      if (t.dataset.calg === 'c') CAL_STAY.children = Math.max(0, Math.min(8 - CAL_STAY.adults, CAL_STAY.children + delta));
-      CAL_STAY.msg = '';
-      if (calStayKey()) fetchCalQuote(true);
-      else redrawCalendar();
-      return;
-    }
-    if (t.dataset.calclear) {
-      CAL_STAY.checkin = null; CAL_STAY.checkout = null; CAL_STAY.msg = '';
-      fetchCalQuote(true);
-      return;
-    }
     if (t.dataset.calcycle) {
       const hc = B && B.hospitable_calendar;
       CAL_CYCLE = t.dataset.calcycle;
@@ -1348,26 +1198,6 @@ document.addEventListener('click', async (e) => {
     if (t.id === 'refreshBtn') { t.textContent = 'Refresh page'; t.disabled = false; }
     if (er.message !== 'login') console.error(er.message);
   }
-});
-document.addEventListener('pointerdown', (e) => {
-  const dayEl = e.target && e.target.closest && e.target.closest('[data-calday]');
-  if (dayEl) speculateCalCheckout(dayEl.dataset.calday);
-}, { passive: true });
-document.addEventListener('pointerover', (e) => {
-  clearTimeout(CAL_HOVER_TIMER);
-  if (!CAL_STAY.checkin || CAL_STAY.checkout) return;
-  const dayEl = e.target && e.target.closest && e.target.closest('[data-calday]');
-  if (dayEl && dayEl.dataset.calday > CAL_STAY.checkin) {
-    const ds = dayEl.dataset.calday;
-    CAL_HOVER_TIMER = setTimeout(() => speculateCalCheckout(ds), 140);
-  }
-}, { passive: true });
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' && e.key !== ' ') return;
-  const dayEl = e.target && e.target.closest && e.target.closest('[data-calday]');
-  if (!dayEl) return;
-  e.preventDefault();
-  pickCalDay(dayEl.dataset.calday);
 });
 document.addEventListener('submit', async (e) => {
   if (e.target.id === 'addidea') { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await api('/api/ideas', { method: 'POST', body: JSON.stringify(f) }); await load(); }

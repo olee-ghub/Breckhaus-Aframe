@@ -111,9 +111,9 @@ async function loadTenant(env, tid, ctx) {
       DB.prepare('SELECT platform,booked,arrive,depart,nights,revenue_cents,status,owner_stay FROM reservations WHERE tenant_id=?').bind(tid).all(),
       DB.prepare('SELECT source,as_of,label,json FROM snapshots WHERE tenant_id=?').bind(tid).all(),
       DB.prepare('SELECT DISTINCT as_of FROM price_history WHERE tenant_id=? ORDER BY as_of DESC LIMIT 2').bind(tid).all(),
-      // Active apples-to-apples comps (up to 12).
-      DB.prepare("SELECT comp_id,name,area,airbnb_url,beds,baths,sleeps,status FROM market_comps WHERE tenant_id=? AND status='active' ORDER BY sort, name LIMIT 12").bind(tid).all().then((r) => r.results).catch(() => []),
-      DB.prepare("SELECT comp_id,name,area,beds,baths,sleeps,status FROM market_comps WHERE tenant_id=? AND status='excluded' ORDER BY sort, name LIMIT 12").bind(tid).all().then((r) => r.results).catch(() => []),
+      // Ten closest comps: 3- and 4-bedroom houses and cabins, already ranked in sort order.
+      DB.prepare("SELECT comp_id,name,area,airbnb_url,beds,baths,sleeps,sqft,home_type,status FROM market_comps WHERE tenant_id=? AND status='active' AND beds IN (3,4) AND lower(coalesce(home_type,'')) NOT LIKE '%townhouse%' AND lower(coalesce(home_type,'')) NOT LIKE '%condo%' AND lower(coalesce(home_type,'')) NOT LIKE '%duplex%' ORDER BY sort, name LIMIT 10").bind(tid).all().then((r) => r.results).catch(() => []),
+      DB.prepare("SELECT comp_id,name,area,beds,baths,sleeps,sqft,home_type,status FROM market_comps WHERE tenant_id=? AND status!='active' ORDER BY sort, name LIMIT 20").bind(tid).all().then((r) => r.results).catch(() => []),
       DB.prepare("SELECT comp_id,as_of,weekend_rate,avg30,avg60,booked_next30 FROM market_comp_snapshots WHERE tenant_id=? AND as_of >= date('now','-45 days') ORDER BY as_of DESC LIMIT 1200").bind(tid).all().then((r) => r.results).catch(() => []),
       DB.prepare('SELECT as_of,source,listing_id,notes FROM pricelabs_market_feed WHERE tenant_id=? ORDER BY as_of DESC LIMIT 1').bind(tid).first().catch(() => null),
     ]);
@@ -494,6 +494,7 @@ async function bundle(env, s, ctx, url) {
         },
         pnl: C.pricingStrategyPnL({ idx: T.idx, prices: T.prices, today, listingStart: T.tenant.listing_start }),
       };
+      out.decision = C.pricingDecision(out.revops.wknd_mid && out.revops.wknd_mid.next60);
       out.revops.snow_pricing = C.snowpackDynamicPricing({ ski: out.demand.ski, outlook: out.outlook, traffic: out.traffic, prices: T.prices, plFeedNights: T.plFeedNights, today });
       out.business.conversion = C.conversionHealth(pl, out.rp, out.market_table);
       out.surgical_pricing = await syncPricingLearningLoop(env, { tid, today, T, out, ctx }).catch(() => null);
@@ -675,6 +676,16 @@ async function syncPricingLearningLoop(env, { tid, today, T, out, ctx = null }) 
       lead_profile: plan.lead_profile,
       active_drivers: plan.active_drivers,
       top_moves: plan.top_moves,
+      calendar_nights: [...plan.recommendations].sort((a, b) => (a.stay_date < b.stay_date ? -1 : a.stay_date > b.stay_date ? 1 : 0)).map((r) => ({
+        stay_date: r.stay_date,
+        action: r.action,
+        current_rate: r.current_rate,
+        suggested_rate: r.suggested_rate,
+        delta_pct: r.delta_pct,
+        event_signal: r.event_signal,
+        weather_signal: r.weather_signal,
+        reasoning: r.reasoning,
+      })),
     },
     learning: {
       total_logged: totalLoggedRow ? totalLoggedRow.c : toLog.length,

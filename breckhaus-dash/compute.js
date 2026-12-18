@@ -420,7 +420,7 @@ export function marketTable({ today, prices, pricesAsOf, oldPrices, oldAsOf, idx
   for (const c of comps || []) {
     const list = (by.get(c.comp_id) || []).slice().sort((a, b) => (a.as_of < b.as_of ? 1 : -1)); // newest first
     const cur = list[0];
-    const row = { kind: c.status === 'placeholder' ? 'placeholder' : 'comp', id: c.comp_id, name: c.name, area: c.area || '', url: c.airbnb_url || null, beds: c.beds, baths: c.baths, sleeps: c.sleeps, pending: !cur };
+    const row = { kind: c.status === 'placeholder' ? 'placeholder' : 'comp', id: c.comp_id, name: c.name, area: c.area || '', url: c.airbnb_url || null, beds: c.beds, baths: c.baths, sleeps: c.sleeps, sqft: c.sqft == null ? null : c.sqft, home_type: c.home_type || null, pending: !cur };
     if (cur) {
       const latestWk = list.find((x) => x.weekend_rate != null) || null;
       const latestA30 = list.find((x) => x.avg30 != null) || null;
@@ -458,6 +458,8 @@ export function marketTable({ today, prices, pricesAsOf, oldPrices, oldAsOf, idx
         row.diff_as_of = wkBooked ? wkAsOf : null;
       }
       row.stale = toDay(cur.as_of) < t - 3;
+      const noListedRate = row.weekend == null && row.avg30 == null && row.avg60 == null && !latestWk && !latestA30 && !latestA60;
+      row.rates_booked = noListedRate && cur.booked_next30 != null && cur.booked_next30 > 0;
       if (list.length > 1) {
         const rev = list.slice().reverse();
         const s30 = rev.map((x) => x.avg30).filter((x) => x != null);
@@ -683,6 +685,35 @@ export function pickupVelocity(reservations, today) {
 }
 
 // 2. Weekend (Fri-Sat) vs Midweek (Sun-Thu) Split + ALOS
+// Plain-English pricing call from the next-60-day weekend versus weekday split.
+export function pricingDecision(split) {
+  const w = split && split.wknd;
+  const m = split && split.mid;
+  if (!w || !m || w.occ == null || m.occ == null) return '';
+  const pctGap = Math.round(100 * (w.occ - m.occ) / Math.max(m.occ, 1));
+  if (pctGap >= 15) return `Raise the weekend rate. Weekend demand is ahead of weekdays by ${pctGap} percent over the next 60 days.`;
+  if (pctGap <= -15) return `Ease the weekend rate. Weekday demand is ahead of weekends by ${Math.abs(pctGap)} percent over the next 60 days.`;
+  return `Hold the weekend rate. Weekend occupancy is ${w.occ} percent and weekday occupancy is ${m.occ} percent over the next 60 days.`;
+}
+
+// Gold box on the calendar. Each holiday is the Sunday–Saturday week that contains it.
+// Ullr Fest is December 17–19. Christmas is December 25. New Year is January 1.
+export function holidayMark(isoDate) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || ''));
+  if (!match) return null;
+  const year = Number(match[1]);
+  const utc = Date.UTC(year, Number(match[2]) - 1, Number(match[3]));
+  const sunday = utc - new Date(utc).getUTCDay() * 86400000;
+  const weekOf = (y, monthIndex, day) => {
+    const anchor = Date.UTC(y, monthIndex, day);
+    return anchor - new Date(anchor).getUTCDay() * 86400000;
+  };
+  if (sunday === weekOf(year, 11, 17) || sunday === weekOf(year - 1, 11, 17)) return 'Ullr Fest';
+  if (sunday === weekOf(year, 11, 25) || sunday === weekOf(year - 1, 11, 25)) return 'Christmas';
+  if (sunday === weekOf(year, 0, 1) || sunday === weekOf(year + 1, 0, 1)) return 'New Year';
+  return null;
+}
+
 export function weekendMidweekSplit(reservations, idx, prices, today, listingStart) {
   const t = toDay(today), y = Number(today.slice(0, 4));
   const startDay = listingStart ? toDay(listingStart) : -Infinity;
@@ -1097,7 +1128,7 @@ export function midweekFillerProgram({ prices, today }) {
     const targetRate = Math.max(floor, Math.round(listAvg * (1 - discPct / 100)));
     const effDisc = listAvg ? Math.round(100 * (targetRate - listAvg) / listAvg) : 0;
     const promo = daysOut <= 14
-      ? 'Last-minute Front Range local rate (2n min)'
+      ? 'Last-minute Front Range local rate (2-night minimum)'
       : daysOut <= 35
         ? 'Midweek ski-school / remote-work bundle'
         : '3-night Tue–Thu saver (beat lift lines)';
@@ -1424,11 +1455,11 @@ export function scoreRecommendation(rec, idx) {
     if (booked && actualRate >= Math.round(cur * 0.98)) {
       score = actualRate >= sug ? 1.0 : 0.75;
       label = 'win';
-      note = `Booked at $${actualRate}/nt (${actualRate >= cur ? `+$${actualRate - cur}` : `-$${cur - actualRate}`} vs prior $${cur}) — raise signal paid off.`;
+      note = `Booked at $${actualRate} a night (${actualRate >= cur ? `+$${actualRate - cur}` : `-$${cur - actualRate}`} vs prior $${cur}) — raise signal paid off.`;
     } else if (booked) {
       score = 0.20;
       label = 'partial';
-      note = `Booked at $${actualRate}/nt, below the $${sug} raise target — demand held but ceiling was lower.`;
+      note = `Booked at $${actualRate} a night, below the $${sug} raise target — demand held but ceiling was lower.`;
     } else {
       score = -0.85;
       label = 'miss';
@@ -1439,18 +1470,18 @@ export function scoreRecommendation(rec, idx) {
       if (actualRate <= Math.round(cur * 0.96) || !isPeak) {
         score = 0.85;
         label = 'win';
-        note = `Booked at $${actualRate}/nt instead of sitting empty — targeted discount beat the $${counterfactualRate} empty-risk baseline.`;
+        note = `Booked at $${actualRate} a night instead of sitting empty — targeted discount beat the $${counterfactualRate} empty-risk baseline.`;
       } else {
         score = 0.20;
         label = 'partial';
-        note = `Booked at $${actualRate}/nt near original list — night may have filled without cutting.`;
+        note = `Booked at $${actualRate} a night near original list — night may have filled without cutting.`;
       }
     } else {
       // Unbooked after a lower warning: if current_rate was above floor, the warning to cut was directionally right
       if (cur > Number(rec.floor_rate || 525) + 40) {
         score = 0.35;
         label = 'partial';
-        note = `Stayed unbooked at $${cur}/nt — confirms the cut-to-$${sug} warning was needed to clear this date.`;
+        note = `Stayed unbooked at $${cur} a night — confirms the cut-to-$${sug} warning was needed to clear this date.`;
       } else {
         score = -0.45;
         label = 'miss';
@@ -1462,15 +1493,15 @@ export function scoreRecommendation(rec, idx) {
     if (booked && actualRate >= Math.round(cur * 0.95)) {
       score = 0.85;
       label = 'win';
-      note = `Held rate and booked at $${actualRate}/nt — holding firm protected revenue.`;
+      note = `Held rate and booked at $${actualRate} a night — holding firm protected revenue.`;
     } else if (booked) {
       score = 0.30;
       label = 'partial';
-      note = `Booked at $${actualRate}/nt after slight dip below $${cur}.`;
+      note = `Booked at $${actualRate} a night after slight dip below $${cur}.`;
     } else {
       score = isPeak ? -0.35 : -0.65;
       label = 'miss';
-      note = `Held at $${cur}/nt and went unbooked — a sharper lead-time trim could have filled it.`;
+      note = `Held at $${cur} a night and went unbooked — a sharper lead-time trim could have filled it.`;
     }
   }
 
@@ -1990,8 +2021,8 @@ function buildOneAnnualCycle({ startYear, today, reservations, hByDate, pByDate 
         isCheckin = stay.is_checkin;
         isLastNight = stay.is_last_night;
         stayLabel = state === 'owner'
-          ? `Owner stay (${stay.arrive} to ${stay.depart}, ${stay.nights}n)`
-          : `${stay.platform} · ${stay.nights}n (${stay.arrive} to ${stay.depart}${stay.nightly_rate ? ` · $${stay.nightly_rate}/nt` : ''})`;
+          ? `Owner stay (${stay.arrive} to ${stay.depart}, ${stay.nights} ${stay.nights === 1 ? 'night' : 'nights'})`
+          : `${stay.platform} · ${stay.nights} ${stay.nights === 1 ? 'night' : 'nights'} (${stay.arrive} to ${stay.depart}${stay.nightly_rate ? ` · $${stay.nightly_rate} a night` : ''})`;
       } else if (d < t) {
         state = 'open';
         stayLabel = 'Unbooked (past)';

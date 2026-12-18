@@ -57,16 +57,18 @@ function bookingCalendarDays(raw, dates) {
   return dates.map(function (date) {
     var d = src[date + "T00:00"];
     if (!d || typeof d !== "object") {
-      return { date: date, available: false, reason: "missing", min_stay: null, closed_for_checkin: true, closed_for_checkout: true, price: null };
+      return { date: date, available: false, reason: "missing", min_stay: null, max_stay: null, closed_for_checkin: true, closed_for_checkout: true, price: null };
     }
     var available = d.available === true;
     var cents = typeof d.price === "number" && isFinite(d.price) && d.price >= 0 ? Math.round(d.price * 100) : null;
     var minStay = typeof d.min_stay === "number" && isFinite(d.min_stay) ? d.min_stay : null;
+    var maxStay = typeof d.max_stay === "number" && isFinite(d.max_stay) ? d.max_stay : null;
     return {
       date: date,
       available: available,
       reason: available ? "AVAILABLE" : "UNAVAILABLE",
       min_stay: minStay,
+      max_stay: maxStay,
       closed_for_checkin: d.checkin !== true,
       closed_for_checkout: d.checkout !== true,
       price: available && cents != null ? { amount: cents, formatted: formatUsdFromCents(cents) } : null

@@ -91,7 +91,7 @@ test("booking calendar days carry Hospitable's guest prices and rules", () => {
   const raw = fixture("booking-calendar-2027-01.json");
   const days = bookingCalendarDays(raw, ["2027-01-01", "2027-01-02", "2027-01-03", "2026-12-31"]);
   assert.deepEqual(days[0], {
-    date: "2027-01-01", available: true, reason: "AVAILABLE", min_stay: 3,
+    date: "2027-01-01", available: true, reason: "AVAILABLE", min_stay: 3, max_stay: 28,
     closed_for_checkin: true, closed_for_checkout: true,
     price: { amount: 150800, formatted: "$1,508.00" }
   });

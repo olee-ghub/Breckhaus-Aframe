@@ -314,6 +314,7 @@ function agentCard(a) {
       <button type="button" class="btn" data-agent="reject">Reject</button>
       <input id="agent-edit" inputmode="decimal" type="number" min="50" max="8000" placeholder="Your rate" aria-label="Your rate">
       <button type="button" class="btn" data-agent="edit">Edit</button>
+      <button type="button" class="btn" data-chat="open">Talk it through</button>
     </div>
     <p class="note">${esc(a.note || '')}</p>
   </div>`;
@@ -1219,6 +1220,12 @@ document.addEventListener('click', async (e) => {
       await api('/api/refresh', { method: 'POST', body: JSON.stringify({ feed: 'all' }) });
       await load();
       t.textContent = 'Refresh page'; t.disabled = false;
+    } else if (t.id === 'chatclose') {
+      const dock = $('#chatdock');
+      if (dock) dock.hidden = true;
+      document.body.classList.remove('chat-open');
+    } else if (t.dataset.chat === 'open') {
+      openChat();
     } else if (t.dataset.agent && B && B.agent && B.agent.chosen_id) {
       const body = { move_id: B.agent.chosen_id, choice: t.dataset.agent };
       if (t.dataset.agent === 'edit') {
@@ -1238,7 +1245,48 @@ document.addEventListener('click', async (e) => {
     if (er.message !== 'login') console.error(er.message);
   }
 });
+const CHAT = [];
+function paintChat() {
+  const log = $('#chatlog');
+  if (!log) return;
+  log.innerHTML = CHAT.length
+    ? CHAT.map((turn) => `<div class="chatmsg ${turn.role === 'assistant' ? 'bot' : 'me'}">${esc(turn.content)}</div>`).join('')
+    : '<div class="note">Ask about the play on the page. The answer stays inside those numbers.</div>';
+  log.scrollTop = log.scrollHeight;
+}
+function openChat() {
+  const dock = $('#chatdock');
+  if (!dock) return;
+  dock.hidden = false;
+  document.body.classList.add('chat-open');
+  paintChat();
+  const q = $('#chatq');
+  if (q) q.focus();
+}
 document.addEventListener('submit', async (e) => {
+  if (e.target.id === 'chatform') {
+    e.preventDefault();
+    const q = $('#chatq');
+    const question = (q && q.value || '').trim();
+    if (!question) return;
+    CHAT.push({ role: 'user', content: question });
+    q.value = '';
+    paintChat();
+    const send = e.target.querySelector('button');
+    if (send) send.disabled = true;
+    try {
+      const res = await api('/api/agent-chat', {
+        method: 'POST',
+        body: JSON.stringify({ question, history: CHAT.slice(0, -1).slice(-6) }),
+      });
+      CHAT.push({ role: 'assistant', content: res.reply || 'No answer came back.' });
+    } catch (err) {
+      if (err.message !== 'login') CHAT.push({ role: 'assistant', content: 'The conversation did not go through. Ask again.' });
+    }
+    if (send) send.disabled = false;
+    paintChat();
+    return;
+  }
   if (e.target.id === 'addidea') { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await api('/api/ideas', { method: 'POST', body: JSON.stringify(f) }); await load(); }
 });
 function spy() {

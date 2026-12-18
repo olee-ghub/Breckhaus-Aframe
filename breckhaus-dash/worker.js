@@ -1,4 +1,5 @@
 import * as C from './compute.js';
+import { cockpitPolicy, isMoveId } from './agentPolicy.js';
 import {
   fetchWeather,
   mockWeather,
@@ -498,6 +499,22 @@ async function bundle(env, s, ctx, url) {
       out.revops.snow_pricing = C.snowpackDynamicPricing({ ski: out.demand.ski, outlook: out.outlook, traffic: out.traffic, prices: T.prices, plFeedNights: T.plFeedNights, today });
       out.business.conversion = C.conversionHealth(pl, out.rp, out.market_table);
       out.surgical_pricing = await syncPricingLearningLoop(env, { tid, today, T, out, ctx }).catch(() => null);
+      let agentChoice = null;
+      try {
+        await ensurePricingTables(env);
+        agentChoice = await env.DB.prepare('SELECT move_id, choice, edited_rate, at FROM agent_choices WHERE tenant_id=? AND run_date=?').bind(tid, today).first();
+      } catch { /* the play still surfaces without a stored choice */ }
+      const wknd = out.revops.wknd_mid && out.revops.wknd_mid.next60 && out.revops.wknd_mid.next60.wknd;
+      const direct = out.channels && out.channels.share && out.channels.share.ytd && out.channels.share.ytd.direct;
+      out.agent = cockpitPolicy({
+        plan: out.surgical_pricing && out.surgical_pricing.plan,
+        learning: out.surgical_pricing && out.surgical_pricing.learning,
+        gaps: out.gaps,
+        wkndOcc: wknd ? wknd.occ : null,
+        trends: out.demand && out.demand.trends,
+        directShare: direct ? direct.rev_pct : null,
+        choice: agentChoice,
+      });
       const mp = flags.find((f) => /^minprice/.test(f.id)), mm = mp && /(\d+)% of the next (\d+) nights/.exec(mp.title || '');
       out.strategy = C.strategy({ pace: ds && !ds.stale ? ds.pace : null, floorShare: mm ? Number(mm[1]) : null, gaps: out.gaps, channels: out.channels, rp: out.rp, today });
       cache.set(key, out, 60e3); return out;
@@ -536,6 +553,11 @@ async function ensurePricingTables(env) {
       PRIMARY KEY (tenant_id, run_date, stay_date)
     )`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_pr_tenant_stay ON pricing_recommendations (tenant_id, stay_date, scored_at)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS agent_choices (
+      tenant_id TEXT NOT NULL, run_date TEXT NOT NULL, move_id TEXT NOT NULL, choice TEXT NOT NULL,
+      edited_rate INTEGER, actor TEXT, at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, run_date)
+    )`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS learning_weights (
       tenant_id TEXT NOT NULL, strategy_tag TEXT NOT NULL, label TEXT NOT NULL,
       scored_count INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0,
@@ -787,6 +809,32 @@ async function api(req, env, ctx, url, s) {
     const T = await loadTenant(env, tid, ctx); const t = T.tenant;
     const am = JSON.parse(t.amenities || '[]');
     return json(await topComps(env, tid, C.normSubject({ beds: t.beds, baths: t.baths, sqft: t.sqft, sleeps: t.sleeps, sauna: am.includes('sauna'), hot_tub: am.includes('hot tub'), game_room: am.includes('game room') })));
+  }
+  if (p === '/api/agent' && m === 'POST') {
+    const b = await body(req);
+    const choice = String(b.choice || '');
+    if (!isMoveId(b.move_id) || !['approve', 'edit', 'reject'].includes(choice)) return err(400, 'need a play and approve, edit, or reject');
+    let edited = null;
+    if (choice === 'edit') {
+      edited = Math.round(Number(b.edited_rate));
+      if (!(edited >= 50 && edited <= 8000)) return err(400, 'edited rate must be between 50 and 8000');
+    }
+    if (!writeAllowed(tid)) return err(429, 'too many changes; slow down');
+    const today = env.TODAY_OVERRIDE || C.todayDenver();
+    const at = new Date().toISOString();
+    await ensurePricingTables(env);
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO agent_choices (tenant_id, run_date, move_id, choice, edited_rate, actor, at)
+        VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(tenant_id, run_date) DO UPDATE SET
+          move_id=excluded.move_id, choice=excluded.choice, edited_rate=excluded.edited_rate, actor=excluded.actor, at=excluded.at`)
+        .bind(tid, today, b.move_id, choice, edited, s.actor, at),
+      env.DB.prepare('INSERT INTO decisions (tenant_id,kind,ref,action,actor,at) VALUES (?,?,?,?,?,?)')
+        .bind(tid, 'agent', b.move_id, choice, s.actor, at.slice(0, 19).replace('T', ' ')),
+    ]);
+    cache.del(`b:${tid}`);
+    cache.del(`u:${tid}`);
+    return json({ ok: true, logged: true, external_change: false });
   }
   const fm = p.match(/^\/api\/flags\/([a-z0-9-]{1,60})$/);
   if (fm && m === 'POST') {

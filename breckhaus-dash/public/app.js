@@ -290,6 +290,35 @@ function demandCard() {
     <div class="note">OnTheSnow Breckenridge + USDA SNOTEL Hoosier Pass + SerpAPI Google Trends + Wikimedia + CDOT Eisenhower Tunnel.</div></div>`;
 }
 
+function agentCard(a) {
+  if (!a || !Array.isArray(a.moves) || !a.moves.length) return '';
+  const chosen = a.moves.find((m) => m.chosen) || a.moves[0];
+  const spec = chosen.spec_pct > 0 ? `+${chosen.spec_pct}%` : `${chosen.spec_pct}%`;
+  const weigh = (a.weighed || []).map((w) => `<div class="agentmove"><span class="lab">${esc(w.k)}</span><div>${esc(w.text)}</div></div>`).join('');
+  const rows = a.moves.map((m) => {
+    const mark = m.spec_pct > 0 ? `+${m.spec_pct}%` : `${m.spec_pct}%`;
+    return `<div class="agentmove${m.chosen ? ' on' : ''}"><b>${esc(m.name)}${m.chosen ? ' · this week' : ''}</b><span class="lab">Spec ${esc(mark)}</span><div>${esc(m.line)}</div></div>`;
+  }).join('');
+  const edited = a.edited_rate ? `<p class="note">You set $${Math.round(a.edited_rate)} today. The night plan is unchanged.</p>` : '';
+  const carry = a.carry || { idea: '', from: '', how: '' };
+  return `<div class="card agent" id="agent-play">
+    <h3>This week's play · ${esc(chosen.name)}</h3>
+    <p class="leadline">${esc(carry.idea)} <span class="lab">from ${esc(carry.from)}</span></p>
+    <p>${esc(carry.how)} The spec names a ${esc(spec)} move. The night plan uses its own rate.</p>
+    <div class="agentweigh">${weigh}</div>
+    <div class="agentmoves">${rows}</div>
+    <p class="note">${esc(a.check || '')}</p>
+    ${edited}
+    <div class="agentact">
+      <button type="button" class="btn" data-agent="approve">Approve</button>
+      <button type="button" class="btn" data-agent="reject">Reject</button>
+      <input id="agent-edit" inputmode="decimal" type="number" min="50" max="8000" placeholder="Your rate" aria-label="Your rate">
+      <button type="button" class="btn" data-agent="edit">Edit</button>
+    </div>
+    <p class="note">${esc(a.note || '')}</p>
+  </div>`;
+}
+
 const P = {
   header() {
     const s = B.sources, ds = s.daily_sync;
@@ -347,7 +376,7 @@ const P = {
         ${cell('Weekend list price', w && w.list_avg != null ? usd(w.list_avg) : '—')}
         ${cell('Weekday list price', m && m.list_avg != null ? usd(m.list_avg) : '—')}
       </div>`;
-    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Today<span class="alertcount"><span>Alerts today</span><b>${alertCount}</b></span></h2><div class="todayhead"><p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p></div>${numbers}<div class="todaystack">${alertHtml.paceHtml}${pair}</div>${hasAlerts ? '' : '<p>No alerts today.</p>'}</section>`;
+    const alertBlock = `<section class="openblock" id="alerts-today"><h2>Today<span class="alertcount"><span>Alerts today</span><b>${alertCount}</b></span></h2><div class="todayhead"><p class="decision"><span class="reclabel">Recommendation</span><span class="rectext">${esc(decision)}</span></p></div>${numbers}${agentCard(B.agent)}<div class="todaystack">${alertHtml.paceHtml}${pair}</div>${hasAlerts ? '' : '<p>No alerts today.</p>'}</section>`;
     return {
       pin: `<section id="top" class="cockpit-in">${year}</section>`,
       open: alertBlock,
@@ -1190,6 +1219,16 @@ document.addEventListener('click', async (e) => {
       await api('/api/refresh', { method: 'POST', body: JSON.stringify({ feed: 'all' }) });
       await load();
       t.textContent = 'Refresh page'; t.disabled = false;
+    } else if (t.dataset.agent && B && B.agent && B.agent.chosen_id) {
+      const body = { move_id: B.agent.chosen_id, choice: t.dataset.agent };
+      if (t.dataset.agent === 'edit') {
+        const n = Math.round(Number(($('#agent-edit') || {}).value));
+        if (!(n >= 50 && n <= 8000)) return;
+        body.edited_rate = n;
+      }
+      t.disabled = true;
+      await api('/api/agent', { method: 'POST', body: JSON.stringify(body) });
+      await load();
     } else if (t.dataset.idea) {
       await api(`/api/ideas/${t.dataset.idea}`, { method: 'POST', body: JSON.stringify({ status: t.dataset.s }) });
       await load();

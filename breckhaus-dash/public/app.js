@@ -652,6 +652,34 @@ function revenueManagerHtml() {
     <div class="rmdesk">${deskHtml}<div class="deskfronts">${learn}${cardHtml}${fronts}</div></div>`;
 }
 
+function agentCard(a) {
+  if (!a || !Array.isArray(a.moves) || !a.moves.length) return '';
+  const chosen = a.moves.find((m) => m.chosen) || a.moves[0];
+  const weigh = (a.weighed || []).map((w) => `<div class="agentmove"><span class="lab">${esc(w.k)}</span><div>${esc(w.text)}</div></div>`).join('');
+  const rows = a.moves.map((m) => `<div class="agentmove${m.chosen ? ' on' : ''}"><b>${esc(m.name)}${m.chosen ? ' · this week' : ''}</b><div>${esc(m.line)}</div></div>`).join('');
+  const needs = (a.needs || []).map((n) => `<div class="agentmove"><b>Add ${esc(n.name)}</b><div>${esc(n.text)}</div></div>`).join('');
+  const edited = a.edited_rate ? `<p class="note">You set $${Math.round(a.edited_rate)} today. The night plan is unchanged.</p>` : '';
+  const carry = a.carry || { idea: '', from: '', how: '' };
+  return `<div class="card agent" id="agent-play">
+    <h3>This week's play · ${esc(chosen.name)}</h3>
+    <p class="leadline">${esc(carry.idea)} <span class="lab">from ${esc(carry.from)}</span></p>
+    <p>${esc(carry.how)} The rate on the card is the night plan's own rate.</p>
+    <div class="agentweigh">${weigh}</div>
+    <div class="agentmoves">${rows}</div>
+    ${needs ? `<h3 class="subhd">Sources to add</h3><div class="agentmoves">${needs}</div>` : ''}
+    <p class="note">${esc(a.check || '')}</p>
+    ${edited}
+    <div class="agentact">
+      <button type="button" class="btn" data-agent="approve">Approve</button>
+      <button type="button" class="btn" data-agent="reject">Reject</button>
+      <input id="agent-edit" inputmode="decimal" type="number" min="50" max="8000" placeholder="Your rate" aria-label="Your rate">
+      <button type="button" class="btn" data-agent="edit">Edit</button>
+      <button type="button" class="btn" data-chat="open">Talk it through</button>
+    </div>
+    <p class="note">${esc(a.note || '')}</p>
+  </div>`;
+}
+
 const P = {
   header() {
     const s = B.sources, ds = s.daily_sync;
@@ -692,7 +720,7 @@ const P = {
       noteText = noteText.replace(/\s*Suggested action:[\s\S]*$/i, '').trim();
     }
     const paceInner = P.pace().replace(/^<section id="pace">/, '').replace(/<\/section>$/, '');
-    return `<section id="top">${revenueManagerHtml()}<div class="chapter"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
+    return `<section id="top">${agentCard(B.agent)}${revenueManagerHtml()}<div class="chapter"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
       <div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best Year · ${S.best_year.year}${S.best_year.partial ? ' (YTD)' : ''}`, 'best_year') : ''}${col(`All time · since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div>
       <div class="grid cols2">
         <div class="card"><h3>Daily brief ${L('BOT')}</h3>${noteText ? `<div class="bignote">${esc(noteText)}</div>` : '<div class="lab">No brief yet.</div>'}
@@ -1598,6 +1626,22 @@ document.addEventListener('click', async (e) => {
       await api('/api/refresh', { method: 'POST', body: JSON.stringify({ feed: 'all' }) });
       await load();
       t.textContent = 'Sync live data'; t.disabled = false;
+    } else if (t.id === 'chatclose') {
+      const dock = $('#chatdock');
+      if (dock) dock.hidden = true;
+      document.body.classList.remove('chat-open');
+    } else if (t.dataset.chat === 'open') {
+      openChat();
+    } else if (t.dataset.agent && B && B.agent && B.agent.chosen_id) {
+      const body = { move_id: B.agent.chosen_id, choice: t.dataset.agent };
+      if (t.dataset.agent === 'edit') {
+        const n = Math.round(Number(($('#agent-edit') || {}).value));
+        if (!(n >= 50 && n <= 8000)) return;
+        body.edited_rate = n;
+      }
+      t.disabled = true;
+      await api('/api/agent', { method: 'POST', body: JSON.stringify(body) });
+      await load();
     } else if (t.dataset.idea) {
       await api(`/api/ideas/${t.dataset.idea}`, { method: 'POST', body: JSON.stringify({ status: t.dataset.s }) });
       await load();
@@ -1627,7 +1671,48 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   pickCalDay(dayEl.dataset.calday);
 });
+const CHAT = [];
+function paintChat() {
+  const log = $('#chatlog');
+  if (!log) return;
+  log.innerHTML = CHAT.length
+    ? CHAT.map((turn) => `<div class="chatmsg ${turn.role === 'assistant' ? 'bot' : 'me'}">${esc(turn.content)}</div>`).join('')
+    : '<div class="note">Ask about the play on the page. The answer stays inside those numbers.</div>';
+  log.scrollTop = log.scrollHeight;
+}
+function openChat() {
+  const dock = $('#chatdock');
+  if (!dock) return;
+  dock.hidden = false;
+  document.body.classList.add('chat-open');
+  paintChat();
+  const q = $('#chatq');
+  if (q) q.focus();
+}
 document.addEventListener('submit', async (e) => {
+  if (e.target.id === 'chatform') {
+    e.preventDefault();
+    const q = $('#chatq');
+    const question = (q && q.value || '').trim();
+    if (!question) return;
+    CHAT.push({ role: 'user', content: question });
+    q.value = '';
+    paintChat();
+    const send = e.target.querySelector('button');
+    if (send) send.disabled = true;
+    try {
+      const res = await api('/api/agent-chat', {
+        method: 'POST',
+        body: JSON.stringify({ question, history: CHAT.slice(0, -1).slice(-6) }),
+      });
+      CHAT.push({ role: 'assistant', content: res.reply || 'No answer came back.' });
+    } catch (err) {
+      if (err.message !== 'login') CHAT.push({ role: 'assistant', content: 'The conversation did not go through. Ask again.' });
+    }
+    if (send) send.disabled = false;
+    paintChat();
+    return;
+  }
   if (e.target.id === 'addidea') { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await api('/api/ideas', { method: 'POST', body: JSON.stringify(f) }); await load(); }
 });
 function markActive() {

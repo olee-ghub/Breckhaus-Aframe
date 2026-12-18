@@ -63,8 +63,8 @@ const GUEST_REVIEW_JSON = {
     "@type": "AggregateRating",
     "ratingValue": 5,
     "bestRating": 5,
-    "ratingCount": 9,
-    "reviewCount": 9
+    "ratingCount": 15,
+    "reviewCount": 15
   },
   "review": [
     {
@@ -161,7 +161,8 @@ const GUEST_REVIEW_JSON = {
 };
 // Trip-type labels from the owner notes are not on the carousel, so they are
 // not added here. These three sit after the six reviews already on the page.
-// The aggregate counts unique review text once. Repeated slides are not extra reviews.
+// Oliver counts four runs of three on that carousel, so the aggregate is 15.
+// The extra six are repeats of the same slides, not additional Review entries.
 const ADDED_GUEST_REVIEW_LABELS = ["October 2026", "July 2026", "August 2026"];
 function addedGuestReviewCards() {
   const added = GUEST_REVIEW_JSON.review.slice(-ADDED_GUEST_REVIEW_LABELS.length);
@@ -3631,7 +3632,7 @@ async function quoteLimitResponse(request, env) {
   });
   applyRobotsTag(h, request);
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><meta name="robots" content="noindex,nofollow"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Please wait</title>
-<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#12100e;color:#f2ede4;font:400 16px/1.5 Jost,system-ui,sans-serif;padding:24px}main{max-width:28rem}h1{font:400 13px/1.3 Jost,system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase;margin:0 0 12px}p{margin:0 0 18px;opacity:.9}a{color:#c6a36a}</style></head><body><main><h1>Please wait</h1><p>Too many date checks from this network. Please wait a minute and try again.</p><p><a href="/">Back to Breckhaus</a></p></main></body></html>`;
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#12100e;color:#f2ede4;font:400 16px/1.5 Jost,system-ui,sans-serif;padding:24px}main{max-width:28rem}h1{font:500 13px/1.3 Jost,system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase;margin:0 0 12px}p{margin:0 0 18px;opacity:.9}a{color:#c6a36a}</style></head><body><main><h1>Please wait</h1><p>Too many date checks from this network. Please wait a minute and try again.</p><p><a href="/">Back to Breckhaus</a></p></main></body></html>`;
   return new Response(html, { status: 429, headers: h });
 }
 

@@ -1,5 +1,6 @@
 import * as C from './compute.js';
 import { cockpitPolicy, isMoveId } from './agentPolicy.js';
+import { answerQuestion, callGemini, chatPacket, DEFAULT_GEMINI_MODEL } from './agentChat.js';
 import {
   fetchWeather,
   mockWeather,
@@ -810,7 +811,39 @@ async function api(req, env, ctx, url, s) {
     const am = JSON.parse(t.amenities || '[]');
     return json(await topComps(env, tid, C.normSubject({ beds: t.beds, baths: t.baths, sqft: t.sqft, sleeps: t.sleeps, sauna: am.includes('sauna'), hot_tub: am.includes('hot tub'), game_room: am.includes('game room') })));
   }
-  if (p === '/api/agent' && m === 'POST') {
+  if (p === '/api/agent-chat' && m === 'POST') {
+    const b = await body(req);
+    const question = String(b.question || '').trim().slice(0, 800);
+    if (!question) return err(400, 'need a question');
+    if (!writeAllowed(tid)) return err(429, 'slow down, a few writes a minute');
+    const data = await bundle(env, s, ctx, url);
+    const packet = chatPacket(data);
+    const history = Array.isArray(b.history) ? b.history.slice(-6).map((turn) => ({
+      role: turn && turn.role === 'assistant' ? 'assistant' : 'user',
+      content: String(turn && turn.content || '').slice(0, 800),
+    })).filter((turn) => turn.content) : [];
+    // GEMINI_API_KEY is a Worker secret. Leave it empty until it is stored.
+    // GEMINI_MODEL is optional and overrides the default model. Neither needs a code change.
+    const geminiKey = env.GEMINI_API_KEY || '';
+    const answered = await answerQuestion({
+      packet, question, history,
+      gemini: geminiKey ? (args) => callGemini({
+        apiKey: geminiKey,
+        model: env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
+        ...args,
+      }) : null,
+    });
+    return json({
+      ok: true,
+      reply: answered.reply,
+      mode: answered.mode,
+      provider: answered.provider,
+      ready: answered.ready,
+      external_change: false,
+    });
+  }
+
+    if (p === '/api/agent' && m === 'POST') {
     const b = await body(req);
     const choice = String(b.choice || '');
     if (!isMoveId(b.move_id) || !['approve', 'edit', 'reject'].includes(choice)) return err(400, 'need a play and approve, edit, or reject');

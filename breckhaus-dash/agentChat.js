@@ -34,6 +34,15 @@ export function chatPacket(bundle) {
     decision: bundle && bundle.decision ? String(bundle.decision) : '',
     connected: agent.connected || [],
     needs: agent.needs || [],
+    brief: bundle && bundle.brief ? {
+      headline: bundle.brief.headline || '',
+      horizons: (bundle.brief.horizons || []).map((h) => ({
+        label: h.label,
+        call: h.call,
+        action: h.action,
+        evidence: h.evidence || [],
+      })),
+    } : null,
   };
 }
 
@@ -47,13 +56,25 @@ function systemText(packet) {
   ].join(' ');
 }
 
+function askedHorizon(question, horizons) {
+  const q = String(question || '').toLowerCase();
+  const rows = horizons || [];
+  const pick = (label) => rows.find((h) => h.label === label) || null;
+  if (/comp|cabin|nearby|county|market/.test(q)) return pick('Versus nearby cabins');
+  if (/year|annual|ytd/.test(q)) return pick('This year');
+  if (/season|christmas|holiday|snow|event/.test(q)) return pick('This season');
+  if (/60|month|midweek|pace/.test(q)) return pick('Next 60 days');
+  return pick('This week') || rows[0] || null;
+}
+
 export function groundedReply(question, packet) {
   const q = String(question || '').toLowerCase();
   const parts = [];
+  if (packet.brief && packet.brief.headline) parts.push(packet.brief.headline);
+  const horizon = askedHorizon(question, packet.brief && packet.brief.horizons);
+  if (horizon) parts.push(`${horizon.label}: ${horizon.call} ${horizon.action}`);
   parts.push(`${packet.play} is the play already on the page. ${packet.how || ''}`.trim());
   if (packet.night) parts.push(packet.night);
-  const weighed = (packet.weighed || []).map((w) => `${w.k}: ${w.text}`).join(' ');
-  if (weighed) parts.push(weighed);
   if (/direct|airbnb|vrbo|channel/.test(q)) {
     parts.push('A booking counts whether it comes direct, from Airbnb, or from Vrbo. A direct offer can fill a night without publishing a lower rate on the other two.');
   } else if (/hold|leave|reject|wait/.test(q)) {

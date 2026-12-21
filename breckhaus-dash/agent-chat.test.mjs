@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { answerQuestion, callGemini } from './agentChat.js';
+import { answerQuestion, callGemini, groundedReply } from './agentChat.js';
 
 const packet = {
   play: 'Gap Bridge',
@@ -40,6 +40,22 @@ test('a gemini reply that invents a rate falls back to the page', async () => {
   assert.equal(invented.ready, true);
   assert.doesNotMatch(invented.reply, /1234/);
   assert.match(invented.reply, /Gap Bridge/);
+});
+
+test('a week question answers from that horizon and does not restate every card', () => {
+  const reply = groundedReply('What should we do this week?', {
+    ...packet,
+    brief: {
+      headline: 'The next 60 nights are 14 points behind last year.',
+      horizons: [
+        { label: 'This week', call: '4 open nights sit together.', action: 'Price that run so one stay can cover it.' },
+        { label: 'Versus nearby cabins', call: 'Open nights are 14% above the nearby median.', action: 'Keep the public rate.' },
+      ],
+    },
+  });
+  assert.match(reply, /4 open nights sit together/);
+  assert.match(reply, /Gap Bridge/);
+  assert.doesNotMatch(reply, /Versus nearby cabins/);
 });
 
 test('without the key the chat still answers from the page and names the secret', async () => {

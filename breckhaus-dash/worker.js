@@ -1,5 +1,6 @@
 import * as C from './compute.js';
 import { cockpitPolicy, isMoveId } from './agentPolicy.js';
+import { bookingsBrief } from './bookingsBrief.js';
 import { answerQuestion, callGemini, chatPacket, DEFAULT_GEMINI_MODEL } from './agentChat.js';
 import {
   fetchWeather,
@@ -529,6 +530,34 @@ async function bundle(env, s, ctx, url) {
       });
       const mp = flags.find((f) => /^minprice/.test(f.id)), mm = mp && /(\d+)% of the next (\d+) nights/.exec(mp.title || '');
       out.strategy = C.strategy({ pace: ds && !ds.stale ? ds.pace : null, floorShare: mm ? Number(mm[1]) : null, gaps: out.gaps, channels: out.channels, rp: out.rp, today });
+      const directLy = out.channels && out.channels.share && out.channels.share.ly && out.channels.share.ly.direct;
+      const split = out.revops && out.revops.wknd_mid && out.revops.wknd_mid.next60;
+      out.brief = bookingsBrief({
+        agent: out.agent,
+        gaps: out.gaps,
+        pace: ds && !ds.stale ? ds.pace : null,
+        wknd: split && split.wknd,
+        mid: split && split.mid,
+        trend: out.agent && out.agent.trend,
+        direct: direct ? direct.rev_pct : null,
+        directLy: directLy ? directLy.rev_pct : null,
+        stats: out.stats,
+        snow: out.surgical_pricing && out.surgical_pricing.plan && out.surgical_pricing.plan.active_drivers
+          ? out.surgical_pricing.plan.active_drivers.snow_10d_in
+          : null,
+        events: out.revops && out.revops.events,
+        rp: out.rp,
+        compGap: (() => {
+          const rows = ((out.surgical_pricing && out.surgical_pricing.plan && out.surgical_pricing.plan.top_moves) || [])
+            .filter((m) => Number(m.mkt_median) && Number(m.current_rate));
+          if (!rows.length) return null;
+          const avg = rows.reduce((s, m) => s + (m.current_rate - m.mkt_median) / m.mkt_median, 0) / rows.length;
+          return Math.round(avg * 100);
+        })(),
+        feeds: {
+          bookings: paidStays.length > 0,
+        },
+      });
       cache.set(key, out, 60e3); return out;
     });
   }

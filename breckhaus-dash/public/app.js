@@ -1,4 +1,4 @@
-// Breckhaus Revenue Room. One tab at a time. Overview holds the advisor, today, and pace.
+// Breckhaus Revenue Room. One tab at a time. Overview leads with the booking brief, then the weekly play.
 const SECS = [
   ['top', 'Overview & Pacing'],
   ['pricing', 'Pricing'],
@@ -652,21 +652,35 @@ function revenueManagerHtml() {
     <div class="rmdesk">${deskHtml}<div class="deskfronts">${learn}${cardHtml}${fronts}</div></div>`;
 }
 
+function briefHtml(brief) {
+  if (!brief || !Array.isArray(brief.horizons) || !brief.horizons.length) return '';
+  const cards = brief.horizons.map((h) => `<article class="briefcard">
+      <h3>${esc(h.label)}</h3>
+      <p class="briefcall">${esc(h.call)}</p>
+      <p><b>Do this.</b> ${esc(h.action)}</p>
+      ${(h.evidence || []).length ? `<p class="lab">${esc(h.evidence.join(' · '))}</p>` : ''}
+    </article>`).join('');
+  return `<div class="card brief" id="bookings-brief">
+    <h3>What to do</h3>
+    <p class="leadline">${esc(brief.headline || '')}</p>
+    <div class="briefgrid">${cards}</div>
+    <p class="note">${esc(brief.note || '')}</p>
+  </div>`;
+}
+
 function agentCard(a) {
   if (!a || !Array.isArray(a.moves) || !a.moves.length) return '';
   const chosen = a.moves.find((m) => m.chosen) || a.moves[0];
   const weigh = (a.weighed || []).map((w) => `<div class="agentmove"><span class="lab">${esc(w.k)}</span><div>${esc(w.text)}</div></div>`).join('');
-  const rows = a.moves.map((m) => `<div class="agentmove${m.chosen ? ' on' : ''}"><b>${esc(m.name)}${m.chosen ? ' · this week' : ''}</b><div>${esc(m.line)}</div></div>`).join('');
+  const others = a.moves.filter((m) => !m.chosen).map((m) => `<div class="agentmove"><b>${esc(m.name)}</b><div>${esc(m.line)}</div></div>`).join('');
   const needs = (a.needs || []).map((n) => `<div class="agentmove"><b>Add ${esc(n.name)}</b><div>${esc(n.text)}</div></div>`).join('');
   const edited = a.edited_rate ? `<p class="note">You set $${Math.round(a.edited_rate)} today. The night plan is unchanged.</p>` : '';
-  const carry = a.carry || { idea: '', from: '', how: '' };
   return `<div class="card agent" id="agent-play">
     <h3>This week's play · ${esc(chosen.name)}</h3>
-    <p class="leadline">${esc(carry.idea)} <span class="lab">from ${esc(carry.from)}</span></p>
-    <p>${esc(carry.how)} The rate on the card is the night plan's own rate.</p>
+    <p class="leadline">${esc(chosen.line || '')}</p>
     <div class="agentweigh">${weigh}</div>
-    <div class="agentmoves">${rows}</div>
-    ${needs ? `<h3 class="subhd">Sources to add</h3><div class="agentmoves">${needs}</div>` : ''}
+    ${others ? `<details class="playmore"><summary>Other plays</summary><div class="agentmoves">${others}</div></details>` : ''}
+    ${needs ? `<details class="playmore"><summary>Sources to add</summary><div class="agentmoves">${needs}</div></details>` : ''}
     <p class="note">${esc(a.check || '')}</p>
     ${edited}
     <div class="agentact">
@@ -676,7 +690,6 @@ function agentCard(a) {
       <button type="button" class="btn" data-agent="edit">Edit</button>
       <button type="button" class="btn" data-chat="open">Talk it through</button>
     </div>
-    <p class="note">${esc(a.note || '')}</p>
   </div>`;
 }
 
@@ -720,7 +733,7 @@ const P = {
       noteText = noteText.replace(/\s*Suggested action:[\s\S]*$/i, '').trim();
     }
     const paceInner = P.pace().replace(/^<section id="pace">/, '').replace(/<\/section>$/, '');
-    return `<section id="top">${agentCard(B.agent)}${revenueManagerHtml()}<div class="chapter"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
+    return `<section id="top">${briefHtml(B.brief)}${agentCard(B.agent)}<details class="deskfold"><summary>Night desk</summary>${revenueManagerHtml()}</details><div class="chapter"><h2>Today ${B.suggestion ? `<span class="lab">${esc(md(B.suggestion.day))}</span>` : ''}</h2>
       <div class="grid cols4">${col('This year to date', 'ytd', 'ly_ytd')}${col('Same dates last year', 'ly_ytd')}${S.best_year ? col(`Best Year · ${S.best_year.year}${S.best_year.partial ? ' (YTD)' : ''}`, 'best_year') : ''}${col(`All time · since ${esc(String(B.tenant.listing_start || '').slice(0, 4))}`, 'all_time')}</div>
       <div class="grid cols2">
         <div class="card"><h3>Daily brief ${L('BOT')}</h3>${noteText ? `<div class="bignote">${esc(noteText)}</div>` : '<div class="lab">No brief yet.</div>'}
